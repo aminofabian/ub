@@ -143,21 +143,22 @@ public class GroceryInvoiceService {
         invoice.setSubtotal(subtotal);
         invoice.setGrandTotal(grandTotal);
         invoice.setCreatedBy(userId);
-        invoice.setExpiresAt(Instant.now().plus(GroceryConstants.DEFAULT_EXPIRY_HOURS, ChronoUnit.HOURS));
         invoice.setNotes(request.notes());
 
         boolean remote = Boolean.TRUE.equals(request.remote());
+        String remotePhone = null;
         if (remote) {
-            String phone = normalizeRemotePhone(request.customerPhone());
-            if (phone == null) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                        "Customer phone is required for remote invoices");
-            }
+            remotePhone = resolveRemotePhone(request.customerPhone());
+            // A bill is an unpaid sale. It stays open until someone marks it
+            // cash, M-Pesa, or returned — it does not age out like a counter invoice.
+            invoice.setExpiresAt(Instant.now().plus(365, ChronoUnit.DAYS));
             invoice.setRemote(true);
-            invoice.setCustomerPhone(phone);
+            invoice.setCustomerPhone(remotePhone);
             if (request.customerId() != null && !request.customerId().isBlank()) {
                 invoice.setCustomerId(request.customerId().trim());
             }
+        } else {
+            invoice.setExpiresAt(Instant.now().plus(GroceryConstants.DEFAULT_EXPIRY_HOURS, ChronoUnit.HOURS));
         }
 
         invoice = invoiceRepository.save(invoice);
@@ -179,7 +180,7 @@ public class GroceryInvoiceService {
             log.warn("Failed to publish grocery invoice created event for {}", invoice.getId(), e);
         }
 
-        if (remote) {
+        if (remote && remotePhone != null) {
             List<CreditSaleReminderLineItem> notifyItems = new ArrayList<>();
             // A message to a customer never names a medicine (ADR 0033, ADR 0034 Phase 0).
             java.util.Set<String> medicineIds = medicineRegistry.medicineItemIds(businessId,
@@ -248,8 +249,39 @@ public class GroceryInvoiceService {
             String status,
             String createdByFilter
     ) {
+        return listInvoices(businessId, branchId, status, createdByFilter, null);
+    }
+
+    /**
+     * When {@code remoteOnly} is true, returns delivery bills only (capped),
+     * including expired ones that still have to be settled.
+     */
+    @Transactional(readOnly = true)
+    public GroceryInvoiceListResponse listInvoices(
+            String businessId,
+            String branchId,
+            String status,
+            String createdByFilter,
+            Boolean remoteOnly
+    ) {
         boolean ownOnly = createdByFilter != null && !createdByFilter.isBlank();
         boolean filterStatus = status != null && !status.isBlank();
+        if (Boolean.TRUE.equals(remoteOnly)) {
+            java.util.List<String> statuses = filterStatus
+                    ? java.util.List.of(status)
+                    : java.util.List.of(
+                            GroceryConstants.STATUS_PENDING_PAYMENT,
+                            GroceryConstants.STATUS_EXPIRED,
+                            GroceryConstants.STATUS_PAID,
+                            GroceryConstants.STATUS_CANCELLED);
+            List<GroceryInvoice> remoteBills = invoiceRepository.findRemoteBills(
+                    businessId,
+                    branchId,
+                    statuses,
+                    ownOnly ? createdByFilter : "",
+                    PageRequest.of(0, 80));
+            return new GroceryInvoiceListResponse(summarize(businessId, remoteBills));
+        }
         List<GroceryInvoice> invoices;
         if (filterStatus && ownOnly) {
             invoices = invoiceRepository.findByBusinessIdAndBranchIdAndStatusAndCreatedByOrderByCreatedAtDesc(
@@ -265,6 +297,10 @@ public class GroceryInvoiceService {
                     businessId, branchId);
         }
 
+        return new GroceryInvoiceListResponse(summarize(businessId, invoices));
+    }
+
+    private List<GroceryInvoiceSummaryResponse> summarize(String businessId, List<GroceryInvoice> invoices) {
         List<GroceryInvoiceSummaryResponse> summaries = new ArrayList<>();
         for (GroceryInvoice invoice : invoices) {
             List<GroceryInvoiceLine> lines = lineRepository.findByInvoiceIdOrderByLineIndex(invoice.getId());
@@ -286,11 +322,12 @@ public class GroceryInvoiceService {
                     invoice.getCustomerPhone(),
                     invoice.getCustomerId(),
                     invoice.getLastStkStatus(),
-                    invoice.getLastStkAt()
+                    invoice.getLastStkAt(),
+                    invoice.getNotes(),
+                    invoice.getCancelledReason()
             ));
         }
-
-        return new GroceryInvoiceListResponse(summaries);
+        return summaries;
     }
 
     /**
@@ -369,7 +406,7 @@ public class GroceryInvoiceService {
     ) {
         GroceryInvoice invoice = loadInvoiceOrThrow(businessId, invoiceId);
 
-        if (!invoice.isPending()) {
+        if (!invoice.isPending() && !isSettleableRemote(invoice)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Only pending invoices can be cancelled. Current status: " + invoice.getStatus());
         }
@@ -418,7 +455,7 @@ public class GroceryInvoiceService {
     ) {
         GroceryInvoice invoice = loadInvoiceOrThrow(businessId, invoiceId);
 
-        if (!invoice.isPending()) {
+        if (!invoice.isPending() && !isSettleableRemote(invoice)) {
             if (invoice.isPaid()) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Invoice already paid");
             }
@@ -432,7 +469,7 @@ public class GroceryInvoiceService {
                     "Invoice cannot be paid. Current status: " + invoice.getStatus());
         }
 
-        if (invoice.getExpiresAt().isBefore(Instant.now())) {
+        if (!invoice.isRemote() && invoice.getExpiresAt().isBefore(Instant.now())) {
             invoice.setStatus(GroceryConstants.STATUS_EXPIRED);
             invoiceRepository.save(invoice);
             throw new ResponseStatusException(HttpStatus.GONE, "Invoice has expired");
@@ -676,6 +713,9 @@ public class GroceryInvoiceService {
 
         int count = 0;
         for (GroceryInvoice invoice : expired) {
+            if (invoice.isRemote()) {
+                continue;
+            }
             invoice.setStatus(GroceryConstants.STATUS_EXPIRED);
             invoice.setLockedBy(null);
             invoice.setLockedAt(null);
@@ -804,11 +844,24 @@ public class GroceryInvoiceService {
         );
     }
 
-    private static String normalizeRemotePhone(String raw) {
+    /**
+     * Blank is allowed (the bill waits at the till). A typed number must be a real MSISDN.
+     */
+    private static String resolveRemotePhone(String raw) {
         if (raw == null || raw.isBlank()) {
             return null;
         }
-        return zelisline.ub.payments.application.StkPhoneNormalizer.normalize(raw);
+        String phone = zelisline.ub.payments.application.StkPhoneNormalizer.normalize(raw);
+        if (phone == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Enter a valid phone to prompt M-Pesa, or leave it blank.");
+        }
+        return phone;
+    }
+
+    /** An expired delivery bill still has to be paid or returned — the goods already left. */
+    private static boolean isSettleableRemote(GroceryInvoice invoice) {
+        return invoice.isRemote() && invoice.isExpired();
     }
 
     @Transactional
@@ -817,13 +870,8 @@ public class GroceryInvoiceService {
         if (!invoice.isRemote()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invoice is not a remote bill");
         }
-        if (!invoice.isPending()) {
+        if (!invoice.isPending() && !isSettleableRemote(invoice)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Invoice is not awaiting payment");
-        }
-        if (invoice.getExpiresAt().isBefore(Instant.now())) {
-            invoice.setStatus(GroceryConstants.STATUS_EXPIRED);
-            invoiceRepository.save(invoice);
-            throw new ResponseStatusException(HttpStatus.GONE, "Invoice has expired");
         }
         return initiateRemoteStk(businessId, invoice);
     }

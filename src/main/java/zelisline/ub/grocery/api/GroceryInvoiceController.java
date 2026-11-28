@@ -85,6 +85,7 @@ public class GroceryInvoiceController {
     public GroceryInvoiceListResponse listInvoices(
             @RequestParam(required = false) String branchId,
             @RequestParam(required = false) String status,
+            @RequestParam(required = false) Boolean remote,
             HttpServletRequest request
     ) {
         TenantPrincipal principal = CurrentTenantUser.requireHuman(request);
@@ -102,7 +103,7 @@ public class GroceryInvoiceController {
         String createdByFilter = branchResolutionService.isGroceryClerkRole(principal.roleId())
                 ? principal.userId()
                 : null;
-        return service.listInvoices(businessId, resolvedBranch, status, createdByFilter);
+        return service.listInvoices(businessId, resolvedBranch, status, createdByFilter, remote);
     }
 
     @GetMapping("/invoices/{id}")

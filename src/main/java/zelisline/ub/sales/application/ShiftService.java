@@ -63,6 +63,8 @@ import zelisline.ub.tenancy.application.BranchResolutionService;
 import zelisline.ub.tenancy.domain.Branch;
 import zelisline.ub.tenancy.repository.BranchRepository;
 import zelisline.ub.till.repository.TillDeviceRepository;
+import zelisline.ub.grocery.GroceryConstants;
+import zelisline.ub.grocery.repository.GroceryInvoiceRepository;
 import zelisline.ub.posdraft.application.PosDraftService;
 
 @Service
@@ -89,6 +91,12 @@ public class ShiftService {
     private final AuditEventPublisher auditEventPublisher;
     private final AuditEventBuilder auditEventBuilder;
     private final PosDraftService posDraftService;
+    private final GroceryInvoiceRepository groceryInvoiceRepository;
+
+    /** Delivery bills that still have to be paid or returned before a shift can close. */
+    private static final List<String> OPEN_REMOTE_BILL_STATUSES = List.of(
+            GroceryConstants.STATUS_PENDING_PAYMENT,
+            GroceryConstants.STATUS_EXPIRED);
 
     // ========================================================================
     // OPEN SHIFT
@@ -299,6 +307,7 @@ public class ShiftService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Shift is not open");
         }
         assertCanCloseShift(s, userId, roleId, tillDeviceHeader);
+        assertRemoteBillsSettled(s);
 
         drawoutService.applyUnappliedLiveDrawouts(s);
 
@@ -836,6 +845,21 @@ public class ShiftService {
      * a colleague's shift on this device, and the legacy shared-branch drawer.
      * They may not close a different till. Managers and admins may close any shift.
      */
+    /**
+     * A bill is an unpaid sale. Closing would hide goods that left without money,
+     * so every open delivery bill at the branch has to be cash, M-Pesa, or returned first.
+     */
+    private void assertRemoteBillsSettled(Shift s) {
+        long open = groceryInvoiceRepository.countByBusinessIdAndBranchIdAndRemoteTrueAndStatusIn(
+                s.getBusinessId(), s.getBranchId(), OPEN_REMOTE_BILL_STATUSES);
+        if (open <= 0) {
+            return;
+        }
+        String noun = open == 1 ? "1 bill is" : open + " bills are";
+        throw new ResponseStatusException(HttpStatus.CONFLICT,
+                noun + " still out. Mark each one cash, M-Pesa, or returned before closing this shift.");
+    }
+
     private void assertCanCloseShift(
             Shift s,
             String userId,

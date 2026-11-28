@@ -10,7 +10,10 @@ public record CreateGroceryInvoiceRequest(
         @NotBlank String branchId,
         @NotEmpty @Valid List<CreateGroceryInvoiceLineRequest> lines,
         String notes,
-        /** When true, requires customerPhone; triggers SMS + STK after create. */
+        /**
+         * Delivery bill: an unpaid sale that leaves with the goods.
+         * Phone is optional; when present, an M-Pesa prompt is sent.
+         */
         Boolean remote,
         String customerPhone,
         String customerId

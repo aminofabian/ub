@@ -1,6 +1,7 @@
 package zelisline.ub.grocery.repository;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -104,4 +105,28 @@ public interface GroceryInvoiceRepository extends JpaRepository<GroceryInvoice, 
             @Param("status") String status,
             @Param("cutoff") Instant cutoff
     );
+
+    long countByBusinessIdAndBranchIdAndRemoteTrueAndStatusIn(
+            String businessId,
+            String branchId,
+            Collection<String> statuses);
+
+    /**
+     * Remote (send-bill) invoices for a branch. {@code createdBy} blank means every cashier.
+     */
+    @Query("""
+            select gi from GroceryInvoice gi
+             where gi.businessId = :businessId
+               and gi.branchId = :branchId
+               and gi.remote = true
+               and gi.status in :statuses
+               and (:createdBy is null or :createdBy = '' or gi.createdBy = :createdBy)
+             order by gi.createdAt desc
+            """)
+    List<GroceryInvoice> findRemoteBills(
+            @Param("businessId") String businessId,
+            @Param("branchId") String branchId,
+            @Param("statuses") Collection<String> statuses,
+            @Param("createdBy") String createdBy,
+            Pageable pageable);
 }

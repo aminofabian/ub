@@ -1,7 +1,10 @@
 package zelisline.ub.sales.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -14,6 +17,7 @@ import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -22,9 +26,11 @@ import zelisline.ub.audit.application.AuditEventPublisher;
 import zelisline.ub.finance.application.CashDrawerSummaryService;
 import zelisline.ub.finance.application.LedgerAccountResolver;
 import zelisline.ub.finance.application.LedgerPostingPort;
+import zelisline.ub.grocery.repository.GroceryInvoiceRepository;
 import zelisline.ub.identity.repository.UserRepository;
 import zelisline.ub.posdraft.application.PosDraftService;
 import zelisline.ub.sales.SalesConstants;
+import zelisline.ub.sales.api.dto.PostCloseShiftRequest;
 import zelisline.ub.sales.domain.Shift;
 import zelisline.ub.sales.repository.ShiftAuditLogRepository;
 import zelisline.ub.sales.repository.ShiftDenominationRepository;
@@ -54,6 +60,7 @@ class ShiftCloseAutoManagedTest {
     private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
     private final AuditEventPublisher auditPublisher = mock(AuditEventPublisher.class);
     private final PosDraftService drafts = mock(PosDraftService.class);
+    private final GroceryInvoiceRepository bills = mock(GroceryInvoiceRepository.class);
 
     private final ShiftService service = new ShiftService(
             shifts,
@@ -73,7 +80,8 @@ class ShiftCloseAutoManagedTest {
             events,
             auditPublisher,
             new AuditEventBuilder(new ObjectMapper()),
-            drafts);
+            drafts,
+            bills);
 
     @Test
     void closesTheHiddenShiftAtItsExpectedCashWithNoVariance() {
@@ -150,6 +158,27 @@ class ShiftCloseAutoManagedTest {
         service.closeAutoManagedShifts(BUSINESS, null);
 
         assertThat(hidden.getClosedBy()).isEqualTo(CASHIER);
+    }
+
+    @Test
+    void refusesToCloseWhileBillsAreStillOut() {
+        Shift open = hiddenShift("shift-1", "400.00");
+        open.setAutoManaged(false);
+        when(shifts.findByIdAndBusinessIdForUpdate(open.getId(), BUSINESS)).thenReturn(Optional.of(open));
+        when(bills.countByBusinessIdAndBranchIdAndRemoteTrueAndStatusIn(
+                eq(BUSINESS), eq("branch-1"), anyCollection())).thenReturn(2L);
+
+        assertThatThrownBy(() -> service.closeShift(
+                BUSINESS,
+                open.getId(),
+                new PostCloseShiftRequest(new BigDecimal("400.00"), null, null, null, null),
+                CASHIER,
+                null,
+                null))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("2 bills are still out");
+        assertThat(open.getStatus()).isEqualTo(SalesConstants.SHIFT_STATUS_OPEN);
+        verify(shifts, never()).save(any());
     }
 
     @Test

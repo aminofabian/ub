@@ -33,6 +33,7 @@ public record GroceryInvoiceResponse(
         String customerPhone,
         String customerId,
         String lastStkStatus,
-        Instant lastStkAt
+        Instant lastStkAt,
+        String tillDeviceKey
 ) {
 }

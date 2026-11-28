@@ -22,6 +22,7 @@ public record GroceryInvoiceSummaryResponse(
         Instant lastStkAt,
         /** Who the goods went to, when the cashier wrote a name. */
         String notes,
-        String cancelledReason
+        String cancelledReason,
+        String tillDeviceKey
 ) {
 }

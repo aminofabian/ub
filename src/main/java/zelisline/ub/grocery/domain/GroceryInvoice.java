@@ -94,6 +94,10 @@ public class GroceryInvoice {
     @Column(name = "is_remote", nullable = false)
     private boolean remote;
 
+    /** Register that sent a delivery bill. Other tills do not see it or wait on it. */
+    @Column(name = "till_device_key", length = 64)
+    private String tillDeviceKey;
+
     @Column(name = "last_stk_status", length = 24)
     private String lastStkStatus;
 

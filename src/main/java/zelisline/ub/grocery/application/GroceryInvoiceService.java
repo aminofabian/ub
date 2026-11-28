@@ -96,6 +96,16 @@ public class GroceryInvoiceService {
             CreateGroceryInvoiceRequest request,
             String userId
     ) {
+        return createInvoice(businessId, request, userId, null);
+    }
+
+    @Transactional
+    public GroceryInvoiceResponse createInvoice(
+            String businessId,
+            CreateGroceryInvoiceRequest request,
+            String userId,
+            String tillDeviceKey
+    ) {
         branchRepository.findByIdAndBusinessIdAndDeletedAtIsNull(request.branchId(), businessId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Branch not found"));
 
@@ -153,6 +163,12 @@ public class GroceryInvoiceService {
             // cash, M-Pesa, or returned — it does not age out like a counter invoice.
             invoice.setExpiresAt(Instant.now().plus(365, ChronoUnit.DAYS));
             invoice.setRemote(true);
+            String tillKey = blankToNull(tillDeviceKey);
+            if (tillKey == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "This till has no register id. Refresh the cashier and send the bill again.");
+            }
+            invoice.setTillDeviceKey(tillKey.length() > 64 ? tillKey.substring(0, 64) : tillKey);
             invoice.setCustomerPhone(remotePhone);
             if (request.customerId() != null && !request.customerId().isBlank()) {
                 invoice.setCustomerId(request.customerId().trim());
@@ -249,7 +265,7 @@ public class GroceryInvoiceService {
             String status,
             String createdByFilter
     ) {
-        return listInvoices(businessId, branchId, status, createdByFilter, null);
+        return listInvoices(businessId, branchId, status, createdByFilter, null, null);
     }
 
     /**
@@ -262,11 +278,16 @@ public class GroceryInvoiceService {
             String branchId,
             String status,
             String createdByFilter,
-            Boolean remoteOnly
+            Boolean remoteOnly,
+            String tillDeviceKey
     ) {
         boolean ownOnly = createdByFilter != null && !createdByFilter.isBlank();
         boolean filterStatus = status != null && !status.isBlank();
         if (Boolean.TRUE.equals(remoteOnly)) {
+            String tillKey = blankToNull(tillDeviceKey);
+            if (tillKey == null) {
+                return new GroceryInvoiceListResponse(List.of());
+            }
             java.util.List<String> statuses = filterStatus
                     ? java.util.List.of(status)
                     : java.util.List.of(
@@ -274,9 +295,10 @@ public class GroceryInvoiceService {
                             GroceryConstants.STATUS_EXPIRED,
                             GroceryConstants.STATUS_PAID,
                             GroceryConstants.STATUS_CANCELLED);
-            List<GroceryInvoice> remoteBills = invoiceRepository.findRemoteBills(
+            List<GroceryInvoice> remoteBills = invoiceRepository.findRemoteBillsForTill(
                     businessId,
                     branchId,
+                    tillKey,
                     statuses,
                     ownOnly ? createdByFilter : "",
                     PageRequest.of(0, 80));
@@ -324,7 +346,8 @@ public class GroceryInvoiceService {
                     invoice.getLastStkStatus(),
                     invoice.getLastStkAt(),
                     invoice.getNotes(),
-                    invoice.getCancelledReason()
+                    invoice.getCancelledReason(),
+                    invoice.getTillDeviceKey()
             ));
         }
         return summaries;
@@ -404,7 +427,19 @@ public class GroceryInvoiceService {
             CancelGroceryInvoiceRequest request,
             String userId
     ) {
+        return cancelInvoice(businessId, invoiceId, request, userId, null);
+    }
+
+    @Transactional
+    public GroceryInvoiceResponse cancelInvoice(
+            String businessId,
+            String invoiceId,
+            CancelGroceryInvoiceRequest request,
+            String userId,
+            String tillDeviceKey
+    ) {
         GroceryInvoice invoice = loadInvoiceOrThrow(businessId, invoiceId);
+        assertBillOnThisTill(invoice, tillDeviceKey);
 
         if (!invoice.isPending() && !isSettleableRemote(invoice)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
@@ -454,6 +489,7 @@ public class GroceryInvoiceService {
             String tillDeviceKey
     ) {
         GroceryInvoice invoice = loadInvoiceOrThrow(businessId, invoiceId);
+        assertBillOnThisTill(invoice, tillDeviceKey);
 
         if (!invoice.isPending() && !isSettleableRemote(invoice)) {
             if (invoice.isPaid()) {
@@ -840,7 +876,8 @@ public class GroceryInvoiceService {
                 invoice.getCustomerPhone(),
                 invoice.getCustomerId(),
                 invoice.getLastStkStatus(),
-                invoice.getLastStkAt()
+                invoice.getLastStkAt(),
+                invoice.getTillDeviceKey()
         );
     }
 
@@ -864,9 +901,34 @@ public class GroceryInvoiceService {
         return invoice.isRemote() && invoice.isExpired();
     }
 
+    /**
+     * A delivery bill is this register's unpaid sale. Another till cannot clear it
+     * or take the money into its own drawer. A bill with no till (sent before tills
+     * were stored) can still be cleared.
+     */
+    private static void assertBillOnThisTill(GroceryInvoice invoice, String tillDeviceKey) {
+        if (!invoice.isRemote()) {
+            return;
+        }
+        String owner = invoice.getTillDeviceKey();
+        if (owner == null || owner.isBlank()) {
+            return;
+        }
+        String caller = tillDeviceKey == null ? "" : tillDeviceKey.trim();
+        if (!owner.equals(caller)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This bill belongs to another till.");
+        }
+    }
+
     @Transactional
     public RemoteInvoiceStkResponse resendRemoteStk(String businessId, String invoiceId) {
+        return resendRemoteStk(businessId, invoiceId, null);
+    }
+
+    @Transactional
+    public RemoteInvoiceStkResponse resendRemoteStk(String businessId, String invoiceId, String tillDeviceKey) {
         GroceryInvoice invoice = loadInvoiceOrThrow(businessId, invoiceId);
+        assertBillOnThisTill(invoice, tillDeviceKey);
         if (!invoice.isRemote()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invoice is not a remote bill");
         }
@@ -927,7 +989,7 @@ public class GroceryInvoiceService {
                         invoice.getGrandTotal(),
                         reference)), null, null, null);
         try {
-            payInvoice(businessId, invoiceId, payReq, userId, roleId);
+            payInvoice(businessId, invoiceId, payReq, userId, roleId, invoice.getTillDeviceKey());
             return true;
         } catch (ResponseStatusException e) {
             if (e.getStatusCode() == HttpStatus.CONFLICT

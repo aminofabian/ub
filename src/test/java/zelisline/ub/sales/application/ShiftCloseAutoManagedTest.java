@@ -164,9 +164,10 @@ class ShiftCloseAutoManagedTest {
     void refusesToCloseWhileBillsAreStillOut() {
         Shift open = hiddenShift("shift-1", "400.00");
         open.setAutoManaged(false);
+        open.setTillDeviceKey("till-a");
         when(shifts.findByIdAndBusinessIdForUpdate(open.getId(), BUSINESS)).thenReturn(Optional.of(open));
-        when(bills.countByBusinessIdAndBranchIdAndRemoteTrueAndStatusIn(
-                eq(BUSINESS), eq("branch-1"), anyCollection())).thenReturn(2L);
+        when(bills.countOpenRemoteBillsForTill(
+                eq(BUSINESS), eq("branch-1"), eq("till-a"), anyCollection())).thenReturn(2L);
 
         assertThatThrownBy(() -> service.closeShift(
                 BUSINESS,
@@ -176,7 +177,7 @@ class ShiftCloseAutoManagedTest {
                 null,
                 null))
                 .isInstanceOf(ResponseStatusException.class)
-                .hasMessageContaining("2 bills are still out");
+                .hasMessageContaining("2 bills on this till are still out");
         assertThat(open.getStatus()).isEqualTo(SalesConstants.SHIFT_STATUS_OPEN);
         verify(shifts, never()).save(any());
     }

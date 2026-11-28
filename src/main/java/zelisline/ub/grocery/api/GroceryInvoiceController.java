@@ -60,7 +60,8 @@ public class GroceryInvoiceController {
         var response = service.createInvoice(
                 TenantRequestIds.resolveBusinessId(request),
                 safe,
-                principal.userId()
+                principal.userId(),
+                request.getHeader(TillDeviceService.TILL_DEVICE_HEADER)
         );
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
@@ -86,6 +87,7 @@ public class GroceryInvoiceController {
             @RequestParam(required = false) String branchId,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) Boolean remote,
+            @RequestParam(required = false) String tillDeviceKey,
             HttpServletRequest request
     ) {
         TenantPrincipal principal = CurrentTenantUser.requireHuman(request);
@@ -103,7 +105,18 @@ public class GroceryInvoiceController {
         String createdByFilter = branchResolutionService.isGroceryClerkRole(principal.roleId())
                 ? principal.userId()
                 : null;
-        return service.listInvoices(businessId, resolvedBranch, status, createdByFilter, remote);
+        String headerTill = request.getHeader(TillDeviceService.TILL_DEVICE_HEADER);
+        String tillForBills = null;
+        if (Boolean.TRUE.equals(remote)) {
+            // A cashier only sees this register. A manager closing another till may name it.
+            boolean locked = branchResolutionService.isBranchLockedRole(principal.roleId());
+            if (!locked && tillDeviceKey != null && !tillDeviceKey.isBlank()) {
+                tillForBills = tillDeviceKey.trim();
+            } else if (headerTill != null && !headerTill.isBlank()) {
+                tillForBills = headerTill.trim();
+            }
+        }
+        return service.listInvoices(businessId, resolvedBranch, status, createdByFilter, remote, tillForBills);
     }
 
     @GetMapping("/invoices/{id}")
@@ -139,7 +152,8 @@ public class GroceryInvoiceController {
                 businessId,
                 id,
                 body,
-                principal.userId()
+                principal.userId(),
+                request.getHeader(TillDeviceService.TILL_DEVICE_HEADER)
         );
     }
 
@@ -189,7 +203,8 @@ public class GroceryInvoiceController {
         CurrentTenantUser.requireHuman(request);
         return service.resendRemoteStk(
                 TenantRequestIds.resolveBusinessId(request),
-                id
+                id,
+                request.getHeader(TillDeviceService.TILL_DEVICE_HEADER)
         );
     }
 

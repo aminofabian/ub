@@ -846,18 +846,22 @@ public class ShiftService {
      * They may not close a different till. Managers and admins may close any shift.
      */
     /**
-     * A bill is an unpaid sale. Closing would hide goods that left without money,
-     * so every open delivery bill at the branch has to be cash, M-Pesa, or returned first.
+     * A bill is an unpaid sale on the till that sent it. Closing that till would hide
+     * goods that left without money. Another till's bills do not hold this drawer.
      */
     private void assertRemoteBillsSettled(Shift s) {
-        long open = groceryInvoiceRepository.countByBusinessIdAndBranchIdAndRemoteTrueAndStatusIn(
-                s.getBusinessId(), s.getBranchId(), OPEN_REMOTE_BILL_STATUSES);
+        String tillKey = s.getTillDeviceKey();
+        if (tillKey != null && tillKey.isBlank()) {
+            tillKey = null;
+        }
+        long open = groceryInvoiceRepository.countOpenRemoteBillsForTill(
+                s.getBusinessId(), s.getBranchId(), tillKey, OPEN_REMOTE_BILL_STATUSES);
         if (open <= 0) {
             return;
         }
-        String noun = open == 1 ? "1 bill is" : open + " bills are";
+        String noun = open == 1 ? "1 bill on this till is" : open + " bills on this till are";
         throw new ResponseStatusException(HttpStatus.CONFLICT,
-                noun + " still out. Mark each one cash, M-Pesa, or returned before closing this shift.");
+                noun + " still out. Mark each one cash, M-Pesa, or returned before closing.");
     }
 
     private void assertCanCloseShift(

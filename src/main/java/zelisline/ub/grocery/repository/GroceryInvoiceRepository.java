@@ -106,26 +106,44 @@ public interface GroceryInvoiceRepository extends JpaRepository<GroceryInvoice, 
             @Param("cutoff") Instant cutoff
     );
 
-    long countByBusinessIdAndBranchIdAndRemoteTrueAndStatusIn(
-            String businessId,
-            String branchId,
-            Collection<String> statuses);
+    /**
+     * Open delivery bills for one register. A null till key matches only bills that
+     * were never tied to a register (legacy). A named till does not see those.
+     */
+    @Query("""
+            select count(gi) from GroceryInvoice gi
+             where gi.businessId = :businessId
+               and gi.branchId = :branchId
+               and gi.remote = true
+               and gi.status in :statuses
+               and (
+                    (:tillKey is null and gi.tillDeviceKey is null)
+                    or gi.tillDeviceKey = :tillKey
+               )
+            """)
+    long countOpenRemoteBillsForTill(
+            @Param("businessId") String businessId,
+            @Param("branchId") String branchId,
+            @Param("tillKey") String tillKey,
+            @Param("statuses") Collection<String> statuses);
 
     /**
-     * Remote (send-bill) invoices for a branch. {@code createdBy} blank means every cashier.
+     * Delivery bills for one register. {@code createdBy} blank means every cashier on that till.
      */
     @Query("""
             select gi from GroceryInvoice gi
              where gi.businessId = :businessId
                and gi.branchId = :branchId
                and gi.remote = true
+               and gi.tillDeviceKey = :tillKey
                and gi.status in :statuses
                and (:createdBy is null or :createdBy = '' or gi.createdBy = :createdBy)
              order by gi.createdAt desc
             """)
-    List<GroceryInvoice> findRemoteBills(
+    List<GroceryInvoice> findRemoteBillsForTill(
             @Param("businessId") String businessId,
             @Param("branchId") String branchId,
+            @Param("tillKey") String tillKey,
             @Param("statuses") Collection<String> statuses,
             @Param("createdBy") String createdBy,
             Pageable pageable);

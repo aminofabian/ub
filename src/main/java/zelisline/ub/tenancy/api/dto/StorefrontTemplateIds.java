@@ -25,6 +25,7 @@ public final class StorefrontTemplateIds {
             "print-atelier",
             "blank-drop",
             "pastry-case",
+            "grain-bowl",
             "comilmart",
             "climax-floor",
             "daily-gazette",

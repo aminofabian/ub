@@ -64,6 +64,10 @@ public class PublicHostResolverService {
     private final RegionCatalogAuditService regionCatalogAuditService;
     private final SubscriptionAccessPolicy subscriptionAccessPolicy;
 
+    /** Absent in unit tests that construct the service by hand. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private zelisline.ub.billing.application.OpeningLoaderEntitlement openingLoaderEntitlement;
+
     public PublicHostResolverService(
             DomainMappingRepository domainMappingRepository,
             BusinessRepository businessRepository,
@@ -339,6 +343,10 @@ public class PublicHostResolverService {
                 : null;
         MetaPixelPublicConfig metaPixel =
                 metaCapiSettingsService.readPublicPixelConfig(business.getSettings());
+        java.util.Map<String, Boolean> featureFlags = config.featureFlags();
+        if (openingLoaderEntitlement != null) {
+            featureFlags = openingLoaderEntitlement.visibleFlags(business, featureFlags);
+        }
         return new PublicHostResolveResponse(
                 business.getId(),
                 business.getName(),
@@ -346,7 +354,7 @@ public class PublicHostResolverService {
                 status.name(),
                 config.branding(),
                 config.authConfig(),
-                config.featureFlags(),
+                featureFlags,
                 storefront.enabled(),
                 storefront.storeThemeId(),
                 storefront.landingTemplateId(),

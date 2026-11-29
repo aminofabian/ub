@@ -743,6 +743,25 @@ public class StorefrontSettingsService {
         String currentSettings,
         FeatureFlagsPatchRequest patch
     ) {
+        return mergeFeatureFlags(currentSettings, patch, true);
+    }
+
+    /**
+     * @param openingCustomizationAllowed when false, a patch cannot hide the
+     *        opening screen or put the shop's name on it. A stored choice is
+     *        left in place for the day the shop pays.
+     */
+    public String mergeFeatureFlags(
+        String currentSettings,
+        FeatureFlagsPatchRequest patch,
+        boolean openingCustomizationAllowed
+    ) {
+        Boolean openingLoader = patch == null ? null : patch.uiOpeningLoader();
+        Boolean openingNamed = patch == null ? null : patch.uiOpeningLoaderNamed();
+        if (!openingCustomizationAllowed) {
+            openingLoader = null;
+            openingNamed = null;
+        }
         if (patch == null
                 || (patch.posDrafts() == null
                         && patch.butcherPosEnabled() == null
@@ -761,7 +780,8 @@ public class StorefrontSettingsService {
                         && patch.tillListen() == null
                         && patch.hubAlerts() == null
                         && patch.posCashierDrawoutAccess() == null
-                        && patch.uiOpeningLoader() == null
+                        && openingLoader == null
+                        && openingNamed == null
                         && patch.shiftsDisabled() == null
                         && patch.shiftsEmailCloseReports() == null
                         && patch.supplierCounterOrders() == null
@@ -837,7 +857,12 @@ public class StorefrontSettingsService {
         putFlagIfPresent(
                 flags,
                 FeatureFlagService.FLAG_UI_OPENING_LOADER,
-                patch.uiOpeningLoader()
+                openingLoader
+        );
+        putFlagIfPresent(
+                flags,
+                FeatureFlagService.FLAG_UI_OPENING_LOADER_NAMED,
+                openingNamed
         );
         putFlagIfPresent(
                 flags,

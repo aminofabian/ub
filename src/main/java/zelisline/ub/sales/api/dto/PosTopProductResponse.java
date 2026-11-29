@@ -25,6 +25,10 @@ public record PosTopProductResponse(
         String variantOfItemId,
         Boolean packageVariant,
         BigDecimal packageUnitsPerSale,
+        /** True when the item is sold by weight; the cart takes fractional quantities. */
+        Boolean weighed,
+        /** Unit of measure: each, kg, g, lb, etc. */
+        String unitType,
         /** Live parent name when this SKU is a variant child. */
         String parentName
 ) {

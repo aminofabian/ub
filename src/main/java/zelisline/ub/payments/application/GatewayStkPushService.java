@@ -199,6 +199,29 @@ public class GatewayStkPushService {
             String merchantReference,
             String awaitOwnerId
     ) {
+        return registerTillAwait(businessId, amount, phoneNumber, merchantReference, awaitOwnerId, null, null);
+    }
+
+    /**
+     * As above, with an optional {@code slot}: the cart tab on that till the await belongs to
+     * (ADR 0059). With a slot, a till keeps one open await per tab, so a tab left in the
+     * background still settles when its customer pays; without one, a till keeps a single
+     * await as before.
+     *
+     * <p>{@code liveSlots} names the tabs still open on that till. When given, this till's
+     * per-tab awaits for any other tab are closed: a tab that was sold or removed must not
+     * go on claiming a payment nobody is watching for.
+     */
+    @Transactional
+    public Optional<GatewayStkPush> registerTillAwait(
+            String businessId,
+            BigDecimal amount,
+            String phoneNumber,
+            String merchantReference,
+            String awaitOwnerId,
+            String slot,
+            List<String> liveSlots
+    ) {
         if (amount == null || amount.signum() <= 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "amount must be positive");
         }
@@ -221,11 +244,29 @@ public class GatewayStkPushService {
                         StkPushContextType.POS_PAYMENT,
                         GatewayStkPushStatuses.PENDING,
                         since);
-        String owner = awaitOwnerId != null && !awaitOwnerId.isBlank() ? awaitOwnerId.trim() : null;
+        String till = awaitOwnerId != null && !awaitOwnerId.isBlank() ? awaitOwnerId.trim() : null;
+        String owner = tillAwaitOwnerKey(till, slot);
+        // `open` is newest first: the first few of this till's other tabs are kept, the rest
+        // are closed, so one till can never hold more than MAX_TILL_AWAIT_SLOTS awaits.
+        java.util.Set<String> liveOwners = tillAwaitLiveOwnerKeys(till, liveSlots);
+        int keptForTill = 1;
+        BigDecimal wanted = amount.setScale(0, RoundingMode.HALF_UP);
+        boolean sameAmountStillOpen = false;
         for (GatewayStkPush prior : open) {
-            if (isTillAwaitCheckout(prior.getGatewayCheckoutId())
-                    && isSameAwaitOwner(prior, owner)) {
+            if (!isTillAwaitCheckout(prior.getGatewayCheckoutId())) {
+                continue;
+            }
+            String priorOwner = prior.getAwaitOwnerId();
+            boolean replaced = tillAwaitReplaces(priorOwner, till, owner)
+                    || tillAwaitOrphaned(priorOwner, till, liveOwners);
+            if (!replaced && isTillAwaitOfTill(priorOwner, till)) {
+                keptForTill++;
+                replaced = keptForTill > MAX_TILL_AWAIT_SLOTS;
+            }
+            if (replaced) {
                 markFailed(prior, TILL_AWAIT_REPLACED_REASON);
+            } else if (amountsClose(prior.getAmount(), wanted)) {
+                sameAmountStillOpen = true;
             }
         }
 
@@ -247,7 +288,16 @@ public class GatewayStkPushService {
             push.setAwaitOwnerId(owner);
             pushRepository.save(push);
         }
-        settleFromPendingInboundIfPresent(push);
+        // A payment that arrived unmatched is only taken by this await when no other open
+        // await is waiting for the same amount. With two tabs (or tills) at the same total
+        // the webhook refused to choose; whichever registers next must not choose either,
+        // so the payment stays for a claim.
+        if (sameAmountStillOpen) {
+            log.info("Till await: another open await has the same amount — not late-binding push={}",
+                    push.getId());
+        } else {
+            settleFromPendingInboundIfPresent(push);
+        }
         return Optional.of(push);
     }
 
@@ -256,6 +306,94 @@ public class GatewayStkPushService {
      * or a client that sends no till id) is still replaced by anyone, preserving the
      * previous single-till behaviour.
      */
+    /** Most open awaits one till may hold at once (one per cart tab). */
+    static final int MAX_TILL_AWAIT_SLOTS = 8;
+
+    private static final char TILL_AWAIT_SLOT_SEPARATOR = '#';
+    private static final int AWAIT_OWNER_MAX_LENGTH = 64;
+
+    /**
+     * The value stored in {@code await_owner_id} for a cashier till-await: the till id, or
+     * {@code <till>#<digest of slot>} when the await belongs to one cart tab. The slot is
+     * digested so any client string fits the 64-character column; when even that does not
+     * fit (an unusually long till id) the await is per till, as if no slot was sent.
+     */
+    static String tillAwaitOwnerKey(String till, String slot) {
+        if (till == null || till.isBlank()) {
+            return null;
+        }
+        String t = till.trim();
+        if (slot == null || slot.isBlank()) {
+            return t;
+        }
+        String key = t + TILL_AWAIT_SLOT_SEPARATOR + slotDigest(slot.trim());
+        return key.length() <= AWAIT_OWNER_MAX_LENGTH ? key : t;
+    }
+
+    private static String slotDigest(String slot) {
+        try {
+            byte[] hash = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(slot.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            // 16 bytes = 22 characters: a till id (36) + '#' + 22 stays under 64.
+            return java.util.Base64.getUrlEncoder().withoutPadding()
+                    .encodeToString(java.util.Arrays.copyOf(hash, 16));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** True when {@code priorOwner} is an await of this till: its single one, or any tab's. */
+    static boolean isTillAwaitOfTill(String priorOwner, String till) {
+        if (priorOwner == null || till == null) {
+            return false;
+        }
+        return priorOwner.equals(till) || priorOwner.startsWith(till + TILL_AWAIT_SLOT_SEPARATOR);
+    }
+
+    /**
+     * Whether a new await registered as {@code owner} by {@code till} closes an open one.
+     * <ul>
+     *   <li>An unowned prior (older row, or a client that sends no till id), or a new await
+     *       with no till id, replaces as before: anyone's.</li>
+     *   <li>A per-till await ({@code owner == till}) replaces everything of that till,
+     *       including its per-tab awaits, so switching the tab setting off cleans up.</li>
+     *   <li>A per-tab await replaces the same tab's prior await and the till's single
+     *       per-till one, and leaves the other tabs listening.</li>
+     * </ul>
+     * Other tills are never touched.
+     */
+    static boolean tillAwaitReplaces(String priorOwner, String till, String owner) {
+        if (priorOwner == null || priorOwner.isBlank() || till == null || owner == null) {
+            return true;
+        }
+        if (owner.equals(till)) {
+            return isTillAwaitOfTill(priorOwner, till);
+        }
+        return priorOwner.equals(owner) || priorOwner.equals(till);
+    }
+
+    /** Owner keys of the tabs a till says are still open; null when it did not say. */
+    static java.util.Set<String> tillAwaitLiveOwnerKeys(String till, List<String> liveSlots) {
+        if (till == null || liveSlots == null) {
+            return null;
+        }
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (String liveSlot : liveSlots) {
+            if (liveSlot != null && !liveSlot.isBlank()) {
+                keys.add(tillAwaitOwnerKey(till, liveSlot));
+            }
+        }
+        return keys;
+    }
+
+    /** A per-tab await of this till whose tab is no longer among the till's open ones. */
+    static boolean tillAwaitOrphaned(String priorOwner, String till, java.util.Set<String> liveOwners) {
+        if (liveOwners == null || priorOwner == null || till == null) {
+            return false;
+        }
+        return priorOwner.startsWith(till + TILL_AWAIT_SLOT_SEPARATOR) && !liveOwners.contains(priorOwner);
+    }
+
     private static boolean isSameAwaitOwner(GatewayStkPush prior, String owner) {
         String priorOwner = prior.getAwaitOwnerId();
         if (priorOwner == null || priorOwner.isBlank() || owner == null) {

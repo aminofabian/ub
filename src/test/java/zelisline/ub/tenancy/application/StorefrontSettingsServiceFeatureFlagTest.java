@@ -53,6 +53,14 @@ class StorefrontSettingsServiceFeatureFlagTest {
                 null);
     }
 
+    /** Patch that sets only the shop-name sign. */
+    private static FeatureFlagsPatchRequest openingNamed(Boolean named) {
+        return new FeatureFlagsPatchRequest(
+                null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, named);
+    }
+
     /** Patch that sets only {@code uiOpeningLoader}; every other component stays absent. */
     private static FeatureFlagsPatchRequest openingLoader(Boolean enabled) {
         return new FeatureFlagsPatchRequest(
@@ -363,6 +371,27 @@ class StorefrontSettingsServiceFeatureFlagTest {
 
         assertThat(objectMapper.readTree(merged).path("featureFlags").has("till.require_trusted"))
                 .isFalse();
+    }
+
+    @Test
+    void mergeFeatureFlags_putsTheShopNameOnTheOpeningScreen() throws Exception {
+        String merged = service.mergeFeatureFlags("{}", openingNamed(true));
+
+        assertThat(objectMapper.readTree(merged)
+                        .path("featureFlags")
+                        .path("ui.opening_loader_named")
+                        .asBoolean())
+                .isTrue();
+    }
+
+    @Test
+    void mergeFeatureFlags_unpaidShopCannotChangeTheOpeningScreen() throws Exception {
+        String current = "{\"featureFlags\":{\"ui.opening_loader\":false,\"ui.opening_loader_named\":true}}";
+        String merged = service.mergeFeatureFlags(current, openingNamed(false), false);
+
+        var flags = objectMapper.readTree(merged).path("featureFlags");
+        assertThat(flags.path("ui.opening_loader").asBoolean(true)).isFalse();
+        assertThat(flags.path("ui.opening_loader_named").asBoolean()).isTrue();
     }
 
     @Test

@@ -108,6 +108,10 @@ public class TenancyService {
     /** Lazy: the sales module depends on tenancy, so resolve it on use, not at construction. */
     private final ObjectProvider<ShiftService> shiftService;
 
+    /** Absent in unit tests that construct the service by hand. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private zelisline.ub.billing.application.OpeningLoaderEntitlement openingLoaderEntitlement;
+
     /** True when the settings JSON has the "shifts are off" flag set. */
     private boolean shiftsTurnedOff(String settingsJson) {
         if (settingsJson == null || settingsJson.isBlank()) {
@@ -626,10 +630,13 @@ public class TenancyService {
         }
         if (request.featureFlags() != null) {
             String beforeFlags = business.getSettings();
+            boolean openingSignAllowed = openingLoaderEntitlement == null
+                    || openingLoaderEntitlement.allowed(business);
             business.setSettings(
                 storefrontSettingsService.mergeFeatureFlags(
                     beforeFlags,
-                    request.featureFlags()
+                    request.featureFlags(),
+                    openingSignAllowed
                 )
             );
             cashierCapabilityAuditService.publishChanges(
@@ -1177,7 +1184,9 @@ public class TenancyService {
             profile,
             onboarding,
             bundle.branding(),
-            bundle.featureFlags(),
+            openingLoaderEntitlement == null
+                    ? bundle.featureFlags()
+                    : openingLoaderEntitlement.visibleFlags(business, bundle.featureFlags()),
             storefrontSettingsService.readCashierDrawoutAccess(business.getSettings()),
             hubAlerts,
             metaCapi,

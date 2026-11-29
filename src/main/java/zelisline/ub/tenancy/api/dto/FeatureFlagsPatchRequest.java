@@ -66,7 +66,12 @@ public record FeatureFlagsPatchRequest(
          * Only registered tills may sell / PIN-unlock when the branch already has trusted tills.
          * Absent / false keeps selling open for any signed-in till worker.
          */
-        Boolean tillRequireTrusted
+        Boolean tillRequireTrusted,
+        /**
+         * Put the shop's name on the opening screen. Absent leaves the stored
+         * value. Paying shops only.
+         */
+        Boolean uiOpeningLoaderNamed
 ) {
 
     /** The fields before {@code supplierCounterOrders} / {@code tillRequireTrusted}; both stay unchanged. */
@@ -96,7 +101,7 @@ public record FeatureFlagsPatchRequest(
                 posCashierAddPhoto, posCashierOrderPad, posCashierOrderConfirm, posCashierDrawout,
                 posCashierClearSale, posCashierClearAllSales, posCashierMpesaCode, posCatalogHybrid,
                 shiftsPrefillOpeningFromLastClose, tillListen, hubAlerts, posCashierDrawoutAccess,
-                uiOpeningLoader, shiftsDisabled, shiftsEmailCloseReports, null, null);
+                uiOpeningLoader, shiftsDisabled, shiftsEmailCloseReports, null, null, null);
     }
 
     /** The fields before {@code tillRequireTrusted} was added; it is left unchanged. */
@@ -127,6 +132,39 @@ public record FeatureFlagsPatchRequest(
                 posCashierAddPhoto, posCashierOrderPad, posCashierOrderConfirm, posCashierDrawout,
                 posCashierClearSale, posCashierClearAllSales, posCashierMpesaCode, posCatalogHybrid,
                 shiftsPrefillOpeningFromLastClose, tillListen, hubAlerts, posCashierDrawoutAccess,
-                uiOpeningLoader, shiftsDisabled, shiftsEmailCloseReports, supplierCounterOrders, null);
+                uiOpeningLoader, shiftsDisabled, shiftsEmailCloseReports, supplierCounterOrders, null, null);
+    }
+
+    /** The fields before the shop-name sign; it is left unchanged. */
+    public FeatureFlagsPatchRequest(
+            PosDraftsFeatureFlagsPatch posDrafts,
+            Boolean butcherPosEnabled,
+            Boolean posCashierPriceEdit,
+            Boolean posCashierCreateProduct,
+            Boolean posCashierWeighedToggle,
+            Boolean posCashierAddPhoto,
+            Boolean posCashierOrderPad,
+            Boolean posCashierOrderConfirm,
+            Boolean posCashierDrawout,
+            Boolean posCashierClearSale,
+            Boolean posCashierClearAllSales,
+            Boolean posCashierMpesaCode,
+            Boolean posCatalogHybrid,
+            Boolean shiftsPrefillOpeningFromLastClose,
+            PosTillListenFeatureFlagsPatch tillListen,
+            HubAlertsFeatureFlagsPatch hubAlerts,
+            CashierDrawoutAccessPatch posCashierDrawoutAccess,
+            Boolean uiOpeningLoader,
+            Boolean shiftsDisabled,
+            Boolean shiftsEmailCloseReports,
+            Boolean supplierCounterOrders,
+            Boolean tillRequireTrusted
+    ) {
+        this(posDrafts, butcherPosEnabled, posCashierPriceEdit, posCashierCreateProduct, posCashierWeighedToggle,
+                posCashierAddPhoto, posCashierOrderPad, posCashierOrderConfirm, posCashierDrawout,
+                posCashierClearSale, posCashierClearAllSales, posCashierMpesaCode, posCatalogHybrid,
+                shiftsPrefillOpeningFromLastClose, tillListen, hubAlerts, posCashierDrawoutAccess,
+                uiOpeningLoader, shiftsDisabled, shiftsEmailCloseReports, supplierCounterOrders,
+                tillRequireTrusted, null);
     }
 }

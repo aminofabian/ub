@@ -127,6 +127,8 @@ public class PosTopProductsService {
                     blankToNull(item.getVariantOfItemId()),
                     item.isPackageVariant() ? Boolean.TRUE : Boolean.FALSE,
                     packUnits,
+                    item.isWeighed(),
+                    blankToNull(item.getUnitType()),
                     blankToNull(parentName)
             ));
         }
@@ -189,6 +191,8 @@ public class PosTopProductsService {
                     blankToNull(row.variantOfItemId()),
                     row.packageVariant() ? Boolean.TRUE : Boolean.FALSE,
                     row.packageUnitsPerSale(),
+                    row.isWeighed(),
+                    blankToNull(row.unitType()),
                     blankToNull(row.parentName())
             ));
         }

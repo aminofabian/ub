@@ -169,7 +169,9 @@ public class MpesaStkIntentApiController {
                         body.amount(),
                         body.phoneNumber(),
                         idempotencyKey != null ? idempotencyKey.trim() : null,
-                        request.getHeader(TillDeviceService.TILL_DEVICE_HEADER))
+                        request.getHeader(TillDeviceService.TILL_DEVICE_HEADER),
+                        body.slot(),
+                        body.liveSlots())
                 .map(push -> new PosTillAwaitResponse(
                         true,
                         push.getGatewayCheckoutId(),

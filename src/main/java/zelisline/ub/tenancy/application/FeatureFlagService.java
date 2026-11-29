@@ -167,6 +167,13 @@ public class FeatureFlagService {
     public static final String FLAG_UI_OPENING_LOADER = "ui.opening_loader";
 
     /**
+     * Paint the shop's own name on the opening screen instead of the Kiosk sign.
+     * Absent defaults to off. Paying shops only; visitors of an unpaid shop
+     * still see the Kiosk sign.
+     */
+    public static final String FLAG_UI_OPENING_LOADER_NAMED = "ui.opening_loader_named";
+
+    /**
      * When enabled, opening a shift prefills denomination quantities from the
      * most recently closed shift at that branch (cashier can still edit).
      */

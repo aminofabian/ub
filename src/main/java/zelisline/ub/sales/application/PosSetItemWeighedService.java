@@ -70,8 +70,12 @@ public class PosSetItemWeighedService {
                 );
             }
         }
-        // Sale API currently accepts weighed qty in kg only.
-        String nextUnit = weighed ? "kg" : null;
+        String currentUnit = weighed
+                ? null
+                : itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull(id, businessId)
+                        .map(Item::getUnitType)
+                        .orElse(null);
+        String nextUnit = unitAfterWeighedChange(weighed, currentUnit);
 
         return itemCatalogService.patchItem(
                 businessId,
@@ -112,5 +116,20 @@ public class PosSetItemWeighedService {
                 ),
                 actorUserId
         );
+    }
+
+    /**
+     * The unit to save with the weighed flag; null leaves the unit as it is.
+     *
+     * <p>Marking weighed sets kg (the sale API accepts weighed quantities in kg only).
+     * Clearing it puts a kg unit back to each: marking is what set it to kg, and a product
+     * left as "kg, not weighed" reads as sold by weight on screens that go by the unit. Any
+     * other unit (a bottle, a pack) was the shop's own choice and is kept.
+     */
+    static String unitAfterWeighedChange(boolean weighed, String currentUnit) {
+        if (weighed) {
+            return "kg";
+        }
+        return currentUnit != null && "kg".equalsIgnoreCase(currentUnit.trim()) ? "each" : null;
     }
 }

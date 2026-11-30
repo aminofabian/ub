@@ -37,6 +37,12 @@ public final class NotificationTypes {
     /** A completed sale was voided. Owners and admins, except the person who voided it. */
     public static final String SALE_VOIDED = "sale.voided";
     public static final String TILL_ACCESS_REQUESTED = "till.access_requested";
+    /** A staff member entered their own phone; approvers with users.update are asked. */
+    public static final String STAFF_PHONE_REQUESTED = "staff.phone_requested";
+    /** A staff member asked an owner/admin for a reference (ADR 0063). */
+    public static final String STAFF_REFERENCE_REQUESTED = "staff.reference_requested";
+    /** The referee wrote it; tells the staff member. */
+    public static final String STAFF_REFERENCE_WRITTEN = "staff.reference_written";
     /** Purchase order or goods receipt aimed at one cashier till. */
     public static final String TILL_SLIP = "till.slip";
     /** A cashier opened the drawer. */

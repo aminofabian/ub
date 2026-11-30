@@ -14,6 +14,8 @@ public interface PageSealChallengeRepository extends JpaRepository<PageSealChall
 
     List<PageSealChallenge> findByScopeAndSubjectIdAndConsumedAtIsNull(String scope, String subjectId);
 
+    long countByScopeAndSubjectIdAndCreatedAtAfter(String scope, String subjectId, java.time.Instant since);
+
     Optional<PageSealChallenge> findFirstBySetupTokenHashAndConsumedAtIsNullOrderByCreatedAtDesc(
             String setupTokenHash);
 }

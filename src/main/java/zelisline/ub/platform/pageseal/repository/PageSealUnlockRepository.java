@@ -10,4 +10,7 @@ import zelisline.ub.platform.pageseal.domain.PageSealUnlock;
 public interface PageSealUnlockRepository extends JpaRepository<PageSealUnlock, String> {
 
     Optional<PageSealUnlock> findByTokenHashAndExpiresAtAfter(String tokenHash, Instant now);
+
+    Optional<PageSealUnlock> findFirstByScopeAndSubjectIdAndExpiresAtAfterOrderByExpiresAtDesc(
+            String scope, String subjectId, Instant now);
 }

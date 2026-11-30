@@ -35,7 +35,9 @@ import zelisline.ub.credits.repository.CreditAccountRepository;
 import zelisline.ub.credits.repository.CustomerPhoneRepository;
 import zelisline.ub.credits.repository.CustomerRepository;
 import zelisline.ub.identity.domain.User;
+import zelisline.ub.identity.repository.RoleRepository;
 import zelisline.ub.identity.repository.UserRepository;
+import zelisline.ub.billing.application.SubscriptionPlanFit;
 import zelisline.ub.storefront.api.dto.ShopperAccountOverviewResponse;
 import zelisline.ub.storefront.api.dto.ShopperBalancesResponse;
 import zelisline.ub.storefront.api.dto.ShopperLedgerLineResponse;
@@ -48,6 +50,7 @@ public class ShopperAccountService {
     private static final int MAX_PAGE = 80;
 
     private final UserRepository userRepository;
+    private final RoleRepository roleRepository;
     private final CustomerRepository customerRepository;
     private final CustomerPhoneRepository customerPhoneRepository;
     private final CreditAccountRepository creditAccountRepository;
@@ -94,8 +97,15 @@ public class ShopperAccountService {
         if (storePhone == null) {
             storePhone = phone;
         }
-        user.setPhone(storePhone);
-        userRepository.save(user);
+        // A staff member's own phone is where their profile code goes, so it changes only through
+        // an approved phone request (ADR 0061); a shopper's is set here as before.
+        boolean shopper = roleRepository.findById(user.getRoleId())
+                .map(r -> SubscriptionPlanFit.BUYER_ROLE_KEY.equalsIgnoreCase(r.getRoleKey()))
+                .orElse(false);
+        if (shopper) {
+            user.setPhone(storePhone);
+            userRepository.save(user);
+        }
 
         String emailNorm = normalizeEmail(user.getEmail());
         Customer byEmail = findCustomerByEmail(businessId, emailNorm);

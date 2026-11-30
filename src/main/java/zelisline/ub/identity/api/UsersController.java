@@ -40,6 +40,7 @@ import zelisline.ub.identity.api.dto.UpdateUserRequest;
 import zelisline.ub.identity.api.dto.UserPinResponse;
 import zelisline.ub.identity.api.dto.UserResponse;
 import zelisline.ub.identity.application.IdentityService;
+import zelisline.ub.identity.application.StaffPhoneRequestService;
 import zelisline.ub.identity.application.UserInvitationService;
 import zelisline.ub.platform.security.CurrentTenantUser;
 import zelisline.ub.tenancy.api.TenantRequestIds;
@@ -51,6 +52,7 @@ import zelisline.ub.tenancy.api.TenantRequestIds;
 public class UsersController {
 
     private final IdentityService identityService;
+    private final StaffPhoneRequestService staffPhoneRequestService;
     private final UserInvitationService userInvitationService;
     private final AuditEventPublisher auditEventPublisher;
     private final AuditEventBuilder auditEventBuilder;
@@ -120,6 +122,15 @@ public class UsersController {
         String businessId = TenantRequestIds.resolveBusinessId(request);
         String actorId = CurrentTenantUser.auditActorId(request);
         UserResponse before = identityService.getUser(businessId, userId);
+        boolean ownPhone = body.phone() != null
+                && CurrentTenantUser.optionalHuman(request)
+                        .map(p -> userId.equals(p.userId()))
+                        .orElse(false);
+        if (ownPhone) {
+            // An admin editing their own row is not a second approver (ADR 0061).
+            staffPhoneRequestService.request(businessId, userId, body.phone());
+            body = new UpdateUserRequest(body.name(), null, body.branchId(), body.status());
+        }
         UserResponse updated = identityService.updateUser(businessId, userId, body);
         auditEventPublisher.publish(auditEventBuilder.builder(AuditEventCategory.STAFF, AuditEventTypes.USER_UPDATED, AuditEventSeverity.INFO)
                 .businessId(businessId)

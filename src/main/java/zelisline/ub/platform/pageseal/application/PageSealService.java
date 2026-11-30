@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -63,6 +64,11 @@ public class PageSealService {
     private static final Duration LOCK_TTL = Duration.ofMinutes(15);
     private static final int MAX_ATTEMPTS = 5;
     private static final int CODE_DIGITS = 6;
+    /**
+     * Staff profile: codes per sign-in per hour. Each code allows 5 tries, so this also caps
+     * guessing (25 tries an hour) and the SMS bill.
+     */
+    private static final int STAFF_CODES_PER_HOUR = 5;
 
     private final PageSealChallengeRepository challengeRepository;
     private final PageSealUnlockRepository unlockRepository;
@@ -416,11 +422,75 @@ public class PageSealService {
         return mintUnlock(PageSealScopes.CUSTOMER_TAB, account.getId());
     }
 
+    // —— Staff "My profile" lock (ADR 0061) ——
+    // The subject is the caller's sign-in session, so signing out (or signing in elsewhere)
+    // locks the page again; the unlock also lapses after UNLOCK_TTL.
+
+    /**
+     * Texts a code to the staff member's approved phone. Unlike the public seals this never hands
+     * the code back when SMS is not set up (unless {@code allowStubCode}, for dev and tests): a
+     * code in the response would unlock the page for whoever holds the session.
+     */
+    @Transactional
+    public PageSealSendCodeResponse sendStaffProfileCode(
+            String businessId,
+            String sessionSubject,
+            String phone,
+            boolean allowStubCode
+    ) {
+        long recent = challengeRepository.countByScopeAndSubjectIdAndCreatedAtAfter(
+                PageSealScopes.STAFF_PROFILE, sessionSubject, Instant.now().minus(Duration.ofHours(1)));
+        if (recent >= STAFF_CODES_PER_HOUR) {
+            throw new ResponseStatusException(
+                    HttpStatus.TOO_MANY_REQUESTS, "Too many codes this hour. Try again later");
+        }
+        return sendCode(
+                PageSealScopes.STAFF_PROFILE, sessionSubject, phone, businessId,
+                "Your Kiosk profile code is %s. Valid for %d minutes. Do not share it.",
+                !allowStubCode);
+    }
+
+    /**
+     * Checks the code and opens the profile for this session; returns when it locks again.
+     * {@code noRollbackFor}: a wrong code throws, and the attempt it counted must still be saved,
+     * or the 5-try lock never trips.
+     */
+    @Transactional(noRollbackFor = ResponseStatusException.class)
+    public Instant unlockStaffProfile(String sessionSubject, String code) {
+        verifyCodeAndConsume(PageSealScopes.STAFF_PROFILE, sessionSubject, code);
+        return mintUnlock(PageSealScopes.STAFF_PROFILE, sessionSubject).expiresAt();
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<Instant> staffProfileUnlockedUntil(String sessionSubject) {
+        if (sessionSubject == null || sessionSubject.isBlank()) {
+            return Optional.empty();
+        }
+        return unlockRepository
+                .findFirstByScopeAndSubjectIdAndExpiresAtAfterOrderByExpiresAtDesc(
+                        PageSealScopes.STAFF_PROFILE, sessionSubject, Instant.now())
+                .map(PageSealUnlock::getExpiresAt);
+    }
+
     private PageSealSendCodeResponse sendCode(
             String scope,
             String subjectId,
             String phone,
             String businessId
+    ) {
+        return sendCode(
+                scope, subjectId, phone, businessId,
+                "Your Kiosk seal code is %s. Valid for %d minutes. Do not share it.",
+                false);
+    }
+
+    private PageSealSendCodeResponse sendCode(
+            String scope,
+            String subjectId,
+            String phone,
+            String businessId,
+            String messageFormat,
+            boolean requireRealDelivery
     ) {
         Instant now = Instant.now();
         challengeRepository.findFirstByScopeAndSubjectIdAndConsumedAtIsNullOrderByCreatedAtDesc(scope, subjectId)
@@ -441,6 +511,15 @@ public class PageSealService {
             challengeRepository.save(open);
         }
 
+        TenantMessagingConfig messaging = resolveSealMessaging(businessId);
+        boolean smsReady = messaging.enabled() && messaging.smsConfigured();
+        boolean waReady = messaging.enabled() && messaging.metaWhatsAppConfigured();
+        if (requireRealDelivery && !smsReady && !waReady) {
+            throw new ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "Text messages are not set up for this shop yet. Ask the owner to set up SMS.");
+        }
+
         String code = generateOtp(CODE_DIGITS);
         PageSealChallenge challenge = new PageSealChallenge();
         challenge.setScope(scope);
@@ -455,15 +534,15 @@ public class PageSealService {
 
         // Prefer tenant messaging (shop TextSMS/Sozuri + platform Meta). Platform-only missed
         // tenant SMS and reported WhatsApp "sent" while the OTP never arrived.
-        TenantMessagingConfig messaging = resolveSealMessaging(businessId);
-        boolean smsReady = messaging.enabled() && messaging.smsConfigured();
-        boolean waReady = messaging.enabled() && messaging.metaWhatsAppConfigured();
-        String message = "Your Kiosk seal code is " + code + ". Valid for "
-                + CODE_TTL.toMinutes() + " minutes. Do not share it.";
+        String message = String.format(Locale.ROOT, messageFormat, code, CODE_TTL.toMinutes());
         String channel;
         String outcome;
         if (!smsReady && !waReady) {
-            log.info("Page seal OTP stub: scope={} subject={} code={}", scope, subjectId, code);
+            if (requireRealDelivery) {
+                log.info("Page seal OTP stub: scope={} subject={}", scope, subjectId);
+            } else {
+                log.info("Page seal OTP stub: scope={} subject={} code={}", scope, subjectId, code);
+            }
             channel = "sms_stub";
             outcome = "stub";
         } else {
@@ -480,9 +559,13 @@ public class PageSealService {
             }
         }
         // Always surface the code when the provider stubbed — otherwise the UI says "sent" with nothing to enter.
-        String devCode = ("stub".equals(outcome) || (channel != null && channel.contains("stub")))
-                ? code
-                : null;
+        boolean stubbed = "stub".equals(outcome) || (channel != null && channel.contains("stub"));
+        if (stubbed && requireRealDelivery) {
+            throw new ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "Text messages are not set up for this shop yet. Ask the owner to set up SMS.");
+        }
+        String devCode = stubbed ? code : null;
         return new PageSealSendCodeResponse(maskPhone(phone), challenge.getExpiresAt(), channel, devCode);
     }
 

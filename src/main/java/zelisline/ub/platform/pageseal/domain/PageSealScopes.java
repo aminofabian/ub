@@ -6,6 +6,8 @@ public final class PageSealScopes {
     /** Tenant shop supplier public portal at /s/{slug}. */
     public static final String SHOP_SUPPLIER = "shop_supplier";
     public static final String CUSTOMER_TAB = "customer_tab";
+    /** Staff "My profile" lock; subject is the sign-in session id (ADR 0061). */
+    public static final String STAFF_PROFILE = "staff_profile";
 
     private PageSealScopes() {
     }

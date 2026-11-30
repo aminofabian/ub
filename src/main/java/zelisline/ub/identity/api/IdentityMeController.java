@@ -16,10 +16,18 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import zelisline.ub.identity.api.dto.AdminSetPinRequest;
 import zelisline.ub.identity.api.dto.MeOAuthLinksResponse;
+import zelisline.ub.identity.api.dto.PhoneChangeRequest;
+import zelisline.ub.identity.api.dto.PhoneChangeResponse;
+import zelisline.ub.identity.api.dto.ProfileLockStatusResponse;
+import zelisline.ub.identity.api.dto.ProfileUnlockRequest;
+import zelisline.ub.identity.api.dto.ProfileUnlockResponse;
 import zelisline.ub.identity.api.dto.UnlinkOAuthRequest;
 import zelisline.ub.identity.api.dto.UpdateMeRequest;
 import zelisline.ub.identity.api.dto.UserResponse;
 import zelisline.ub.identity.application.IdentityService;
+import zelisline.ub.identity.application.StaffPhoneRequestService;
+import zelisline.ub.identity.application.StaffProfileLockService;
+import zelisline.ub.platform.pageseal.api.dto.PageSealSendCodeResponse;
 import zelisline.ub.platform.security.CurrentTenantUser;
 import zelisline.ub.tenancy.api.TenantRequestIds;
 
@@ -30,6 +38,8 @@ import zelisline.ub.tenancy.api.TenantRequestIds;
 public class IdentityMeController {
 
     private final IdentityService identityService;
+    private final StaffProfileLockService staffProfileLockService;
+    private final StaffPhoneRequestService staffPhoneRequestService;
 
     @GetMapping
     @PreAuthorize("isAuthenticated()")
@@ -87,5 +97,53 @@ public class IdentityMeController {
             principal.userId(),
             body.password()
         );
+    }
+
+    // —— "My profile" lock: an SMS code to the approved phone, per sign-in (ADR 0061) ——
+
+    @GetMapping("/profile-lock")
+    @PreAuthorize("isAuthenticated()")
+    public ProfileLockStatusResponse profileLockStatus(HttpServletRequest request) {
+        var principal = CurrentTenantUser.requireHuman(request);
+        var st = staffProfileLockService.status(TenantRequestIds.resolveBusinessId(request), principal);
+        return new ProfileLockStatusResponse(
+                st.unlocked(), st.unlockedUntil(), st.hasPhone(), st.phoneHint(),
+                st.pendingPhoneHint(), st.pendingRequestedAt());
+    }
+
+    @PostMapping("/profile-lock/send-code")
+    @PreAuthorize("isAuthenticated()")
+    public PageSealSendCodeResponse sendProfileCode(HttpServletRequest request) {
+        var principal = CurrentTenantUser.requireHuman(request);
+        return staffProfileLockService.sendCode(TenantRequestIds.resolveBusinessId(request), principal);
+    }
+
+    @PostMapping("/profile-lock/unlock")
+    @PreAuthorize("isAuthenticated()")
+    public ProfileUnlockResponse unlockProfile(
+            @Valid @RequestBody ProfileUnlockRequest body,
+            HttpServletRequest request
+    ) {
+        var principal = CurrentTenantUser.requireHuman(request);
+        var until = staffProfileLockService.unlock(
+                TenantRequestIds.resolveBusinessId(request), principal, body.code());
+        return new ProfileUnlockResponse(true, until);
+    }
+
+    /** Add or change your own phone. It waits for an admin unless nobody else can approve it. */
+    @PostMapping("/phone-request")
+    @PreAuthorize("isAuthenticated()")
+    public PhoneChangeResponse requestPhone(
+            @Valid @RequestBody PhoneChangeRequest body,
+            HttpServletRequest request
+    ) {
+        var principal = CurrentTenantUser.requireHuman(request);
+        var result = staffPhoneRequestService.request(
+                TenantRequestIds.resolveBusinessId(request), principal.userId(), body.phone());
+        String phoneHint = result.request() == null
+                ? null
+                : StaffPhoneRequestService.maskPhone(result.request().getPhone());
+        return new PhoneChangeResponse(
+                result.outcome().name().toLowerCase(java.util.Locale.ROOT), phoneHint);
     }
 }

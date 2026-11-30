@@ -79,6 +79,8 @@ public class IdentityService {
     private final UserSessionRepository userSessionRepository;
     private final UserOAuthIdentityRepository userOAuthIdentityRepository;
     private final StaffProfileRepository staffProfileRepository;
+    private final UserPhoneWriter userPhoneWriter;
+    private final StaffPhoneRequestService staffPhoneRequestService;
     private final PasswordEncoder passwordEncoder;
     private final CredentialEncryptionService credentialEncryptionService;
     private final ObjectProvider<zelisline.ub.onboarding.progress.application.SetupProgressInvalidatePublisher>
@@ -270,10 +272,9 @@ public class IdentityService {
         if (request.name() != null && !request.name().isBlank()) {
             user.setName(request.name().trim());
         }
-        String previousPhone = user.getPhone();
         if (request.phone() != null) {
-            user.setPhone(blankToNull(request.phone()));
-            syncProfilePhone(businessId, user, previousPhone);
+            // An admin typing a number counts as approved (ADR 0061).
+            userPhoneWriter.apply(businessId, user, blankToNull(request.phone()));
         }
         if (request.branchId() != null) {
             user.setBranchId(blankToNull(request.branchId()));
@@ -346,24 +347,6 @@ public class IdentityService {
         profile.setJoinPayMode(mode);
         profile.setProrateJoinMonth(JoinPayMode.PRORATE.equals(mode));
         staffProfileRepository.save(profile);
-    }
-
-    /**
-     * Staff profiles snapshot the phone at creation, which silently breaks payslip
-     * SMS when the account phone changes later. Re-sync when the profile phone is
-     * blank or still mirrors the previous account phone; a deliberate HR override
-     * (a different number) is left untouched.
-     */
-    private void syncProfilePhone(String businessId, User user, String previousPhone) {
-        String newPhone = user.getPhone();
-        staffProfileRepository.findByBusinessIdAndUserId(businessId, user.getId())
-                .ifPresent(profile -> {
-                    String current = profile.getPhone();
-                    if (current == null || current.isBlank() || current.equals(previousPhone)) {
-                        profile.setPhone(newPhone);
-                        staffProfileRepository.save(profile);
-                    }
-                });
     }
 
     @Transactional
@@ -591,12 +574,13 @@ public class IdentityService {
         if (request.name() != null && !request.name().isBlank()) {
             user.setName(request.name().trim());
         }
-        String previousPhone = user.getPhone();
-        if (request.phone() != null) {
-            user.setPhone(blankToNull(request.phone()));
-            syncProfilePhone(businessId, user, previousPhone);
-        }
         User saved = userRepository.save(user);
+        if (request.phone() != null) {
+            // A number someone enters for themselves waits for an admin, unless nobody else can
+            // approve it (a new shop's only owner): then it applies at once. ADR 0061.
+            staffPhoneRequestService.request(businessId, userId, request.phone());
+            saved = userRepository.findById(userId).orElse(saved);
+        }
         Role role = roleRepository.findById(saved.getRoleId()).orElse(null);
         return toResponse(saved, role);
     }

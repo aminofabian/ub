@@ -83,6 +83,10 @@ public final class AuditEventTypes {
     public static final String SHIFT_CLOSED = "shift.closed";
     /** Owner/admin corrected opening float on an open shift. */
     public static final String SHIFT_OPENING_UPDATED = "shift.opening_updated";
+    /** The opener moved their open shift to another till device. */
+    public static final String SHIFT_TRANSFERRED = "shift.transferred";
+    /** A cashier handed their till to another, confirmed by the incoming cashier's PIN. */
+    public static final String SHIFT_HANDED_OVER = "shift.handed_over";
     public static final String CASH_PAID_IN = "cash.paid_in";
     public static final String CASH_PAID_OUT = "cash.paid_out";
     public static final String CASH_DROP = "cash.drop";

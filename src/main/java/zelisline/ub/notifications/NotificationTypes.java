@@ -49,6 +49,8 @@ public final class NotificationTypes {
     public static final String SHIFT_OPENED = "shift.opened";
     /** A cashier counted out and closed the drawer. */
     public static final String SHIFT_CLOSED = "shift.closed";
+    /** A cashier is handing their till to this person, who signs in there to count and confirm. */
+    public static final String SHIFT_HANDOVER_REQUESTED = "shift.handover_requested";
     /** A supplier bill was posted and the goods are on the shelf. */
     public static final String SUPPLY_POSTED = "supply.posted";
     /** Today's completed sales crossed another KES 5,000. */

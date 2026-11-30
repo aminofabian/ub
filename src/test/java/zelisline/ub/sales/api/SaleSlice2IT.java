@@ -156,6 +156,8 @@ class SaleSlice2IT {
     @Autowired
     private ShiftRepository shiftRepository;
     @Autowired
+    private zelisline.ub.sales.repository.ShiftTillTransferRepository shiftTillTransferRepository;
+    @Autowired
     private SaleRepository saleRepository;
     @Autowired
     private SaleItemRepository saleItemRepository;
@@ -231,6 +233,7 @@ class SaleSlice2IT {
         journalEntryRepository.deleteAll();
         ledgerAccountRepository.deleteAll();
         stockMovementRepository.deleteAll();
+        shiftTillTransferRepository.deleteAll();
         shiftRepository.deleteAll();
         inventoryBatchRepository.deleteAll();
         itemRepository.deleteAll();
@@ -1688,6 +1691,96 @@ class SaleSlice2IT {
         assertThat(rows.get(0).get("id").asText()).isEqualTo(itemId);
         assertThat(rows.get(0).get("totalQuantity").decimalValue())
                 .isEqualByComparingTo(new BigDecimal("5"));
+    }
+
+    // --- Shift moved to another device: the old till's offline queue still lands on it ---
+
+    private static final String TILL_A = "till-power-cut-a1";
+    private static final String TILL_B = "till-spare-b2";
+    private static final String TILL_C = "till-spare-c3";
+
+    @Test
+    void queuedSaleFromOldTill_landsOnShiftMovedAway() throws Exception {
+        String shiftId = openShiftOnTill(TILL_A, new BigDecimal("100.00"));
+        Instant soldOffline = Instant.now();
+        Thread.sleep(20);
+        transferTo(shiftId, TILL_B);
+
+        // The old till comes back and replays its queue with its own till id.
+        mockMvc.perform(saleOnTill(TILL_A, soldOffline))
+                .andExpect(status().isCreated());
+
+        Sale sale = saleRepository.findAll().get(0);
+        assertThat(sale.getShiftId()).isEqualTo(shiftId);
+        assertThat(shiftRepository.findById(shiftId).orElseThrow().getExpectedClosingCash())
+                .isEqualByComparingTo(new BigDecimal("110.00"));
+    }
+
+    @Test
+    void liveSaleOnOldTillAfterMove_isNotPutOnMovedShift() throws Exception {
+        String shiftId = openShiftOnTill(TILL_A, new BigDecimal("100.00"));
+        transferTo(shiftId, TILL_B);
+        Thread.sleep(20);
+
+        mockMvc.perform(saleOnTill(TILL_A, Instant.now()))
+                .andExpect(status().isConflict());
+        assertThat(saleRepository.count()).isZero();
+        assertThat(shiftRepository.findById(shiftId).orElseThrow().getExpectedClosingCash())
+                .isEqualByComparingTo(new BigDecimal("100.00"));
+    }
+
+    @Test
+    void saleFromTillTheShiftOnlyPassedThroughLater_isNotRouted() throws Exception {
+        // Opened on B; a sale is stamped on A while A had no shift; only later does the shift
+        // pass through A on its way to C. That sale was never on this drawer.
+        String shiftId = openShiftOnTill(TILL_B, new BigDecimal("100.00"));
+        Thread.sleep(20);
+        Instant soldOnEmptyTill = Instant.now();
+        Thread.sleep(20);
+        transferTo(shiftId, TILL_A);
+        Thread.sleep(20);
+        transferTo(shiftId, TILL_C);
+
+        mockMvc.perform(saleOnTill(TILL_A, soldOnEmptyTill))
+                .andExpect(status().isConflict());
+        assertThat(saleRepository.count()).isZero();
+    }
+
+    private String openShiftOnTill(String till, BigDecimal opening) throws Exception {
+        MvcResult r = mockMvc.perform(post("/api/v1/shifts/open")
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"branchId\":\"%s\",\"openingCash\":%s}".formatted(branchId, opening.toPlainString()))
+                        .header("X-Tenant-Id", TENANT)
+                        .header("X-Till-Device-Id", till)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, cashier.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_POS))
+                .andExpect(status().isCreated())
+                .andReturn();
+        return objectMapper.readTree(r.getResponse().getContentAsString()).get("id").asText();
+    }
+
+    private void transferTo(String shiftId, String till) throws Exception {
+        mockMvc.perform(post("/api/v1/shifts/{id}/transfer", shiftId)
+                        .header("X-Tenant-Id", TENANT)
+                        .header("X-Till-Device-Id", till)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, cashier.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_POS))
+                .andExpect(status().isOk());
+    }
+
+    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder saleOnTill(
+            String till, Instant soldAt) {
+        String body = """
+                {"branchId":"%s","clientSoldAt":"%s","lines":[{"itemId":"%s","quantity":2,"unitPrice":5}],"payments":[{"method":"cash","amount":10}]}
+                """.formatted(branchId, soldAt.toString(), itemId);
+        return post("/api/v1/sales")
+                .contentType(APPLICATION_JSON)
+                .content(body)
+                .header("Idempotency-Key", "idem-" + UUID.randomUUID())
+                .header("X-Tenant-Id", TENANT)
+                .header("X-Till-Device-Id", till)
+                .header(TestAuthenticationFilter.HEADER_USER_ID, cashier.getId())
+                .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_POS);
     }
 
     private void openShift(BigDecimal opening) throws Exception {

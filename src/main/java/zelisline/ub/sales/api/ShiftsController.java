@@ -1,5 +1,7 @@
 package zelisline.ub.sales.api;
 
+import java.util.List;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.validation.annotation.Validated;
@@ -69,6 +71,42 @@ public class ShiftsController {
         return shiftService.getCurrentOpenShift(
                 TenantRequestIds.resolveBusinessId(request),
                 validatedBranch,
+                request.getHeader(TillDeviceService.TILL_DEVICE_HEADER)
+        );
+    }
+
+    /**
+     * The caller's own open shifts at this branch bound to a different till than this device.
+     * Used when a cashier signs in on another device (power cut, broken till).
+     */
+    @GetMapping("/transferable")
+    @PreAuthorize("hasPermission(null, 'shifts.open')")
+    public List<ShiftResponse> transferableShifts(
+            @RequestParam @NotBlank String branchId,
+            HttpServletRequest request
+    ) {
+        TenantPrincipal principal = CurrentTenantUser.requireHuman(request);
+        String validatedBranch = branchResolutionService.requireBranchForLockedRole(
+                principal.roleId(), principal.branchId(), branchId);
+        return shiftService.listTransferableShifts(
+                TenantRequestIds.resolveBusinessId(request),
+                validatedBranch,
+                principal.userId(),
+                request.getHeader(TillDeviceService.TILL_DEVICE_HEADER)
+        );
+    }
+
+    /** Moves the caller's own open shift onto the till named by {@code X-Till-Device-Id}. */
+    @PostMapping("/{shiftId}/transfer")
+    @PreAuthorize("hasPermission(null, 'shifts.open')")
+    public ShiftResponse transferShift(@PathVariable String shiftId, HttpServletRequest request) {
+        TenantPrincipal principal = CurrentTenantUser.requireHuman(request);
+        return shiftService.transferShiftToThisTill(
+                TenantRequestIds.resolveBusinessId(request),
+                shiftId,
+                principal.userId(),
+                principal.roleId(),
+                principal.branchId(),
                 request.getHeader(TillDeviceService.TILL_DEVICE_HEADER)
         );
     }

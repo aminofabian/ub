@@ -836,6 +836,38 @@ public class AuthService {
                 .build());
     }
 
+    /**
+     * Confirms a signed-in staff member's own PIN for a step that moves cash between people
+     * (a till handover). A wrong PIN counts against the same lockout as PIN sign-in, and that
+     * count is kept although the call fails. Answers 422 for a wrong PIN and 423 while locked,
+     * never 401, so a till does not take a typo for an expired session.
+     */
+    @Transactional(noRollbackFor = ResponseStatusException.class)
+    public void verifyOwnPin(String businessId, String userId, String rawPin, HttpServletRequest http) {
+        User user = userRepository.findByIdAndBusinessIdAndDeletedAtIsNull(userId, businessId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN, "Unknown staff member."));
+        if (user.statusAsEnum() != UserStatus.ACTIVE) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "This account cannot confirm with a PIN.");
+        }
+        if (user.getLockedUntil() != null && user.getLockedUntil().isAfter(Instant.now())) {
+            throw new ResponseStatusException(HttpStatus.LOCKED,
+                    "Too many wrong PINs. Try again in " + SOFT_LOCK_MINUTES + " minutes.");
+        }
+        if (user.getPinHash() == null || user.getPinHash().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "You have no PIN yet. Ask a manager to set one under Users.");
+        }
+        if (!pinMatches(user.getPinHash(), businessId, rawPin)) {
+            recordLoginFailure(user, http, AuditEventTypes.LOGIN_FAILED, "Incorrect PIN (till handover)");
+            userRepository.save(user);
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "Incorrect PIN.");
+        }
+        user.setFailedAttempts(0);
+        user.setLockedUntil(null);
+        user.setAuthSoftWindowStart(null);
+        userRepository.save(user);
+    }
+
     private void recordLoginSuccess(User user) {
         user.setFailedAttempts(0);
         user.setLockedUntil(null);

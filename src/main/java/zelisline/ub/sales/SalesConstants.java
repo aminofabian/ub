@@ -71,6 +71,10 @@ public final class SalesConstants {
     public static final String AUDIT_SHIFT_SUSPENDED = "SHIFT_SUSPENDED";
     public static final String AUDIT_SHIFT_RESUMED = "SHIFT_RESUMED";
     public static final String AUDIT_SHIFT_OPENING_UPDATED = "SHIFT_OPENING_UPDATED";
+    /** The cashier moved their open shift to another device (power cut, broken till). */
+    public static final String AUDIT_SHIFT_TRANSFERRED = "SHIFT_TRANSFERRED";
+    /** One cashier handed the till to another; written on both the outgoing and the incoming shift. */
+    public static final String AUDIT_SHIFT_HANDED_OVER = "SHIFT_HANDED_OVER";
     public static final String AUDIT_PAID_IN = "PAID_IN";
     public static final String AUDIT_PAID_OUT = "PAID_OUT";
     public static final String AUDIT_CASH_DROP = "CASH_DROP";

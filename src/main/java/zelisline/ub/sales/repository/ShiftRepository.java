@@ -214,4 +214,8 @@ public interface ShiftRepository extends JpaRepository<Shift, String> {
     boolean existsByBusinessIdAndStatus(String businessId, String status);
 
     List<Shift> findByBusinessIdAndStatus(String businessId, String status);
+
+    /** A cashier's open shifts at a branch, newest first (one per till they left running). */
+    List<Shift> findByBusinessIdAndBranchIdAndOpenedByAndStatusOrderByOpenedAtDesc(
+            String businessId, String branchId, String openedBy, String status);
 }

@@ -246,9 +246,17 @@ public class SaleService {
         loyaltyPointsService.validateRedeemTender(businessId, customerId, grandTotal, redeemTenderTotal,
                 creditSettingsResolved);
 
+        // A sale this till queued offline before its shift was moved to another device
+        // (ShiftService.transferShiftToThisTill) goes on that shift, not on this till's.
+        String movedShiftId = openShiftResolver
+                .findMovedAwayAt(businessId, req.branchId(), tillDeviceKey, req.clientSoldAt())
+                .map(Shift::getId)
+                .orElse(null);
+
         // A business that turned shifts off never asks the cashier to open one: the first sale
         // on a till opens a hidden shift (see AutoShiftService) and later sales reuse it.
-        if (openShiftResolver.findOpen(businessId, req.branchId(), tillDeviceKey).isEmpty()
+        if (movedShiftId == null
+                && openShiftResolver.findOpen(businessId, req.branchId(), tillDeviceKey).isEmpty()
                 && autoShiftService
                         .openIfShiftsDisabled(businessId, req.branchId(), tillDeviceKey, userId)
                         .isEmpty()) {
@@ -259,8 +267,9 @@ public class SaleService {
         List<SaleItem> saleItems = pickAndBuildSaleItems(businessId, req, saleId, userId, linePricing);
         BigDecimal taxTotal = saleTaxService.applyTax(businessId, saleItems);
 
-        Shift shift = openShiftResolver
-                .findOpenForUpdate(businessId, req.branchId(), tillDeviceKey)
+        Shift shift = (movedShiftId != null
+                        ? openShiftResolver.lockIfStillOpen(businessId, movedShiftId)
+                        : openShiftResolver.findOpenForUpdate(businessId, req.branchId(), tillDeviceKey))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Shift closed before sale completed"));
 
         BigDecimal cogsTotal = sumCost(saleItems);

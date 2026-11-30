@@ -52,6 +52,7 @@ import zelisline.ub.sales.api.dto.ShiftListResponse;
 import zelisline.ub.sales.api.dto.ShiftListItemResponse;
 import zelisline.ub.sales.api.dto.ShiftResponse;
 import zelisline.ub.sales.domain.Shift;
+import zelisline.ub.sales.domain.ShiftTillTransfer;
 import zelisline.ub.sales.domain.ShiftAuditLog;
 import zelisline.ub.sales.domain.ShiftDenomination;
 import zelisline.ub.sales.domain.ShiftExpense;
@@ -59,6 +60,7 @@ import zelisline.ub.sales.repository.ShiftAuditLogRepository;
 import zelisline.ub.sales.repository.ShiftDenominationRepository;
 import zelisline.ub.sales.repository.ShiftExpenseRepository;
 import zelisline.ub.sales.repository.ShiftRepository;
+import zelisline.ub.sales.repository.ShiftTillTransferRepository;
 import zelisline.ub.tenancy.application.BranchResolutionService;
 import zelisline.ub.tenancy.domain.Branch;
 import zelisline.ub.tenancy.repository.BranchRepository;
@@ -92,6 +94,7 @@ public class ShiftService {
     private final AuditEventBuilder auditEventBuilder;
     private final PosDraftService posDraftService;
     private final GroceryInvoiceRepository groceryInvoiceRepository;
+    private final ShiftTillTransferRepository shiftTillTransferRepository;
 
     /** Delivery bills that still have to be paid or returned before a shift can close. */
     private static final List<String> OPEN_REMOTE_BILL_STATUSES = List.of(
@@ -213,6 +216,134 @@ public class ShiftService {
     }
 
     // ========================================================================
+    // TRANSFER SHIFT TO ANOTHER DEVICE
+    // ========================================================================
+
+    /**
+     * The caller's own open shifts at this branch that sit on a different till than this
+     * device. A cashier whose till lost power signs in on another device and is offered these
+     * instead of opening a second drawer.
+     */
+    @Transactional(readOnly = true)
+    public List<ShiftResponse> listTransferableShifts(
+            String businessId,
+            String branchId,
+            String userId,
+            String tillDeviceHeader
+    ) {
+        Branch branch = requireBranch(businessId, branchId);
+        String here = openShiftResolver.normalizeTillDeviceKey(tillDeviceHeader);
+        if (here == null) {
+            return List.of();
+        }
+        return shiftRepository
+                .findByBusinessIdAndBranchIdAndOpenedByAndStatusOrderByOpenedAtDesc(
+                        businessId, branchId, userId, SalesConstants.SHIFT_STATUS_OPEN)
+                .stream()
+                .filter(s -> isTransferable(s) && !here.equals(s.getTillDeviceKey()))
+                .map(s -> toDto(s, branch.getName(), userId, List.of(), null))
+                .toList();
+    }
+
+    /**
+     * Moves the caller's open shift onto this device. The drawer, its sales and counts stay
+     * on the same shift; only the till it is bound to changes. Unpaid delivery bills held by
+     * the old till move with it so this device can clear them and closing still waits on them.
+     */
+    @Transactional
+    public ShiftResponse transferShiftToThisTill(
+            String businessId,
+            String shiftId,
+            String userId,
+            String roleId,
+            String assignedBranchId,
+            String tillDeviceHeader
+    ) {
+        String targetKey = openShiftResolver.normalizeTillDeviceKey(tillDeviceHeader);
+        if (targetKey == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "This device has no till id, so the shift cannot be moved to it.");
+        }
+        Shift s = shiftRepository.findByIdAndBusinessIdForUpdate(shiftId, businessId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Shift not found"));
+        branchResolutionService.requireBranchForLockedRole(roleId, assignedBranchId, s.getBranchId());
+        if (!userId.equals(s.getOpenedBy())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Only the cashier who opened this shift can move it to another till.");
+        }
+        if (!SalesConstants.SHIFT_STATUS_OPEN.equals(s.getStatus())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This shift is already closed.");
+        }
+        if (!isTransferable(s)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This shift cannot be moved to another till.");
+        }
+        String fromKey = s.getTillDeviceKey();
+        Branch branch = requireBranch(businessId, s.getBranchId());
+        if (targetKey.equals(fromKey)) {
+            return toDto(s, branch.getName(), userId, List.of(), null);
+        }
+        // Same trust rule as opening a shift here.
+        openShiftResolver.resolveTillKeyForOpen(businessId, s.getBranchId(), targetKey);
+        if (openShiftResolver.hasOpenConflict(businessId, s.getBranchId(), targetKey)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This till already has an open shift. Close it before moving yours here.");
+        }
+
+        s.setTillDeviceKey(targetKey);
+        shiftRepository.save(s);
+
+        ShiftTillTransfer move = new ShiftTillTransfer();
+        move.setBusinessId(businessId);
+        move.setBranchId(s.getBranchId());
+        move.setShiftId(s.getId());
+        move.setFromTillKey(fromKey);
+        move.setToTillKey(targetKey);
+        move.setTransferredBy(userId);
+        shiftTillTransferRepository.save(move);
+
+        int billsMoved = 0;
+        for (var bill : groceryInvoiceRepository.findOpenRemoteBillsForTill(
+                businessId, s.getBranchId(), fromKey, OPEN_REMOTE_BILL_STATUSES)) {
+            bill.setTillDeviceKey(targetKey);
+            billsMoved++;
+        }
+
+        recordAudit(s.getId(), SalesConstants.AUDIT_SHIFT_TRANSFERRED, userId,
+                "{\"fromTill\":\"" + escapeJson(fromKey) + "\",\"toTill\":\"" + escapeJson(targetKey)
+                        + "\",\"billsMoved\":" + billsMoved + "}",
+                null);
+        auditEventPublisher.publish(auditEventBuilder.builder(
+                        AuditEventCategory.CASH_DRAWER, AuditEventTypes.SHIFT_TRANSFERRED, AuditEventSeverity.INFO)
+                .businessId(businessId)
+                .branchId(s.getBranchId())
+                .actor(userId, AuditEventActorType.USER)
+                .target("shift", s.getId())
+                .targetLabel("Shift " + s.getId().substring(0, 8))
+                .shiftId(s.getId())
+                .oldState(map("tillDeviceKey", fromKey))
+                .newState(map("tillDeviceKey", targetKey, "billsMoved", billsMoved))
+                .source("pos_terminal")
+                .build());
+
+        List<DenominationResponse> openingDenoms = shiftDenominationRepository
+                .findByShiftIdAndCountTypeOrderByDenominationDesc(s.getId(), SalesConstants.DENOM_COUNT_TYPE_OPENING)
+                .stream()
+                .map(ShiftService::toDenomDto)
+                .toList();
+        return toDto(s, branch.getName(), userId, openingDenoms, null);
+    }
+
+    /**
+     * Only a cashier's own till-bound drawer moves. The legacy shared branch drawer already
+     * follows every device, and a hidden shift (shifts switched off) belongs to its till.
+     */
+    private static boolean isTransferable(Shift s) {
+        return !s.isAutoManaged()
+                && s.getTillDeviceKey() != null
+                && !s.getTillDeviceKey().isBlank();
+    }
+
+    // ========================================================================
     // LAST CLOSED SHIFT FLOAT (for opening prefill)
     // ========================================================================
 
@@ -308,7 +439,17 @@ public class ShiftService {
         }
         assertCanCloseShift(s, userId, roleId, tillDeviceHeader);
         assertRemoteBillsSettled(s);
+        return finishClose(s, req, userId, true);
+    }
 
+    /**
+     * Closes a shift the caller has already locked and checked. A till handover passes
+     * {@code voidCarts = false}: carts in progress and unpaid bills stay on the till for the
+     * incoming cashier instead of being voided or blocking the close.
+     */
+    ShiftResponse finishClose(Shift s, PostCloseShiftRequest req, String userId, boolean voidCarts) {
+        String businessId = s.getBusinessId();
+        String shiftId = s.getId();
         drawoutService.applyUnappliedLiveDrawouts(s);
 
         String branchName = getBranchName(businessId, s.getBranchId());
@@ -352,7 +493,9 @@ public class ShiftService {
         shiftRepository.save(s);
 
         // Unfinished till carts for this shift must not linger after close.
-        posDraftService.cancelPendingForClosedShift(businessId, s, userId);
+        if (voidCarts) {
+            posDraftService.cancelPendingForClosedShift(businessId, s, userId);
+        }
 
         // Backfill the ledger for in-flight pre-deploy shifts so the expected
         // denominations at close reconcile to expectedClosingCash.
@@ -780,7 +923,7 @@ public class ShiftService {
     // AUDIT LOGGING
     // ========================================================================
 
-    private void recordAudit(String shiftId, String eventType, String performedBy,
+    void recordAudit(String shiftId, String eventType, String performedBy,
                               String metadata, String ipAddress) {
         ShiftAuditLog log = new ShiftAuditLog();
         log.setShiftId(shiftId);
@@ -888,7 +1031,7 @@ public class ShiftService {
                 "Only the cashier on this register can close this shift. Ask a manager to close it.");
     }
 
-    private String resolveTillLabel(Shift s) {
+    String resolveTillLabel(Shift s) {
         String key = s.getTillDeviceKey();
         if (key == null || key.isBlank()) {
             return null;

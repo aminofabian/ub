@@ -11,6 +11,7 @@ import org.springframework.http.HttpStatus;
 import zelisline.ub.platform.web.SetupRequiredException;
 import zelisline.ub.platform.web.SetupRequirement;
 import zelisline.ub.sales.repository.ShiftRepository;
+import zelisline.ub.sales.repository.ShiftTillTransferRepository;
 import zelisline.ub.tenancy.application.FeatureFlagService;
 import zelisline.ub.till.repository.TillDeviceRepository;
 
@@ -31,7 +32,8 @@ class OpenShiftResolverNoOpenShiftTest {
 
     @BeforeEach
     void setUp() {
-        resolver = new OpenShiftResolver(mock(ShiftRepository.class), tills, flags);
+        resolver = new OpenShiftResolver(
+                mock(ShiftRepository.class), mock(ShiftTillTransferRepository.class), tills, flags);
         when(flags.isTillRequireTrusted(BUSINESS)).thenReturn(true);
     }
 

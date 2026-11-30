@@ -106,6 +106,21 @@ public interface GroceryInvoiceRepository extends JpaRepository<GroceryInvoice, 
             @Param("cutoff") Instant cutoff
     );
 
+    /** Open delivery bills held by one named register (a shift moving to another device takes them). */
+    @Query("""
+            select gi from GroceryInvoice gi
+             where gi.businessId = :businessId
+               and gi.branchId = :branchId
+               and gi.remote = true
+               and gi.status in :statuses
+               and gi.tillDeviceKey = :tillKey
+            """)
+    List<GroceryInvoice> findOpenRemoteBillsForTill(
+            @Param("businessId") String businessId,
+            @Param("branchId") String branchId,
+            @Param("tillKey") String tillKey,
+            @Param("statuses") Collection<String> statuses);
+
     /**
      * Open delivery bills for one register. A null till key matches only bills that
      * were never tied to a register (legacy). A named till does not see those.

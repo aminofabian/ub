@@ -1,8 +1,11 @@
 package zelisline.ub.sales.application;
 
+import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -12,7 +15,9 @@ import zelisline.ub.platform.web.SetupRequiredException;
 import zelisline.ub.platform.web.SetupRequirement;
 import zelisline.ub.sales.SalesConstants;
 import zelisline.ub.sales.domain.Shift;
+import zelisline.ub.sales.domain.ShiftTillTransfer;
 import zelisline.ub.sales.repository.ShiftRepository;
+import zelisline.ub.sales.repository.ShiftTillTransferRepository;
 import zelisline.ub.tenancy.application.FeatureFlagService;
 import zelisline.ub.till.application.TillDeviceService;
 import zelisline.ub.till.repository.TillDeviceRepository;
@@ -33,6 +38,7 @@ public class OpenShiftResolver {
             Pattern.compile("^[A-Za-z0-9._-]{8,64}$");
 
     private final ShiftRepository shiftRepository;
+    private final ShiftTillTransferRepository shiftTillTransferRepository;
     private final TillDeviceRepository tillDeviceRepository;
     private final FeatureFlagService featureFlagService;
 
@@ -126,6 +132,56 @@ public class OpenShiftResolver {
         }
         return shiftRepository.findByBusinessIdAndBranchIdAndTillDeviceKeyIsNullAndStatusForUpdate(
                 businessId, branchId, SalesConstants.SHIFT_STATUS_OPEN);
+    }
+
+    /**
+     * The open shift that was on this till when a sale was rung up, and has since been moved to
+     * another device (power cut, broken till). A sale the old till queued offline replays later
+     * under its own till id; it belongs on the drawer it was sold into, not on whatever this till
+     * has now, and must not fail because this till has nothing open.
+     *
+     * <p>Empty when there is no sale time, the shift is closed, or the shift was not on this till
+     * at that moment. Live sales on the old till after the move never match.
+     */
+    public Optional<Shift> findMovedAwayAt(
+            String businessId, String branchId, String tillDeviceKey, Instant soldAt) {
+        String key = normalizeTillDeviceKey(tillDeviceKey);
+        if (key == null || soldAt == null) {
+            return Optional.empty();
+        }
+        List<ShiftTillTransfer> moves = shiftTillTransferRepository.findMovesAwayFromTillSince(
+                businessId, branchId, key, soldAt, PageRequest.of(0, 1));
+        if (moves.isEmpty()) {
+            return Optional.empty();
+        }
+        String shiftId = moves.get(0).getShiftId();
+        return shiftRepository.findByIdAndBusinessId(shiftId, businessId)
+                .filter(s -> SalesConstants.SHIFT_STATUS_OPEN.equals(s.getStatus()))
+                .filter(s -> branchId.equals(s.getBranchId()))
+                .filter(s -> !s.getOpenedAt().isAfter(soldAt))
+                .filter(s -> key.equals(tillAt(s, soldAt)));
+    }
+
+    /** Row-locked re-read of a shift found by {@link #findMovedAwayAt}; empty once it closed. */
+    public Optional<Shift> lockIfStillOpen(String businessId, String shiftId) {
+        return shiftRepository.findByIdAndBusinessIdForUpdate(shiftId, businessId)
+                .filter(s -> SalesConstants.SHIFT_STATUS_OPEN.equals(s.getStatus()));
+    }
+
+    /** Which till a shift sat on at a moment, replaying its moves from the till it opened on. */
+    private String tillAt(Shift s, Instant at) {
+        List<ShiftTillTransfer> history = shiftTillTransferRepository.findByShiftIdOrderByTransferredAtAsc(s.getId());
+        if (history.isEmpty()) {
+            return s.getTillDeviceKey();
+        }
+        String till = history.get(0).getFromTillKey();
+        for (ShiftTillTransfer move : history) {
+            if (move.getTransferredAt().isAfter(at)) {
+                break;
+            }
+            till = move.getToTillKey();
+        }
+        return till;
     }
 
     public boolean hasOpenConflict(String businessId, String branchId, String tillDeviceKey) {

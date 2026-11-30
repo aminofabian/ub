@@ -541,6 +541,26 @@ public class PosDraftService {
      *
      * @return number of drafts cancelled
      */
+    /**
+     * A till handed from one cashier to another: carts still being rung up on the outgoing shift
+     * move to the incoming one instead of being voided at its close. Only shift-tagged carts.
+     *
+     * @return number of carts moved
+     */
+    @Transactional
+    public int moveCartsToShift(String businessId, String fromShiftId, String toShiftId) {
+        int moved = 0;
+        for (PosDraft draft : draftRepository.findByBusinessIdAndShiftIdAndStatus(
+                businessId, fromShiftId, PosDraftConstants.STATUS_PENDING)) {
+            if (!PosDraftConstants.isCart(draft.getDraftKind())) {
+                continue;
+            }
+            draft.setShiftId(toShiftId);
+            moved++;
+        }
+        return moved;
+    }
+
     @Transactional
     public int cancelPendingForClosedShift(String businessId, Shift shift, String closedByUserId) {
         if (shift == null || shift.getId() == null || shift.getId().isBlank()) {

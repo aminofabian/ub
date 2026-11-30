@@ -2,6 +2,7 @@ package zelisline.ub.storefront.api;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -51,6 +52,9 @@ class WebOrdersAdminIT {
     private static final String TENANT = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
     private static final String P_READ = "11111111-0000-0000-0000-000000000077";
     private static final String ROLE_ID = "22222222-0000-0000-0000-0000000000ff";
+    private static final String P_SELL = "11111111-0000-0000-0000-000000000078";
+    private static final String CASHIER_ROLE_ID = "22222222-0000-0000-0000-0000000000fe";
+    private static final String NO_PERM_ROLE_ID = "22222222-0000-0000-0000-0000000000fd";
 
     @Autowired
     private MockMvc mockMvc;
@@ -127,6 +131,32 @@ class WebOrdersAdminIT {
         RolePermission rp = new RolePermission();
         rp.setId(new RolePermission.Id(ROLE_ID, P_READ));
         rolePermissionRepository.save(rp);
+
+        Permission sell = new Permission();
+        sell.setId(P_SELL);
+        sell.setPermissionKey("sales.sell");
+        sell.setDescription("sell");
+        permissionRepository.save(sell);
+
+        Role cashier = new Role();
+        cashier.setId(CASHIER_ROLE_ID);
+        cashier.setBusinessId(null);
+        cashier.setRoleKey("web_orders_cashier_it");
+        cashier.setName("Web Orders Cashier IT");
+        cashier.setSystem(true);
+        roleRepository.save(cashier);
+
+        RolePermission crp = new RolePermission();
+        crp.setId(new RolePermission.Id(CASHIER_ROLE_ID, P_SELL));
+        rolePermissionRepository.save(crp);
+
+        Role noPerm = new Role();
+        noPerm.setId(NO_PERM_ROLE_ID);
+        noPerm.setBusinessId(null);
+        noPerm.setRoleKey("web_orders_none_it");
+        noPerm.setName("Web Orders None IT");
+        noPerm.setSystem(true);
+        roleRepository.save(noPerm);
 
         staff = new User();
         staff.setBusinessId(TENANT);
@@ -265,5 +295,52 @@ class WebOrdersAdminIT {
                                 .header(TestAuthenticationFilter.HEADER_USER_ID, staff.getId())
                                 .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_ID))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void cashierWithSalesSell_canListAndOpen_butNotVoid() throws Exception {
+        mockMvc.perform(
+                        get("/api/v1/web-orders")
+                                .header("X-Tenant-Id", TENANT)
+                                .header(TestAuthenticationFilter.HEADER_USER_ID, staff.getId())
+                                .header(TestAuthenticationFilter.HEADER_ROLE_ID, CASHIER_ROLE_ID))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value(orderId));
+
+        mockMvc.perform(
+                        get("/api/v1/web-orders/" + orderId)
+                                .header("X-Tenant-Id", TENANT)
+                                .header(TestAuthenticationFilter.HEADER_USER_ID, staff.getId())
+                                .header(TestAuthenticationFilter.HEADER_ROLE_ID, CASHIER_ROLE_ID))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.lines.length()").value(1));
+
+        mockMvc.perform(
+                        post("/api/v1/web-orders/" + orderId + "/void")
+                                .header("X-Tenant-Id", TENANT)
+                                .header(TestAuthenticationFilter.HEADER_USER_ID, staff.getId())
+                                .header(TestAuthenticationFilter.HEADER_ROLE_ID, CASHIER_ROLE_ID))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void list_withoutSellOrReadPermission_isForbidden() throws Exception {
+        mockMvc.perform(
+                        get("/api/v1/web-orders")
+                                .header("X-Tenant-Id", TENANT)
+                                .header(TestAuthenticationFilter.HEADER_USER_ID, staff.getId())
+                                .header(TestAuthenticationFilter.HEADER_ROLE_ID, NO_PERM_ROLE_ID))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void cashier_otherTenant_listIsEmpty() throws Exception {
+        mockMvc.perform(
+                        get("/api/v1/web-orders")
+                                .header("X-Tenant-Id", "ffffffff-ffff-ffff-ffff-ffffffffffff")
+                                .header(TestAuthenticationFilter.HEADER_USER_ID, staff.getId())
+                                .header(TestAuthenticationFilter.HEADER_ROLE_ID, CASHIER_ROLE_ID))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(0));
     }
 }

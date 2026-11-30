@@ -54,8 +54,13 @@ public class WebOrdersController {
     private final PickupMtaaniBookingService pickupMtaaniBookingService;
     private final PickupMtaaniPoller pickupMtaaniPoller;
 
+    /**
+     * Cashiers with {@code sales.sell} can list and open orders from the in-POS web-orders
+     * panel, matching the fulfilment/receipt bargain below. Money and void actions stay
+     * behind {@code storefront.orders.read}.
+     */
     @GetMapping
-    @PreAuthorize("hasPermission(null, 'storefront.orders.read')")
+    @PreAuthorize("hasPermission(null, 'sales.sell') or hasPermission(null, 'storefront.orders.read')")
     public Page<WebOrderSummaryResponse> list(
             @PageableDefault(size = 50) Pageable pageable,
             HttpServletRequest request
@@ -82,7 +87,7 @@ public class WebOrdersController {
     }
 
     @GetMapping("/{orderId}")
-    @PreAuthorize("hasPermission(null, 'storefront.orders.read')")
+    @PreAuthorize("hasPermission(null, 'sales.sell') or hasPermission(null, 'storefront.orders.read')")
     public WebOrderDetailResponse detail(@PathVariable String orderId, HttpServletRequest request) {
         CurrentTenantUser.require(request);
         return webOrderAdminService.getOrder(TenantRequestIds.resolveBusinessId(request), orderId.trim());

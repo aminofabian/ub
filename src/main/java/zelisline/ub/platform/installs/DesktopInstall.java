@@ -77,4 +77,12 @@ public class DesktopInstall {
     /** Set when the platform issued an activation key automatically (paid shop). */
     @Column(name = "auto_issued_at")
     private Instant autoIssuedAt;
+
+    /** Receipt printer mode the till reported: {@code system|network|none} (ADR 0065). */
+    @Column(name = "printer_mode", length = 16)
+    private String printerMode;
+
+    /** Whether that mode has a printer name / host set. Null = till too old to say. */
+    @Column(name = "printer_configured")
+    private Boolean printerConfigured;
 }

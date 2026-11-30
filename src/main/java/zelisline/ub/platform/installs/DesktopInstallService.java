@@ -52,7 +52,9 @@ public class DesktopInstallService {
             String platform,
             String cloudBusinessId,
             String licenseState,
-            String plan) {}
+            String plan,
+            String printerMode,
+            Boolean printerConfigured) {}
 
     /**
      * Creates or refreshes the install row. Never fails on auto-activation: a
@@ -92,6 +94,11 @@ public class DesktopInstallService {
         if (notBlank(registration.cloudBusinessId())) {
             row.setCloudBusinessId(registration.cloudBusinessId().trim());
         }
+        // Older tills send neither field; keep what a newer check-in said.
+        if (notBlank(registration.printerMode())) {
+            row.setPrinterMode(registration.printerMode());
+            row.setPrinterConfigured(Boolean.TRUE.equals(registration.printerConfigured()));
+        }
         if (notBlank(ip)) {
             row.setLastIp(ip.trim());
         }
@@ -106,6 +113,47 @@ public class DesktopInstallService {
      * to the shop's cloud tier and the recipient to the install's known owner
      * email when the caller leaves them blank.
      */
+    /** Desktop till printer state as Super Admin shows it (ADR 0065). */
+    public record DesktopPrinterRow(
+            String installId,
+            String cloudBusinessId,
+            String businessName,
+            String appVersion,
+            String platform,
+            String printerMode,
+            Boolean printerConfigured,
+            Instant lastSeenAt) {}
+
+    /** Installs connected to one cloud business, most recently seen first. */
+    @Transactional(readOnly = true)
+    public java.util.List<DesktopPrinterRow> printersFor(String cloudBusinessId) {
+        return installRepository.findByCloudBusinessIdOrderByLastSeenAtDesc(cloudBusinessId)
+            .stream()
+            .map(DesktopInstallService::toPrinterRow)
+            .toList();
+    }
+
+    /** Connected installs seen since {@code since}, for the per-business summary. */
+    @Transactional(readOnly = true)
+    public java.util.List<DesktopPrinterRow> printersSeenSince(Instant since) {
+        return installRepository.findByCloudBusinessIdIsNotNullAndLastSeenAtGreaterThanEqual(since)
+            .stream()
+            .map(DesktopInstallService::toPrinterRow)
+            .toList();
+    }
+
+    private static DesktopPrinterRow toPrinterRow(DesktopInstall row) {
+        return new DesktopPrinterRow(
+            row.getInstallId(),
+            row.getCloudBusinessId(),
+            row.getBusinessName(),
+            row.getAppVersion(),
+            row.getPlatform(),
+            row.getPrinterMode(),
+            row.getPrinterConfigured(),
+            row.getLastSeenAt());
+    }
+
     @Transactional
     public DesktopLicenseIssue issueAndEmail(
             DesktopInstall install,

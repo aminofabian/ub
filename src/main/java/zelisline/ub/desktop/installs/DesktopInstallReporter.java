@@ -22,6 +22,8 @@ import kong.unirest.Unirest;
 import lombok.RequiredArgsConstructor;
 import zelisline.ub.UbApplication;
 import zelisline.ub.desktop.application.CloudSyncSession;
+import zelisline.ub.desktop.device.DesktopPrinterService;
+import zelisline.ub.desktop.device.PrinterConfig;
 import zelisline.ub.desktop.license.DesktopLicenseGuard;
 import zelisline.ub.desktop.license.LicenseStatus;
 import zelisline.ub.desktop.license.MachineFingerprintProvider;
@@ -63,6 +65,7 @@ public class DesktopInstallReporter {
     private final CloudSyncSession cloudSyncSession;
     private final DesktopLicenseGuard licenseGuard;
     private final ObjectMapper objectMapper;
+    private final DesktopPrinterService printerService;
 
     @Value("${APP_DATA:${user.home}/.palmart}")
     private String appDataDir;
@@ -142,6 +145,7 @@ public class DesktopInstallReporter {
         if (cloudBusinessId != null && !cloudBusinessId.isBlank()) {
             payload.put("cloudBusinessId", cloudBusinessId);
         }
+        addPrinter(payload);
         try {
             LicenseStatus status = licenseGuard.currentStatus();
             if (status != null) {
@@ -156,6 +160,34 @@ public class DesktopInstallReporter {
             log.debug("Desktop install reporting: license status unavailable ({})", e.getMessage());
         }
         return payload;
+    }
+
+    /**
+     * Receipt printer mode for Super Admin (ADR 0065): {@code system} (CUPS /
+     * Windows queue), {@code network} (raw 9100) or {@code none} (no printer,
+     * or the default receipts.log file). No host or queue name is sent.
+     */
+    private void addPrinter(ObjectNode payload) {
+        try {
+            PrinterConfig cfg = printerService.getConfig();
+            String mode = cfg.mode() == null ? "" : cfg.mode().trim();
+            switch (mode) {
+                case "cups" -> {
+                    payload.put("printerMode", "system");
+                    payload.put("printerConfigured", cfg.cupsName() != null && !cfg.cupsName().isBlank());
+                }
+                case "network" -> {
+                    payload.put("printerMode", "network");
+                    payload.put("printerConfigured", cfg.host() != null && !cfg.host().isBlank());
+                }
+                default -> {
+                    payload.put("printerMode", "none");
+                    payload.put("printerConfigured", false);
+                }
+            }
+        } catch (RuntimeException e) {
+            log.debug("Desktop install reporting: printer config unavailable ({})", e.getMessage());
+        }
     }
 
     private String ownerEmail(String localBusinessId) {

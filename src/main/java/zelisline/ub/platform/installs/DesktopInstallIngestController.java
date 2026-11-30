@@ -50,7 +50,10 @@ public class DesktopInstallIngestController {
             String platform,
             String cloudBusinessId,
             String licenseState,
-            String plan) {}
+            String plan,
+            /** {@code system|network|none}; anything else is ignored. */
+            String printerMode,
+            Boolean printerConfigured) {}
 
     public record RegisterResponse(
             boolean registered,
@@ -95,7 +98,9 @@ public class DesktopInstallIngestController {
                 trimToNull(body.platform()),
                 trimToNull(body.cloudBusinessId()),
                 trimToNull(body.licenseState()),
-                trimToNull(body.plan()));
+                trimToNull(body.plan()),
+                printerMode(body.printerMode()),
+                body.printerConfigured());
         DesktopInstall saved = installService.register(registration, request.getRemoteAddr());
 
         log.info("Desktop install checked in: installId={} business='{}' cloudBiz={}",
@@ -105,6 +110,11 @@ public class DesktopInstallIngestController {
                 saved.getAutoIssuedAt() != null,
                 saved.getInstallId(),
                 saved.getLastSeenAt()));
+    }
+
+    private static String printerMode(String s) {
+        String mode = trimToNull(s);
+        return mode != null && java.util.Set.of("system", "network", "none").contains(mode) ? mode : null;
     }
 
     private static String trimToNull(String s) {

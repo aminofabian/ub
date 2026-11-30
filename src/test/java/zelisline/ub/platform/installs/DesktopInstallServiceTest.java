@@ -51,9 +51,15 @@ class DesktopInstallServiceTest {
     }
 
     private DesktopInstallService.Registration registration(String cloudBusinessId) {
+        return registration(cloudBusinessId, null, null);
+    }
+
+    private DesktopInstallService.Registration registration(
+            String cloudBusinessId, String printerMode, Boolean printerConfigured) {
         return new DesktopInstallService.Registration(
             INSTALL, MACHINE, "Test Shop", "owner@shop.co.ke",
-            "0.0.1", "macos", cloudBusinessId, "trial", "growth");
+            "0.0.1", "macos", cloudBusinessId, "trial", "growth",
+            printerMode, printerConfigured);
     }
 
     private static Business paidBusiness() {
@@ -93,6 +99,31 @@ class DesktopInstallServiceTest {
         assertEquals(MACHINE, saved.getMachineFingerprint());
         assertEquals("203.0.113.4", saved.getLastIp());
         verify(issuance, never()).issue(anyString(), anyString(), anyInt(), any(), anyBoolean(), anyString(), any());
+    }
+
+    @Test
+    void storesReportedPrinterMode() {
+        when(installRepository.findById(INSTALL)).thenReturn(Optional.empty());
+
+        DesktopInstall saved = service().register(registration(null, "network", true), "203.0.113.4");
+
+        assertEquals("network", saved.getPrinterMode());
+        assertEquals(Boolean.TRUE, saved.getPrinterConfigured());
+    }
+
+    @Test
+    void olderTillWithoutPrinterFieldsKeepsLastKnownPrinter() {
+        DesktopInstall existing = new DesktopInstall();
+        existing.setInstallId(INSTALL);
+        existing.setFirstSeenAt(Instant.now().minus(3, ChronoUnit.DAYS));
+        existing.setPrinterMode("system");
+        existing.setPrinterConfigured(true);
+        when(installRepository.findById(INSTALL)).thenReturn(Optional.of(existing));
+
+        DesktopInstall saved = service().register(registration(null), "203.0.113.4");
+
+        assertEquals("system", saved.getPrinterMode());
+        assertEquals(Boolean.TRUE, saved.getPrinterConfigured());
     }
 
     @Test

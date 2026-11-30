@@ -1,6 +1,7 @@
 package zelisline.ub.identity.repository;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 import jakarta.persistence.LockModeType;
@@ -14,6 +15,44 @@ import org.springframework.data.repository.query.Param;
 import zelisline.ub.identity.domain.UserSession;
 
 public interface UserSessionRepository extends JpaRepository<UserSession, String> {
+
+    /** One user agent a user signed in with, for the super-admin device view. */
+    interface DeviceUsageRow {
+        String getBusinessId();
+
+        String getUserId();
+
+        String getUserAgent();
+
+        Instant getFirstSeenAt();
+
+        Instant getLastSeenAt();
+
+        Long getSessionCount();
+    }
+
+    @Query("""
+        select s.businessId as businessId, s.userId as userId, s.userAgent as userAgent,
+               min(s.issuedAt) as firstSeenAt, max(s.lastSeenAt) as lastSeenAt,
+               count(s) as sessionCount
+          from UserSession s
+         where s.lastSeenAt >= :since
+         group by s.businessId, s.userId, s.userAgent
+        """)
+    List<DeviceUsageRow> findDeviceUsageSince(@Param("since") Instant since);
+
+    @Query("""
+        select s.businessId as businessId, s.userId as userId, s.userAgent as userAgent,
+               min(s.issuedAt) as firstSeenAt, max(s.lastSeenAt) as lastSeenAt,
+               count(s) as sessionCount
+          from UserSession s
+         where s.businessId = :businessId
+           and s.lastSeenAt >= :since
+         group by s.businessId, s.userId, s.userAgent
+        """)
+    List<DeviceUsageRow> findDeviceUsageForBusinessSince(
+            @Param("businessId") String businessId,
+            @Param("since") Instant since);
 
     Optional<UserSession> findByAccessTokenJtiAndRevokedAtIsNull(String accessTokenJti);
 

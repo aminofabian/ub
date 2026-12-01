@@ -284,6 +284,11 @@ public interface ItemRepository extends JpaRepository<Item, String> {
             String variantOfItemId
     );
 
+    List<Item> findByBusinessIdAndVariantOfItemIdInAndDeletedAtIsNullOrderBySkuAsc(
+            String businessId,
+            Collection<String> variantOfItemIds
+    );
+
     @Query("""
             select i from Item i
              left join Item p on p.id = i.variantOfItemId and p.businessId = i.businessId and p.deletedAt is null

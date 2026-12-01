@@ -1,6 +1,7 @@
 package zelisline.ub.storefront.api.dto;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 
@@ -34,6 +35,13 @@ public record PublicCatalogItemCardResponse(
         /** When true, shoppers may order fractional quantities (kg / weight). */
         boolean weighed,
         /** Sale unit label (e.g. kg, each). */
-        String unitType
+        String unitType,
+        /** The parent product's id when this card is itself a variant; omitted otherwise. */
+        String variantOfItemId,
+        /**
+         * On a parent product: its published, in-stock variants, so a shopper can pick one from the card.
+         * Omitted when there are none.
+         */
+        List<PublicCatalogVariantResponse> variants
 ) {
 }

@@ -474,6 +474,15 @@ public class PublicStorefrontCatalogService {
         Map<String, String> thumbs = resolveThumbnailUrlsForItems(items);
         // Prescription-only, controlled and unclassified medicines are shown but not sold online.
         java.util.Set<String> counterOnly = medicineRegistry.counterOnlyItemIds(ctx.business().getId(), items);
+        // One batched lookup for the whole page: a parent card carries the variants a shopper can pick from it.
+        Map<String, Item> parentsOnPage = new LinkedHashMap<>();
+        for (Item i : items) {
+            if (i.getVariantOfItemId() == null || i.getVariantOfItemId().isBlank()) {
+                parentsOnPage.put(i.getId(), i);
+            }
+        }
+        Map<String, List<PublicCatalogVariantResponse>> variantsByParent =
+                listPublishedVariantsByParent(ctx, parentsOnPage.keySet(), parentsOnPage);
         return items.stream()
                 .map(i -> {
                     BigDecimal latestBuying = buyingPrices.get(i.getId());
@@ -495,7 +504,9 @@ public class PublicStorefrontCatalogService {
                                     ? StorefrontOnlinePurchaseRules.IN_STORE_ONLY
                                     : StorefrontOnlinePurchaseRules.resolveMode(i),
                             i.isWeighed(),
-                            blankToNull(i.getUnitType())
+                            blankToNull(i.getUnitType()),
+                            blankToNull(i.getVariantOfItemId()),
+                            variantsByParent.get(i.getId())
                     );
                 })
                 .toList();
@@ -552,6 +563,11 @@ public class PublicStorefrontCatalogService {
     }
 
     private Map<String, String> resolveThumbnailUrlsForItems(List<Item> items) {
+        return resolveThumbnailUrlsForItems(items, Map.of());
+    }
+
+    /** As above; parents already in {@code knownParents} are not loaded again. */
+    private Map<String, String> resolveThumbnailUrlsForItems(List<Item> items, Map<String, Item> knownParents) {
         if (items.isEmpty()) {
             return Map.of();
         }
@@ -564,7 +580,7 @@ public class PublicStorefrontCatalogService {
             }
         }
         Map<String, String> gallery = firstGalleryUrlByItemIds(galleryIds);
-        Map<String, Item> parentsById = new LinkedHashMap<>();
+        Map<String, Item> parentsById = new LinkedHashMap<>(knownParents);
         for (Item item : items) {
             String parentId = item.getVariantOfItemId();
             if (parentId == null || parentId.isBlank() || parentsById.containsKey(parentId)) {
@@ -621,11 +637,25 @@ public class PublicStorefrontCatalogService {
     }
 
     private List<PublicCatalogVariantResponse> listPublishedVariants(PublicStorefrontContext ctx, String parentItemId) {
-        List<Item> rows = itemRepository.findByBusinessIdAndVariantOfItemIdAndDeletedAtIsNullOrderBySkuAsc(
-                ctx.business().getId(), parentItemId);
+        return listPublishedVariantsByParent(ctx, List.of(parentItemId), Map.of())
+                .getOrDefault(parentItemId, List.of());
+    }
+
+    /**
+     * Published, active, in-stock variants of the given parents, keyed by parent id and ordered by SKU. Parents
+     * with none are absent from the map. Every lookup is batched over the whole set and scoped to the business;
+     * {@code knownParents} (already loaded) only spares reloading them for thumbnails.
+     */
+    private Map<String, List<PublicCatalogVariantResponse>> listPublishedVariantsByParent(
+            PublicStorefrontContext ctx, Collection<String> parentItemIds, Map<String, Item> knownParents) {
+        if (parentItemIds.isEmpty()) {
+            return Map.of();
+        }
+        List<Item> rows = itemRepository.findByBusinessIdAndVariantOfItemIdInAndDeletedAtIsNullOrderBySkuAsc(
+                ctx.business().getId(), parentItemIds);
         List<Item> published = rows.stream().filter(i -> i.isWebPublished() && i.isActive()).toList();
         if (published.isEmpty()) {
-            return List.of();
+            return Map.of();
         }
         Map<String, BigDecimal> qtyByItem = storefrontCatalogStockService.displayQtyForItems(
                 ctx.business().getId(), ctx.catalogBranch().getId(), published);
@@ -633,34 +663,35 @@ public class PublicStorefrontCatalogService {
                 .filter(v -> qtyByItem.getOrDefault(v.getId(), BigDecimal.ZERO).compareTo(BigDecimal.ZERO) > 0)
                 .toList();
         if (publishedInStock.isEmpty()) {
-            return List.of();
+            return Map.of();
         }
         List<String> inStockIds = publishedInStock.stream().map(Item::getId).toList();
         Map<String, ResolvedPriceResponse> resolvedPrices = loadResolvedPrices(ctx, inStockIds);
-        Map<String, String> thumbs = resolveThumbnailUrlsForItems(publishedInStock);
+        Map<String, String> thumbs = resolveThumbnailUrlsForItems(publishedInStock, knownParents);
         java.util.Set<String> counterOnlyVariants =
                 medicineRegistry.counterOnlyItemIds(ctx.business().getId(), publishedInStock);
-        return publishedInStock.stream()
-                .map(v -> new PublicCatalogVariantResponse(
-                        v.getId(),
-                        v.getSku(),
-                        v.getName(),
-                        blankToNull(v.getVariantName()),
-                        thumbs.get(v.getId()),
-                        resolvedPrices.containsKey(v.getId()) ? resolvedPrices.get(v.getId()).finalPrice() : null,
-                        resolvedPrices.containsKey(v.getId()) ? resolvedPrices.get(v.getId()).regularPrice() : null,
-                        resolvedPrices.containsKey(v.getId()) ? resolvedPrices.get(v.getId()).savedAmount() : null,
-                        resolvedPrices.containsKey(v.getId()) && resolvedPrices.get(v.getId()).discount() != null
-                                ? resolvedPrices.get(v.getId()).discount().name()
-                                : null,
-                        qtyByItem.getOrDefault(v.getId(), BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP),
-                        counterOnlyVariants.contains(v.getId())
-                                ? StorefrontOnlinePurchaseRules.IN_STORE_ONLY
-                                : StorefrontOnlinePurchaseRules.resolveMode(v),
-                        v.isWeighed(),
-                        blankToNull(v.getUnitType())
-                ))
-                .toList();
+        Map<String, List<PublicCatalogVariantResponse>> out = new LinkedHashMap<>();
+        for (Item v : publishedInStock) {
+            ResolvedPriceResponse resolved = resolvedPrices.get(v.getId());
+            out.computeIfAbsent(v.getVariantOfItemId(), k -> new ArrayList<>()).add(new PublicCatalogVariantResponse(
+                    v.getId(),
+                    v.getSku(),
+                    v.getName(),
+                    blankToNull(v.getVariantName()),
+                    thumbs.get(v.getId()),
+                    resolved != null ? resolved.finalPrice() : null,
+                    resolved != null ? resolved.regularPrice() : null,
+                    resolved != null ? resolved.savedAmount() : null,
+                    resolved != null && resolved.discount() != null ? resolved.discount().name() : null,
+                    qtyByItem.getOrDefault(v.getId(), BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP),
+                    counterOnlyVariants.contains(v.getId())
+                            ? StorefrontOnlinePurchaseRules.IN_STORE_ONLY
+                            : StorefrontOnlinePurchaseRules.resolveMode(v),
+                    v.isWeighed(),
+                    blankToNull(v.getUnitType())
+            ));
+        }
+        return out;
     }
 
     private Map<String, String> firstGalleryUrlByItemIds(List<String> itemIds) {

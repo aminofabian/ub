@@ -592,12 +592,26 @@ class PublicStorefrontCatalogIT {
         mockMvc.perform(get("/api/v1/public/businesses/" + SLUG + "/catalog/items"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items[?(@.id=='" + packageId + "')].qtyOnHand").value(3.0))
-                .andExpect(jsonPath("$.items[?(@.id=='" + packageId + "')].price").value(250.0));
+                .andExpect(jsonPath("$.items[?(@.id=='" + packageId + "')].price").value(250.0))
+                // The variant's card names its parent; the parent's card carries the variant for an inline picker.
+                .andExpect(jsonPath("$.items[?(@.id=='" + packageId + "')].variantOfItemId").value(parentId))
+                .andExpect(jsonPath("$.items[?(@.id=='" + parentId + "')].variants[0].id").value(packageId))
+                .andExpect(jsonPath("$.items[?(@.id=='" + parentId + "')].variants[0].variantName")
+                        .value("30-pack tray"))
+                .andExpect(jsonPath("$.items[?(@.id=='" + parentId + "')].variants[0].price").value(250.0))
+                .andExpect(jsonPath("$.items[?(@.id=='" + parentId + "')].variants[0].qtyOnHand").value(3.0));
 
         mockMvc.perform(get("/api/v1/public/businesses/" + SLUG + "/catalog/items/" + packageId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.qtyOnHand").value(3.0))
                 .andExpect(jsonPath("$.variantName").value("30-pack tray"));
+
+        // An unpublished variant is not offered on its parent's card.
+        patchWebPublished(packageId, false);
+        mockMvc.perform(get("/api/v1/public/businesses/" + SLUG + "/catalog/items"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[?(@.id=='" + parentId + "')]").isNotEmpty())
+                .andExpect(jsonPath("$.items[?(@.id=='" + parentId + "')].variants").isEmpty());
     }
 
     @Test

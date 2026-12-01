@@ -1057,4 +1057,47 @@ class PathAPurchaseIT {
         p.setDescription(desc);
         return p;
     }
+
+    @Test
+    void addPoLineWithPackOnATraySku_isRejected() throws Exception {
+        String trayId = createEggTray(TENANT, goodsTypeId);
+        String poId = createPo();
+        String body = """
+                {"itemId":"%s","qtyOrdered":60,"unitEstimatedCost":10,
+                 "purchaseUnit":"tray","purchaseQty":2,"unitsPerPurchaseUnit":30}
+                """.formatted(trayId);
+        mockMvc.perform(post("/api/v1/purchasing/path-a/purchase-orders/" + poId + "/lines")
+                        .contentType(APPLICATION_JSON)
+                        .content(body)
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isBadRequest());
+        assertThat(purchaseOrderLineRepository.findByPurchaseOrderIdOrderBySortOrderAscIdAsc(poId)).isEmpty();
+    }
+
+    /** Eggs base product with a "Tray of 30" package variant; returns the tray id. */
+    private String createEggTray(String tenant, String typeId) {
+        String parentId = itemCatalogService.createItem(
+                tenant,
+                new CreateItemRequest(
+                        "SKU-EGG-G", null, "Eggs", null, typeId, null, null, null,
+                        false, true, true,
+                        null, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
+                null
+        ).body().id();
+        return itemCatalogService.createVariant(
+                tenant,
+                parentId,
+                new CreateVariantRequest(
+                        "SKU-EGG-G-TRAY", "Tray of 30", null, "Eggs Tray",
+                        null, null, null, null,
+                        false, true, false, true,
+                        "tray", new BigDecimal("30"),
+                        null, null, new BigDecimal("300"),
+                        null, null, null, null, null, null, null
+                ),
+                null
+        ).id();
+    }
 }

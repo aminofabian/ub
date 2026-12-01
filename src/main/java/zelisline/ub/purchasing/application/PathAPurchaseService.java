@@ -974,6 +974,12 @@ public class PathAPurchaseService {
             // Legacy / unit order: nothing to record, leave the snapshot empty.
             return;
         }
+        if (unitsPer != null && unitsPer.compareTo(BigDecimal.ONE) > 0) {
+            // A tray SKU is received in trays and expanded once; a buying pack on top would double it.
+            Item orderedItem = itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull(line.getItemId(), businessId)
+                    .orElse(null);
+            packageVariantStockResolver.rejectBuyingPackOnPackSku(orderedItem, unitsPer);
+        }
         if (unitsPer == null || unitsPer.compareTo(BigDecimal.ONE) <= 0) {
             // Labelled unit order (e.g. "kg"): one ordered unit is one base unit.
             line.setPackOptionId(packOptionId);

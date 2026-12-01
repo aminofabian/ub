@@ -1010,4 +1010,102 @@ class PathBPurchaseIT {
         p.setDescription(desc);
         return p;
     }
+
+    @Test
+    void addLineWithPackOptionOnATraySku_isRejected() throws Exception {
+        String trayId = createEggTray(TENANT, goodsTypeId);
+        // Legacy data (V249 backfill) can carry a pack option on a pack SKU; using it must fail.
+        ItemPackOption onTray = new ItemPackOption();
+        onTray.setBusinessId(TENANT);
+        onTray.setItemId(trayId);
+        onTray.setPackUnit("tray");
+        onTray.setUnitsPerPack(new BigDecimal("30"));
+        itemPackOptionRepository.save(onTray);
+
+        String sessionId = createSession();
+        String body = """
+                {"description":"2 trays","amountMoney":600.00,
+                 "suggestedItemId":"%s","purchaseQty":2,"packOptionId":"%s"}
+                """.formatted(trayId, onTray.getId());
+        mockMvc.perform(post("/api/v1/purchasing/path-b/sessions/" + sessionId + "/lines")
+                        .contentType(APPLICATION_JSON)
+                        .content(body)
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void addLineWithCustomPackOnATraySku_isRejected() throws Exception {
+        String trayId = createEggTray(TENANT, goodsTypeId);
+        String sessionId = createSession();
+        String body = """
+                {"description":"2 trays","amountMoney":600.00,"suggestedItemId":"%s",
+                 "purchaseUnit":"tray","purchaseQty":2,"unitsPerPurchaseUnit":30}
+                """.formatted(trayId);
+        mockMvc.perform(post("/api/v1/purchasing/path-b/sessions/" + sessionId + "/lines")
+                        .contentType(APPLICATION_JSON)
+                        .content(body)
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void postPackOnATraySku_isRejectedAndBooksNoStock() throws Exception {
+        String trayId = createEggTray(TENANT, goodsTypeId);
+        String parentId = itemRepository.findById(trayId).orElseThrow().getVariantOfItemId();
+        String sessionId = createSession();
+        String lineId = addLine(sessionId, "Eggs", "600.00");
+        // 2 "packs of 30" of the tray = 60 trays' worth would land as 1,800 eggs.
+        String postBody = """
+                {"lines":[{"lineId":"%s","itemId":"%s","usableQty":60,"wastageQty":0,
+                  "purchaseQty":2,"purchaseUnit":"tray","unitsPerPurchaseUnit":30}]}
+                """.formatted(lineId, trayId);
+        mockMvc.perform(post("/api/v1/purchasing/path-b/sessions/" + sessionId + "/post")
+                        .contentType(APPLICATION_JSON)
+                        .content(postBody)
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isBadRequest());
+        BigDecimal parentStock = itemRepository.findById(parentId).orElseThrow().getCurrentStock();
+        assertThat(parentStock == null ? BigDecimal.ZERO : parentStock).isEqualByComparingTo("0");
+    }
+
+    @Test
+    void postTraysWithoutAPack_stillExpandsOnce() throws Exception {
+        String trayId = createEggTray(TENANT, goodsTypeId);
+        String parentId = itemRepository.findById(trayId).orElseThrow().getVariantOfItemId();
+        postSupply(trayId, "600.00", 2, 0);
+        assertThat(itemRepository.findById(parentId).orElseThrow().getCurrentStock())
+                .isEqualByComparingTo("60");
+    }
+
+    /** Eggs base product with a "Tray of 30" package variant; returns the tray id. */
+    private String createEggTray(String tenant, String typeId) {
+        String parentId = itemCatalogService.createItem(
+                tenant,
+                new CreateItemRequest(
+                        "SKU-EGG-G", null, "Eggs", null, typeId, null, null, null,
+                        false, true, true,
+                        null, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
+                null
+        ).body().id();
+        return itemCatalogService.createVariant(
+                tenant,
+                parentId,
+                new CreateVariantRequest(
+                        "SKU-EGG-G-TRAY", "Tray of 30", null, "Eggs Tray",
+                        null, null, null, null,
+                        false, true, false, true,
+                        "tray", new BigDecimal("30"),
+                        null, null, new BigDecimal("300"),
+                        null, null, null, null, null, null, null
+                ),
+                null
+        ).id();
+    }
 }

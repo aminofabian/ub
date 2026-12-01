@@ -280,6 +280,37 @@ public class PackageVariantStockResolver {
         return itemRepository.existsPackOnStockedParent(businessId, parentId);
     }
 
+    /**
+     * True when one of this SKU already holds several base units (a tray of 30 eggs).
+     * {@link #resolveInbound} expands such a SKU into base units, so a buying pack on top of it
+     * (2 trays as "packs of 30" = 60, then ×30 again) would book the stock twice over.
+     * A one-unit Single is not one, even when stored as a package variant.
+     */
+    public boolean isMultiUnitPack(Item item) {
+        BigDecimal units = item == null ? null : unitsPerSale(item);
+        return units != null && units.compareTo(BigDecimal.ONE) > 0;
+    }
+
+    /**
+     * Rejects a buying pack ({@code unitsPerPack > 1}) on a SKU that is itself a multi-unit pack.
+     * The fix for the operator is to enter how many of that SKU arrived, or to buy the packs
+     * against the base product instead.
+     */
+    public void rejectBuyingPackOnPackSku(Item item, BigDecimal unitsPerBuyingPack) {
+        if (unitsPerBuyingPack == null || unitsPerBuyingPack.compareTo(BigDecimal.ONE) <= 0) {
+            return;
+        }
+        if (!isMultiUnitPack(item)) {
+            return;
+        }
+        throw new ResponseStatusException(
+                HttpStatus.BAD_REQUEST,
+                ItemSellability.itemLabel(item) + " is already a pack of "
+                        + unitsPerSale(item).stripTrailingZeros().toPlainString()
+                        + ". Enter how many of it you received without a pack size,"
+                        + " or receive the packs on its base product.");
+    }
+
     /** True when this SKU sells from the parent's shared batch pool (package / bundle variants only). */
     public boolean sharesParentStock(Item item) {
         return unitsPerSale(item) != null && blankToNull(item.getVariantOfItemId()) != null;

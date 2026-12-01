@@ -16,6 +16,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
+import zelisline.ub.catalog.application.PackageVariantStockResolver;
 import zelisline.ub.catalog.domain.Item;
 import zelisline.ub.catalog.repository.ItemPackOptionRepository;
 import zelisline.ub.catalog.repository.ItemRepository;
@@ -41,7 +42,8 @@ class PurchaseUnitConversionServiceTest {
     @BeforeEach
     void setUp() {
         service = new PurchaseUnitConversionService(
-                itemRepository, supplierProductRepository, itemPackOptionRepository);
+                itemRepository, supplierProductRepository, itemPackOptionRepository,
+                new PackageVariantStockResolver(itemRepository));
 
         Item item = new Item();
         item.setId(ITEM);

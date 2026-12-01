@@ -342,6 +342,10 @@ public class PathBPurchaseService {
             Item item = itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull(br.itemId(), businessId)
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Item not found"));
             validatePackagingAgainstDraft(line, br);
+            // The posted item can differ from the draft's suggested item: check the one that gets the stock.
+            packageVariantStockResolver.rejectBuyingPackOnPackSku(
+                    item,
+                    br.unitsPerPurchaseUnit() != null ? br.unitsPerPurchaseUnit() : line.getUnitsPerPurchaseUnit());
             if (line.getUnitsPerPurchaseUnit() == null
                     || line.getUnitsPerPurchaseUnit().compareTo(BigDecimal.ONE) <= 0) {
                 purchaseUnitConversionService.assertMatchesPosted(
@@ -773,6 +777,8 @@ public class PathBPurchaseService {
                         "A custom pack needs a purchase unit (carton, bale, sack…)");
             }
         }
+
+        packageVariantStockResolver.rejectBuyingPackOnPackSku(item, unitsPerPurchaseUnit);
 
         // Old clients send only the expanded qty; when a pack is present that qty is the pack count.
         BigDecimal purchaseQty = req.purchaseQty() != null ? req.purchaseQty() : req.draftQty();

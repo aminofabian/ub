@@ -30,6 +30,7 @@ public class ItemPackOptionService {
 
     private final ItemRepository itemRepository;
     private final ItemPackOptionRepository packOptionRepository;
+    private final PackageVariantStockResolver packageVariantStockResolver;
 
     @Transactional(readOnly = true)
     public List<ItemPackOptionResponse> listPackOptions(String businessId, String itemId) {
@@ -45,8 +46,10 @@ public class ItemPackOptionService {
             String itemId,
             CreateItemPackOptionRequest request
     ) {
-        requireItem(businessId, itemId);
+        Item item = requireItem(businessId, itemId);
         validateUnitsPerPack(request.unitsPerPack());
+        // A tray already holds 30: a "carton of 30" on it would count every receipt twice.
+        packageVariantStockResolver.rejectBuyingPackOnPackSku(item, request.unitsPerPack());
         validateInnerPackaging(
                 request.packUnit().trim(),
                 request.unitsPerPack(),

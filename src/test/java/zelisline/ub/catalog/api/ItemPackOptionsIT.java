@@ -1,5 +1,7 @@
 package zelisline.ub.catalog.api;
 
+import java.math.BigDecimal;
+
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -22,6 +24,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import com.jayway.jsonpath.JsonPath;
 
 import zelisline.ub.catalog.api.dto.CreateItemRequest;
+import zelisline.ub.catalog.api.dto.CreateVariantRequest;
 import zelisline.ub.catalog.application.CatalogBootstrapService;
 import zelisline.ub.catalog.application.ItemCatalogService;
 import zelisline.ub.catalog.repository.ItemPackOptionRepository;
@@ -525,5 +528,42 @@ class ItemPackOptionsIT {
         RolePermission rp = new RolePermission();
         rp.setId(new RolePermission.Id(roleId, permissionId));
         rolePermissionRepository.save(rp);
+    }
+
+    @Test
+    void rejectsBuyingPackOnATraySku() throws Exception {
+        String trayId = createEggTray(TENANT_A, goodsTypeId(TENANT_A));
+        MockHttpServletRequestBuilder onTray = post("/api/v1/items/{id}/pack-options", trayId)
+                .contentType(APPLICATION_JSON)
+                .content("""
+                        {"packUnit":"carton","unitsPerPack":30}
+                        """);
+        asTenantA(onTray);
+        mockMvc.perform(onTray).andExpect(status().isBadRequest());
+    }
+
+    /** Eggs base product with a "Tray of 30" package variant; returns the tray id. */
+    private String createEggTray(String tenant, String typeId) {
+        String parentId = itemCatalogService.createItem(
+                tenant,
+                new CreateItemRequest(
+                        "SKU-EGG-G", null, "Eggs", null, typeId, null, null, null,
+                        false, true, true,
+                        null, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
+                null
+        ).body().id();
+        return itemCatalogService.createVariant(
+                tenant,
+                parentId,
+                new CreateVariantRequest(
+                        "SKU-EGG-G-TRAY", "Tray of 30", null, "Eggs Tray",
+                        null, null, null, null,
+                        false, true, false, true,
+                        "tray", new BigDecimal("30"),
+                        null, null, new BigDecimal("300"),
+                        null, null, null, null, null, null, null
+                ),
+                null
+        ).id();
     }
 }

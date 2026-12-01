@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 import lombok.RequiredArgsConstructor;
+import zelisline.ub.catalog.application.PackageVariantStockResolver;
 import zelisline.ub.catalog.domain.Item;
 import zelisline.ub.catalog.domain.ItemPackOption;
 import zelisline.ub.catalog.repository.ItemPackOptionRepository;
@@ -48,6 +49,7 @@ public class PurchaseUnitConversionService {
     private final ItemRepository itemRepository;
     private final SupplierProductRepository supplierProductRepository;
     private final ItemPackOptionRepository itemPackOptionRepository;
+    private final PackageVariantStockResolver packageVariantStockResolver;
 
     public record ReceiptResolution(String catalogItemId, BigDecimal usableQty) {
     }
@@ -96,6 +98,11 @@ public class PurchaseUnitConversionService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Item not found"));
         String purchaseUnit = normUnit(purchaseUnitRaw);
         BigDecimal qty = purchaseQty.setScale(QTY_SCALE, RoundingMode.HALF_UP);
+        if (packageVariantStockResolver.isMultiUnitPack(item)) {
+            // A tray SKU is counted in trays; receiving expands it to base units exactly once.
+            // Any pack size or crate rule applied here would multiply it a second time.
+            return new ReceiptResolution(item.getId(), qty);
+        }
         List<Item> variants = itemRepository.findByBusinessIdAndVariantOfItemIdAndDeletedAtIsNullOrderBySkuAsc(
                 businessId, item.getId());
         Optional<SupplierProduct> link = supplierProductRepository.findBySupplierIdAndItemId(supplierId, item.getId())

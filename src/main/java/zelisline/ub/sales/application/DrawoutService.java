@@ -189,8 +189,7 @@ public class DrawoutService {
 
     @Transactional
     public DrawoutResponse approveDrawout(String businessId, String drawoutId, ApproveDrawoutRequest request, String userId) {
-        CashDrawout drawout = cashDrawoutRepository.findById(drawoutId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Drawout not found"));
+        CashDrawout drawout = requireOwnDrawout(businessId, drawoutId);
 
         if (!SalesConstants.DRAWOUT_STATUS_PENDING_APPROVAL.equals(drawout.getStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Drawout is not pending approval");
@@ -236,8 +235,7 @@ public class DrawoutService {
 
     @Transactional
     public DrawoutResponse rejectDrawout(String businessId, String drawoutId, RejectDrawoutRequest request, String userId) {
-        CashDrawout drawout = cashDrawoutRepository.findById(drawoutId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Drawout not found"));
+        CashDrawout drawout = requireOwnDrawout(businessId, drawoutId);
 
         if (!SalesConstants.DRAWOUT_STATUS_PENDING_APPROVAL.equals(drawout.getStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Drawout is not pending approval");
@@ -277,8 +275,7 @@ public class DrawoutService {
 
     @Transactional
     public DrawoutResponse voidDrawout(String businessId, String drawoutId, VoidDrawoutRequest request, String userId) {
-        CashDrawout drawout = cashDrawoutRepository.findById(drawoutId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Drawout not found"));
+        CashDrawout drawout = requireOwnDrawout(businessId, drawoutId);
 
         if (!SalesConstants.DRAWOUT_STATUS_APPROVED.equals(drawout.getStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Only approved drawouts can be voided");
@@ -330,10 +327,7 @@ public class DrawoutService {
 
     @Transactional(readOnly = true)
     public DrawoutResponse getDrawout(String businessId, String drawoutId) {
-        CashDrawout drawout = cashDrawoutRepository.findById(drawoutId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Drawout not found"));
-        shiftRepository.findByIdAndBusinessId(drawout.getShiftId(), businessId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Drawout not found"));
+        CashDrawout drawout = requireOwnDrawout(businessId, drawoutId);
         return toDrawoutResponse(drawout, businessId);
     }
 
@@ -398,6 +392,20 @@ public class DrawoutService {
                 drawout.getId(),
                 new zelisline.ub.sales.api.dto.RejectDrawoutRequest(rejection),
                 actorId);
+    }
+
+    /**
+     * The drawout, only when it belongs to this business. Drawouts carry no business id of their
+     * own; their shift does. Checked before anything else, so a drawout of another business answers
+     * the same "not found" whatever its state, and nothing about it is touched or revealed.
+     */
+    private CashDrawout requireOwnDrawout(String businessId, String drawoutId) {
+        CashDrawout drawout = cashDrawoutRepository.findById(drawoutId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Drawout not found"));
+        if (shiftRepository.findByIdAndBusinessId(drawout.getShiftId(), businessId).isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Drawout not found");
+        }
+        return drawout;
     }
 
     private CashDrawout requireDrawoutFromToken(String token) {
@@ -649,8 +657,7 @@ public class DrawoutService {
     @Transactional
     public boolean classifyDrawoutAsExpense(
             String businessId, String drawoutId, String categoryCode, String userId) {
-        CashDrawout drawout = cashDrawoutRepository.findById(drawoutId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Drawout not found"));
+        CashDrawout drawout = requireOwnDrawout(businessId, drawoutId);
         Shift shift = shiftRepository.findByIdAndBusinessId(drawout.getShiftId(), businessId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Shift not found"));
         if (!SalesConstants.DRAWOUT_STATUS_APPROVED.equals(drawout.getStatus())) {

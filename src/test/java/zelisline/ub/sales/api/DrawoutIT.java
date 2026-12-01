@@ -52,6 +52,7 @@ import zelisline.ub.tenancy.repository.DomainMappingRepository;
 class DrawoutIT {
 
     private static final String TENANT = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbd1";
+    private static final String OTHER_TENANT = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbd9";
     private static final String P_SO = "11111111-0000-0000-0000-000000000064";
     private static final String P_SC = "11111111-0000-0000-0000-000000000065";
     private static final String P_SR = "11111111-0000-0000-0000-000000000066";
@@ -96,6 +97,8 @@ class DrawoutIT {
 
     private User cashier;
     private User admin;
+    /** A manager of another business, with every drawout permission there. */
+    private User otherAdmin;
     private String branchId;
 
     @BeforeEach
@@ -172,6 +175,21 @@ class DrawoutIT {
         admin.setStatus(UserStatus.ACTIVE);
         admin.setPasswordHash("$2a$10$stubstubstubstubstubstubstubstubst");
         userRepository.save(admin);
+
+        Business other = new Business();
+        other.setId(OTHER_TENANT);
+        other.setName("Other Shop");
+        other.setSlug("drawout-other-shop");
+        businessRepository.save(other);
+
+        otherAdmin = new User();
+        otherAdmin.setBusinessId(OTHER_TENANT);
+        otherAdmin.setEmail("admin-drawout-other@test");
+        otherAdmin.setName("Other Admin");
+        otherAdmin.setRoleId(ROLE_ADMIN);
+        otherAdmin.setStatus(UserStatus.ACTIVE);
+        otherAdmin.setPasswordHash("$2a$10$stubstubstubstubstubstubstubstubst");
+        userRepository.save(otherAdmin);
     }
 
     @Test
@@ -345,6 +363,71 @@ class DrawoutIT {
         assertThat(expenseRepository.findAll().stream()
                 .filter(x -> "drawer".equals(x.getSource()) && drawoutId.equals(x.getSourceReference()))
                 .count()).isEqualTo(1);
+    }
+
+    @Test
+    void anotherBusiness_cannotApproveRejectOrReadAPendingDrawout() throws Exception {
+        String shiftId = openShift("1000.00");
+        String drawoutId = postDrawout(shiftId, "750.00", cashier).get("id").asText();
+
+        asOtherBusiness(post("/api/v1/drawouts/%s/approve".formatted(drawoutId)), "{\"approvalMethod\":\"PIN\"}")
+                .andExpect(status().isNotFound());
+        asOtherBusiness(post("/api/v1/drawouts/%s/reject".formatted(drawoutId)), "{\"rejectionReason\":\"Not ours\"}")
+                .andExpect(status().isNotFound());
+        asOtherBusiness(get("/api/v1/drawouts/%s".formatted(drawoutId)), null)
+                .andExpect(status().isNotFound());
+
+        assertThat(cashDrawoutRepository.findById(drawoutId).orElseThrow().getStatus()).isEqualTo("PENDING_APPROVAL");
+        assertThat(expectedCash(shiftId)).isEqualByComparingTo("250.00");
+    }
+
+    @Test
+    void anotherBusiness_getsTheSameNotFoundForARunOutDrawout_andCannotExpireIt() throws Exception {
+        String shiftId = openShift("1000.00");
+        String drawoutId = postDrawout(shiftId, "750.00", cashier).get("id").asText();
+        var drawout = cashDrawoutRepository.findById(drawoutId).orElseThrow();
+        drawout.setExpiresAt(java.time.Instant.now().minusSeconds(60));
+        cashDrawoutRepository.save(drawout);
+
+        // Its owner would hear 410 Gone; another business must not learn even that it exists.
+        asOtherBusiness(post("/api/v1/drawouts/%s/approve".formatted(drawoutId)), "{\"approvalMethod\":\"PIN\"}")
+                .andExpect(status().isNotFound());
+        asOtherBusiness(post("/api/v1/drawouts/%s/reject".formatted(drawoutId)), "{\"rejectionReason\":\"Not ours\"}")
+                .andExpect(status().isNotFound());
+
+        assertThat(cashDrawoutRepository.findById(drawoutId).orElseThrow().getStatus()).isEqualTo("PENDING_APPROVAL");
+        assertThat(expectedCash(shiftId)).isEqualByComparingTo("250.00");
+    }
+
+    @Test
+    void anotherBusiness_getsTheSameNotFoundForADecidedDrawout() throws Exception {
+        String shiftId = openShift("1000.00");
+        String drawoutId = postDrawout(shiftId, "200.00", "OTHER", cashier).get("id").asText();
+        assertThat(cashDrawoutRepository.findById(drawoutId).orElseThrow().getStatus()).isEqualTo("APPROVED");
+
+        // Its owner would hear 409 for these; another business hears only "not found".
+        asOtherBusiness(post("/api/v1/drawouts/%s/approve".formatted(drawoutId)), "{\"approvalMethod\":\"PIN\"}")
+                .andExpect(status().isNotFound());
+        asOtherBusiness(post("/api/v1/drawouts/%s/reject".formatted(drawoutId)), "{\"rejectionReason\":\"Not ours\"}")
+                .andExpect(status().isNotFound());
+        asOtherBusiness(post("/api/v1/drawouts/%s/void".formatted(drawoutId)), "{\"voidReason\":\"Recorded by mistake\"}")
+                .andExpect(status().isNotFound());
+        asOtherBusiness(post("/api/v1/drawouts/%s/expense".formatted(drawoutId)), "{\"categoryCode\":\"transport\"}")
+                .andExpect(status().isNotFound());
+
+        assertThat(cashDrawoutRepository.findById(drawoutId).orElseThrow().getStatus()).isEqualTo("APPROVED");
+        assertThat(expenseRepository.findByBusinessIdAndSourceAndSourceReference(TENANT, "drawer", drawoutId)).isEmpty();
+    }
+
+    private org.springframework.test.web.servlet.ResultActions asOtherBusiness(
+            org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder call, String body) throws Exception {
+        if (body != null) {
+            call = call.contentType(APPLICATION_JSON).content(body);
+        }
+        return mockMvc.perform(call
+                .header("X-Tenant-Id", OTHER_TENANT)
+                .header(TestAuthenticationFilter.HEADER_USER_ID, otherAdmin.getId())
+                .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_ADMIN));
     }
 
     private String openShift(String opening) throws Exception {

@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -45,6 +46,7 @@ import zelisline.ub.catalog.api.dto.ItemEconomicsResponse;
 import zelisline.ub.catalog.api.dto.ItemTimelineResponse;
 import zelisline.ub.catalog.api.dto.PatchItemRequest;
 import zelisline.ub.catalog.api.dto.RecordItemScanRequest;
+import zelisline.ub.catalog.api.dto.SetItemBarcodeRequest;
 import zelisline.ub.catalog.api.dto.RegisterItemImageRequest;
 import zelisline.ub.catalog.api.dto.SuggestedSkuResponse;
 import zelisline.ub.catalog.api.dto.BulkPriceApplyResponse;
@@ -461,6 +463,25 @@ public class ItemsController {
             supplierContributionService.recordMadeOrderable(businessId, actorUserId, notOrderable);
         }
         return saved;
+    }
+
+    /** The till's barcode fix: sets or clears one item's barcode, nothing else. */
+    @PutMapping("/{id}/barcode")
+    @PreAuthorize(
+            "hasPermission(null, 'catalog.items.write') or hasPermission(null, 'catalog.items.barcode')"
+    )
+    public ItemResponse setBarcode(
+            @PathVariable("id") String id,
+            @Valid @RequestBody SetItemBarcodeRequest body,
+            HttpServletRequest request
+    ) {
+        CurrentTenantUser.require(request);
+        return itemCatalogService.setItemBarcode(
+                TenantRequestIds.resolveBusinessId(request),
+                id,
+                body.barcode(),
+                CurrentTenantUser.auditActorId(request)
+        );
     }
 
     @DeleteMapping("/{id}")

@@ -1052,6 +1052,36 @@ public class ItemCatalogService {
         return patchItem(businessId, itemId, patch, null);
     }
 
+    /**
+     * Sets or clears one item's barcode and nothing else: what the till may do with
+     * {@code catalog.items.barcode}. Unlike {@link #patchItem}, a code that would not scan is refused rather
+     * than stored as "no barcode".
+     */
+    @Transactional
+    public ItemResponse setItemBarcode(String businessId, String itemId, String rawBarcode, String actorUserId) {
+        Item item = itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull(itemId, businessId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Item not found"));
+        String next = null;
+        if (rawBarcode != null && !rawBarcode.isBlank()) {
+            next = normalizeBarcode(rawBarcode);
+            if (next == null) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "A barcode is numbers only, at least 4 digits");
+            }
+        }
+        if (java.util.Objects.equals(next, item.getBarcode())) {
+            return toResponseWithVariants(businessId, item);
+        }
+        Map<String, Object> oldState = itemSnapshot(item);
+        assertBarcodeAvailable(businessId, next, item.getId());
+        item.setBarcode(next);
+        itemRepository.save(item);
+        supplierLinkProvisioner.afterItemChanged(businessId, item);
+        Map<String, Object> newState = itemSnapshot(item);
+        publishItemEvent(businessId, item, actorUserId, AuditEventTypes.ITEM_UPDATED, compactDiff(oldState, newState));
+        return toResponseWithVariants(businessId, item);
+    }
+
     @Transactional
     public ItemResponse patchItem(
             String businessId,

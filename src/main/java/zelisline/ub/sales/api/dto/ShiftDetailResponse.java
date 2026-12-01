@@ -33,7 +33,11 @@ public record ShiftDetailResponse(
         List<ShiftListItemResponse.SalesSummary> salesSummary,
         List<ShiftExpenseResponse> expenses,
         List<ShiftAuditEntryResponse> auditLog,
-        BigDecimal cashTakenOut
+        BigDecimal cashTakenOut,
+        /** Sales rung up in this shift that were not voided, fully refunded ones included. */
+        int transactionCount,
+        /** What those sales came to, less refunds on them, tips left out. */
+        BigDecimal totalSales
 ) {
 
     /**
@@ -45,10 +49,8 @@ public record ShiftDetailResponse(
                 openedByName, openedBy,
                 openedAt, closedAt,
                 openingFloat, actualCountedCash, expectedCash, variance,
-                salesSummary != null && !salesSummary.isEmpty()
-                        ? salesSummary.getFirst().transactionCount()
-                        : 0,
-                BigDecimal.ZERO, // total sales will be computed from salesSummary
+                transactionCount,
+                totalSales,
                 null, null,
                 cashTakenOut,
                 false

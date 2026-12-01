@@ -56,6 +56,7 @@ import zelisline.ub.sales.domain.ShiftTillTransfer;
 import zelisline.ub.sales.domain.ShiftAuditLog;
 import zelisline.ub.sales.domain.ShiftDenomination;
 import zelisline.ub.sales.domain.ShiftExpense;
+import zelisline.ub.sales.repository.SaleRepository;
 import zelisline.ub.sales.repository.ShiftAuditLogRepository;
 import zelisline.ub.sales.repository.ShiftDenominationRepository;
 import zelisline.ub.sales.repository.ShiftExpenseRepository;
@@ -95,6 +96,7 @@ public class ShiftService {
     private final PosDraftService posDraftService;
     private final GroceryInvoiceRepository groceryInvoiceRepository;
     private final ShiftTillTransferRepository shiftTillTransferRepository;
+    private final SaleRepository saleRepository;
 
     /** Delivery bills that still have to be paid or returned before a shift can close. */
     private static final List<String> OPEN_REMOTE_BILL_STATUSES = List.of(
@@ -791,8 +793,11 @@ public class ShiftService {
         Map<String, String> branchNames = new HashMap<>();
         Map<String, String> userNames = new HashMap<>();
 
+        Map<String, SaleRepository.ShiftTakings> takings = takingsByShift(
+                businessId, shiftPage.getContent().stream().map(Shift::getId).toList());
+
         List<ShiftListItemResponse> items = shiftPage.getContent().stream()
-                .map(s -> toListItem(s, branchNames, userNames))
+                .map(s -> toListItem(s, branchNames, userNames, takings.get(s.getId())))
                 .toList();
 
         return new ShiftListResponse(
@@ -817,6 +822,7 @@ public class ShiftService {
         String openedByName = getUserName(businessId, s.getOpenedBy());
         String closedByName = s.getClosedBy() != null ? getUserName(businessId, s.getClosedBy()) : null;
         String reconciledByName = s.getReconciledBy() != null ? getUserName(businessId, s.getReconciledBy()) : null;
+        SaleRepository.ShiftTakings takings = takingsByShift(businessId, List.of(s.getId())).get(s.getId());
 
         List<DenominationResponse> openingDenoms = shiftDenominationRepository
                 .findByShiftIdAndCountTypeOrderByDenominationDesc(s.getId(), SalesConstants.DENOM_COUNT_TYPE_OPENING)
@@ -867,7 +873,9 @@ public class ShiftService {
                 openingDenoms, closingDenoms,
                 Collections.emptyList(), // sales summary - would be queried from transactions
                 expenses, auditLog,
-                s.getCashTakenOut()
+                s.getCashTakenOut(),
+                saleCount(takings),
+                takingsTotal(takings)
         );
     }
 
@@ -1085,8 +1093,31 @@ public class ShiftService {
         );
     }
 
+    /** Sale statuses that took money in a shift; a fully refunded sale nets to zero. */
+    private static final List<String> TAKINGS_SALE_STATUSES = List.of(
+            SalesConstants.SALE_STATUS_COMPLETED, SalesConstants.SALE_STATUS_REFUNDED);
+
+    /** Takings for the given shifts of one business, keyed by shift id. Shifts with no sales are absent. */
+    private Map<String, SaleRepository.ShiftTakings> takingsByShift(String businessId, List<String> shiftIds) {
+        if (shiftIds.isEmpty()) {
+            return Map.of();
+        }
+        return saleRepository.sumTakingsByShift(businessId, shiftIds, TAKINGS_SALE_STATUSES).stream()
+                .collect(Collectors.toMap(SaleRepository.ShiftTakings::getShiftId, row -> row));
+    }
+
+    private static int saleCount(SaleRepository.ShiftTakings takings) {
+        return takings == null ? 0 : (int) Math.min(Integer.MAX_VALUE, takings.getSaleCount());
+    }
+
+    private static BigDecimal takingsTotal(SaleRepository.ShiftTakings takings) {
+        BigDecimal total = takings == null ? null : takings.getTakings();
+        return (total == null ? BigDecimal.ZERO : total).setScale(2, RoundingMode.HALF_UP);
+    }
+
     private ShiftListItemResponse toListItem(Shift s, Map<String, String> branchNames,
-                                              Map<String, String> userNames) {
+                                              Map<String, String> userNames,
+                                              SaleRepository.ShiftTakings takings) {
         String branchName = branchNames.computeIfAbsent(s.getBranchId(),
                 k -> getBranchName(s.getBusinessId(), s.getBranchId()));
         String cashierName = userNames.computeIfAbsent(s.getOpenedBy(),
@@ -1098,7 +1129,7 @@ public class ShiftService {
                 s.getOpenedAt(), s.getClosedAt(),
                 s.getOpeningCash(), s.getCountedClosingCash(),
                 s.getExpectedClosingCash(), s.getClosingVariance(),
-                0, BigDecimal.ZERO,
+                saleCount(takings), takingsTotal(takings),
                 resolveTillLabel(s), null,
                 s.getCashTakenOut(),
                 s.isAutoManaged()

@@ -225,4 +225,35 @@ public interface SaleRepository extends JpaRepository<Sale, String> {
             @Param("businessId") String businessId,
             @Param("branchId") String branchId
     );
+
+    /** What a shift's sales came to: see {@link #sumTakingsByShift}. */
+    interface ShiftTakings {
+        String getShiftId();
+
+        long getSaleCount();
+
+        java.math.BigDecimal getTakings();
+    }
+
+    /**
+     * Takings per shift: the sales rung up in each shift, less what was refunded on them, tips
+     * left out (they are not revenue). Voided sales do not count. A refund is counted against
+     * the shift that made the sale, wherever it was given back; refunds are not tied to a shift.
+     */
+    @Query("""
+            select s.shiftId as shiftId,
+                   count(s) as saleCount,
+                   coalesce(sum(s.grandTotal - s.refundedTotal), 0) as takings
+              from Sale s
+             where s.businessId = :businessId
+               and s.shiftId in :shiftIds
+               and s.status in :statuses
+               and s.voidedAt is null
+             group by s.shiftId
+            """)
+    List<ShiftTakings> sumTakingsByShift(
+            @Param("businessId") String businessId,
+            @Param("shiftIds") java.util.Collection<String> shiftIds,
+            @Param("statuses") java.util.Collection<String> statuses
+    );
 }

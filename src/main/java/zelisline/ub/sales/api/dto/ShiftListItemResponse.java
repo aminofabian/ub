@@ -19,7 +19,9 @@ public record ShiftListItemResponse(
         BigDecimal actualCountedCash,
         BigDecimal expectedCash,
         BigDecimal variance,
+        /** Sales rung up in this shift that were not voided, fully refunded ones included. */
         int transactionCount,
+        /** What those sales came to, less refunds on them, tips left out. */
         BigDecimal totalSales,
         String registerName,
         String shiftNumber,

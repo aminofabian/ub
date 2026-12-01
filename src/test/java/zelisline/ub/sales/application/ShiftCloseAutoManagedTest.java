@@ -82,7 +82,8 @@ class ShiftCloseAutoManagedTest {
             new AuditEventBuilder(new ObjectMapper()),
             drafts,
             bills,
-            mock(zelisline.ub.sales.repository.ShiftTillTransferRepository.class));
+            mock(zelisline.ub.sales.repository.ShiftTillTransferRepository.class),
+            mock(zelisline.ub.sales.repository.SaleRepository.class));
 
     @Test
     void closesTheHiddenShiftAtItsExpectedCashWithNoVariance() {

@@ -67,6 +67,7 @@ import zelisline.ub.catalog.domain.Item;
 import zelisline.ub.catalog.domain.ItemImage;
 import zelisline.ub.catalog.domain.ItemImageStorageProvider;
 import zelisline.ub.catalog.repository.AisleRepository;
+import zelisline.ub.catalog.repository.ItemBarcodeClaimRepository;
 import zelisline.ub.catalog.repository.CategoryRepository;
 import zelisline.ub.catalog.repository.IdempotencyKeyRepository;
 import zelisline.ub.catalog.repository.ItemImageRepository;
@@ -98,6 +99,7 @@ public class ItemCatalogService {
     private static final BigDecimal DEFAULT_POOR_MARGIN_MAX_PCT = new BigDecimal("15");
 
     private final ItemRepository itemRepository;
+    private final ItemBarcodeClaimRepository itemBarcodeClaimRepository;
     private final ItemImageRepository itemImageRepository;
     private final ItemPackOptionRepository itemPackOptionRepository;
     private final CategoryRepository categoryRepository;
@@ -2945,15 +2947,22 @@ public class ItemCatalogService {
         return displayStock != null && displayStock.compareTo(lowStockThreshold(item)) <= 0;
     }
 
+    /**
+     * Refuses a barcode another live item in the business already carries. Must run inside the transaction that
+     * then writes the barcode: it first takes the business+barcode claim lock, so a concurrent writer of the same
+     * code waits until this transaction ends, and then reads with a share lock so it sees the latest committed
+     * items rather than an older REPEATABLE READ snapshot (ADR 0067).
+     */
     private void assertBarcodeAvailable(String businessId, String barcode, String ignoreItemId) {
         if (barcode == null) {
             return;
         }
-        itemRepository.findByBusinessIdAndBarcodeAndDeletedAtIsNull(businessId, barcode)
-                .filter(other -> ignoreItemId == null || !other.getId().equals(ignoreItemId))
-                .ifPresent(other -> {
-                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Barcode already in use");
-                });
+        itemBarcodeClaimRepository.claim(businessId, barcode, java.time.Instant.now());
+        boolean takenByAnother = itemRepository.lockLiveByBusinessIdAndBarcode(businessId, barcode).stream()
+                .anyMatch(other -> ignoreItemId == null || !other.getId().equals(ignoreItemId));
+        if (takenByAnother) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Barcode already in use");
+        }
     }
 
     private void assertPluAvailable(String businessId, String pluCode, String ignoreItemId) {

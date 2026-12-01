@@ -9,9 +9,11 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import jakarta.persistence.LockModeType;
 import zelisline.ub.catalog.api.dto.CatalogRowTypeSum;
 import zelisline.ub.catalog.domain.Item;
 
@@ -122,7 +124,62 @@ public interface ItemRepository extends JpaRepository<Item, String> {
     /** Case-insensitive SKU lookup for filename-matched bulk image uploads. */
     Optional<Item> findByBusinessIdAndSkuIgnoreCaseAndDeletedAtIsNull(String businessId, String sku);
 
-    Optional<Item> findByBusinessIdAndBarcodeAndDeletedAtIsNull(String businessId, String barcode);
+    /**
+     * Every live item in a business carrying this barcode, best candidate first (active before inactive, then
+     * oldest). Normally zero or one row; more than one is legacy data from before barcode writes were serialised
+     * (ADR 0067) and must not break lookups.
+     */
+    @Query("""
+            select i from Item i
+             where i.businessId = :businessId
+               and i.barcode = :barcode
+               and i.deletedAt is null
+             order by case when i.active = true then 0 else 1 end, i.createdAt asc, i.id asc
+            """)
+    List<Item> findAllLiveByBusinessIdAndBarcode(
+            @Param("businessId") String businessId,
+            @Param("barcode") String barcode
+    );
+
+    /**
+     * Same rows as {@link #findAllLiveByBusinessIdAndBarcode} but read with a share lock, so the answer is the latest
+     * committed state rather than the transaction's snapshot. Used by the uniqueness check after the barcode claim
+     * is held (ADR 0067).
+     */
+    @Lock(LockModeType.PESSIMISTIC_READ)
+    @Query("""
+            select i from Item i
+             where i.businessId = :businessId
+               and i.barcode = :barcode
+               and i.deletedAt is null
+            """)
+    List<Item> lockLiveByBusinessIdAndBarcode(
+            @Param("businessId") String businessId,
+            @Param("barcode") String barcode
+    );
+
+    /**
+     * The live item a barcode resolves to. Tolerates duplicates that already exist: picks the first of
+     * {@link #findAllLiveByBusinessIdAndBarcode} deterministically and logs, instead of failing with
+     * {@code IncorrectResultSizeDataAccessException}.
+     */
+    default Optional<Item> findByBusinessIdAndBarcodeAndDeletedAtIsNull(String businessId, String barcode) {
+        List<Item> matches = findAllLiveByBusinessIdAndBarcode(businessId, barcode);
+        if (matches.size() > 1) {
+            DuplicateBarcodeLog.LOG.warn(
+                    "Barcode shared by {} live items in business {}; resolving to item {}",
+                    matches.size(), businessId, matches.get(0).getId());
+        }
+        return matches.isEmpty() ? Optional.empty() : Optional.of(matches.get(0));
+    }
+
+    /** Holder so the interface does not expose a logger constant. */
+    final class DuplicateBarcodeLog {
+        private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(ItemRepository.class);
+
+        private DuplicateBarcodeLog() {
+        }
+    }
 
     /** Id, name and barcode of one live catalogue row; enough to spot a duplicate without loading the item. */
     interface ItemIdentityRow {

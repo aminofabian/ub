@@ -16,6 +16,7 @@ import zelisline.ub.marketplace.domain.MarketplaceSupplier;
 import zelisline.ub.marketplace.domain.MarketplaceSupplierStatuses;
 import zelisline.ub.marketplace.repository.MarketplaceSupplierRepository;
 import zelisline.ub.tenancy.api.dto.PublicHostResolveResponse;
+import zelisline.ub.tenancy.application.BusinessOwnerClaimService;
 import zelisline.ub.tenancy.application.PublicHostResolverService;
 import zelisline.ub.tenancy.application.TenancyService;
 import zelisline.ub.tenancy.domain.Business;
@@ -39,6 +40,7 @@ public class SupplierShopService {
     private final PublicHostResolverService publicHostResolverService;
     private final BusinessRepository businessRepository;
     private final TenancyService tenancyService;
+    private final BusinessOwnerClaimService businessOwnerClaimService;
 
     @Value("${app.tenancy.slug-domain-suffix:}")
     private String slugDomainSuffix;
@@ -54,7 +56,13 @@ public class SupplierShopService {
     public SupplierShopResponse open(String marketplaceSupplierId, OpenSupplierShopRequest request) {
         MarketplaceSupplier passport = requirePassport(marketplaceSupplierId);
         if (passport.getBusinessId() != null && !passport.getBusinessId().isBlank()) {
-            return describe(passport.getBusinessId());
+            // Still ownerless (the owner sign-up after opening failed): the signed-in supplier
+            // gets a fresh claim so they can finish it. No one else can (ADR 0069).
+            SupplierShopResponse existing = describe(passport.getBusinessId());
+            return existing.opened()
+                    ? existing.withOwnerClaimToken(
+                            businessOwnerClaimService.issueIfOwnerless(passport.getBusinessId()))
+                    : existing;
         }
         if (!MarketplaceSupplierStatuses.ACTIVE.equalsIgnoreCase(passport.getStatus())) {
             throw new ResponseStatusException(
@@ -79,7 +87,8 @@ public class SupplierShopService {
 
         passport.setBusinessId(created.tenantId());
         marketplaceSupplierRepository.save(passport);
-        return describe(created.tenantId());
+        return describe(created.tenantId())
+                .withOwnerClaimToken(businessOwnerClaimService.issue(created.tenantId()));
     }
 
     private SupplierShopResponse describe(String businessId) {

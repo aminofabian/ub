@@ -16,6 +16,33 @@ public interface EmailVerificationTokenRepository extends JpaRepository<EmailVer
 
     List<EmailVerificationToken> findByOtpHashAndUsedAtIsNull(String otpHash);
 
+    /**
+     * Unused, unexpired rows with a 6-digit code for this address, limited to one shop
+     * when {@code businessId} is not null. Used to check a code and to count wrong guesses.
+     */
+    @Query("""
+           select t from EmailVerificationToken t, User u
+            where u.id = t.userId
+              and lower(u.email) = :email
+              and u.deletedAt is null
+              and (:businessId is null or u.businessId = :businessId)
+              and t.usedAt is null
+              and t.otpHash is not null
+              and t.expiresAt > :now
+           """)
+    List<EmailVerificationToken> findLiveOtpRowsForEmail(
+            @Param("email") String email,
+            @Param("businessId") String businessId,
+            @Param("now") java.time.Instant now);
+
+    @Modifying
+    @Query("""
+           update EmailVerificationToken t
+              set t.otpFailedAttempts = t.otpFailedAttempts + 1
+            where t.id in :ids
+           """)
+    int incrementOtpFailedAttempts(@Param("ids") List<String> ids);
+
     @Modifying
     @Query("""
            delete from EmailVerificationToken t

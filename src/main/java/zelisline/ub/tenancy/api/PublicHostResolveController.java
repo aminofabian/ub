@@ -19,6 +19,7 @@ import org.springframework.web.server.ResponseStatusException;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import zelisline.ub.tenancy.api.dto.OnboardBusinessRequest;
+import zelisline.ub.tenancy.api.dto.OnboardBusinessResponse;
 import zelisline.ub.tenancy.api.dto.PublicHostResolveResponse;
 import zelisline.ub.tenancy.api.dto.PublicHostUnmappedResponse;
 import zelisline.ub.tenancy.api.dto.PublicSignInDestinationResponse;
@@ -26,6 +27,7 @@ import zelisline.ub.tenancy.api.dto.SelfServeCountryResponse;
 import zelisline.ub.tenancy.application.PublicHostResolverService;
 import zelisline.ub.tenancy.application.PublicSignInDestinationService;
 import zelisline.ub.tenancy.application.RegionDefaults;
+import zelisline.ub.tenancy.application.SelfServeOnboardingService;
 
 /**
  * Public tenant lookup by hostname. Used by the Next.js storefront so that any
@@ -46,6 +48,7 @@ public class PublicHostResolveController {
     private final PublicHostResolverService publicHostResolverService;
     private final PublicSignInDestinationService publicSignInDestinationService;
     private final RegionDefaults regionDefaults;
+    private final SelfServeOnboardingService selfServeOnboardingService;
 
     /**
      * An unknown host is {@code 200} {@code {mapped:false}}, not a 404. The
@@ -138,11 +141,14 @@ public class PublicHostResolveController {
      * Self-service business onboarding for visitors on an unmapped domain.
      * Creates a business, maps the host, and returns tenant context so the
      * frontend can proceed directly to login or signup.
+     *
+     * <p>The response carries a one-time {@code ownerClaimToken}; the shop's first
+     * registration must present it (ADR 0069). IP rate-limited by {@code SignupRateLimitFilter}.
      */
     @PostMapping("/onboard")
-    public ResponseEntity<PublicHostResolveResponse> onboard(
+    public ResponseEntity<OnboardBusinessResponse> onboard(
             @Valid @RequestBody OnboardBusinessRequest request) {
-        PublicHostResolveResponse body = publicHostResolverService.onboardBusiness(
+        OnboardBusinessResponse body = selfServeOnboardingService.onboard(
                 request.name(), request.host(), request.countryCode(), request.slug());
         return ResponseEntity.status(HttpStatus.CREATED).body(body);
     }

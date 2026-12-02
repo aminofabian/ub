@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -42,7 +43,9 @@ import zelisline.ub.identity.repository.UserOAuthIdentityRepository;
 import zelisline.ub.identity.repository.UserRepository;
 import zelisline.ub.notifications.NotificationCategories;
 import zelisline.ub.notifications.NotificationTypes;
+import zelisline.ub.platform.security.SignupRateLimiter;
 import zelisline.ub.tenancy.api.TenantRequestIds;
+import zelisline.ub.tenancy.application.BusinessOwnerClaimService;
 import zelisline.ub.tenancy.application.PublicHostResolverService;
 import zelisline.ub.tenancy.repository.BusinessRepository;
 
@@ -54,7 +57,8 @@ import zelisline.ub.tenancy.repository.BusinessRepository;
  *
  * <p>The first user in a tenant (no other non-deleted users) receives the system
  * {@link IdentityService#OWNER_ROLE_KEY} role so an empty business has a clear
- * bootstrap path. Later self-signups use {@code app.auth.signup-role-key} — by default {@code buyer}
+ * bootstrap path. That registration must present the one-time
+ * {@link RegisterRequest#ownerClaimToken()} issued when the shop was created (ADR 0069). Later self-signups use {@code app.auth.signup-role-key} — by default {@code buyer}
  * — unless a matching {@link RegisterRequest#staffInviteToken()} is supplied (staff-only link flow).
  */
 @Service
@@ -81,6 +85,13 @@ public class AuthRegistrationService {
     private final zelisline.ub.onboarding.sequence.application.MerchantOnboardingSequenceService
             onboardingSequenceService;
     private final zelisline.ub.support.application.SupportService supportService;
+    private final BusinessOwnerClaimService businessOwnerClaimService;
+    private final SignupRateLimiter signupRateLimiter;
+    private final EmailVerificationOtpAttempts emailVerificationOtpAttempts;
+
+    /** Wrong 6-digit codes allowed per issued code before it stops working (ADR 0069). */
+    @Value("${app.auth.email-verification-otp-max-attempts:5}")
+    private int otpMaxAttempts;
 
     @Value("${app.auth.self-signup-enabled:true}")
     private boolean selfSignupEnabled;
@@ -111,6 +122,7 @@ public class AuthRegistrationService {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Business not found");
         }
         String email = normaliseEmail(request.email());
+        requireWithinEmailLimit(SignupRateLimiter.Bucket.REGISTER_EMAIL, email);
         log.info("[register] checking for existing user: businessId={} email={}", businessId, email);
         userRepository.findByBusinessIdAndEmailAndDeletedAtIsNull(businessId, email).ifPresent(u -> {
             log.warn("[register] duplicate email: businessId={} email={}", businessId, email);
@@ -284,6 +296,12 @@ public class AuthRegistrationService {
         return activateFromTokenRow(http, row);
     }
 
+    /**
+     * Finds the live row whose code matches, among this address's rows (in this shop
+     * when the host names one). A row that has had {@code otpMaxAttempts} wrong codes
+     * no longer accepts any; a wrong code counts against every open row for the
+     * address. Failures all look the same, so the response does not reveal the cap.
+     */
     private EmailVerificationToken resolveOtpToken(
             HttpServletRequest http, String otp, String rawEmail) {
         if (rawEmail == null || rawEmail.isBlank()) {
@@ -292,25 +310,30 @@ public class AuthRegistrationService {
                     "Enter the email this code was sent to.");
         }
         String email = normaliseEmail(rawEmail);
-        String hash = TokenHasher.sha256Hex(otp);
+        byte[] hash = TokenHasher.sha256Hex(otp).getBytes(StandardCharsets.UTF_8);
         String requestBusinessId = TenantRequestIds.resolveBusinessIdOrNull(http);
-        for (EmailVerificationToken row : emailVerificationTokenRepository.findByOtpHashAndUsedAtIsNull(hash)) {
-            if (row.getExpiresAt().isBefore(Instant.now())) {
-                continue;
+        int cap = Math.max(1, otpMaxAttempts);
+        List<EmailVerificationToken> open = emailVerificationTokenRepository
+                .findLiveOtpRowsForEmail(email, requestBusinessId, Instant.now())
+                .stream()
+                .filter(row -> row.getOtpFailedAttempts() < cap)
+                .toList();
+        for (EmailVerificationToken row : open) {
+            if (MessageDigest.isEqual(hash, row.getOtpHash().getBytes(StandardCharsets.UTF_8))) {
+                return row;
             }
-            User user = userRepository.findById(row.getUserId()).orElse(null);
-            if (user == null || user.getDeletedAt() != null) {
-                continue;
-            }
-            if (!email.equalsIgnoreCase(user.getEmail())) {
-                continue;
-            }
-            if (requestBusinessId != null && !user.getBusinessId().equals(requestBusinessId)) {
-                continue;
-            }
-            return row;
         }
+        emailVerificationOtpAttempts.recordFailure(
+                open.stream().map(EmailVerificationToken::getId).toList());
         throw invalidToken();
+    }
+
+    private void requireWithinEmailLimit(SignupRateLimiter.Bucket bucket, String email) {
+        if (!signupRateLimiter.tryConsume(bucket, email)) {
+            throw new ResponseStatusException(
+                    HttpStatus.TOO_MANY_REQUESTS,
+                    "Too many attempts for this email. Try again later.");
+        }
     }
 
     private LoginResponse activateFromTokenRow(HttpServletRequest http, EmailVerificationToken row) {
@@ -352,6 +375,8 @@ public class AuthRegistrationService {
         }
         String businessId = TenantRequestIds.resolveBusinessId(http);
         String email = normaliseEmail(request.email());
+        // Checked before the lookup, so a 429 says nothing about whether the address exists.
+        requireWithinEmailLimit(SignupRateLimiter.Bucket.RESEND_EMAIL, email);
         var found = userRepository.findByBusinessIdAndEmailAndDeletedAtIsNull(businessId, email);
         if (found.isEmpty()) {
             log.info("[resend-verification] skipped: no user for businessId={} email={}", businessId, email);
@@ -399,6 +424,12 @@ public class AuthRegistrationService {
 
     private Role resolveSignupRole(String businessId, RegisterRequest request) {
         if (userRepository.countByBusinessIdAndDeletedAtIsNull(businessId) == 0) {
+            // Ownerless shop: only whoever created it may become its owner (ADR 0069).
+            // Consumed in this transaction; a later failure here rolls it back.
+            if (!businessOwnerClaimService.tryConsume(businessId, request.ownerClaimToken())) {
+                log.warn("[register] owner claim missing or invalid: businessId={}", businessId);
+                throw BusinessOwnerClaimService.claimRequired();
+            }
             return roleRepository
                     .findSystemRoleByKey(IdentityService.OWNER_ROLE_KEY)
                     .orElseThrow(() -> new ResponseStatusException(

@@ -31,6 +31,10 @@ public class EmailVerificationToken {
     @Column(name = "otp_hash", length = 64)
     private String otpHash;
 
+    /** Wrong 6-digit codes tried against this row; at the cap the code stops working (ADR 0069). */
+    @Column(name = "otp_failed_attempts", nullable = false)
+    private int otpFailedAttempts;
+
     @Column(name = "expires_at", nullable = false)
     private Instant expiresAt;
 

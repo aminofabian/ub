@@ -45,6 +45,12 @@ import zelisline.ub.tenancy.repository.DomainMappingRepository;
 })
 class AuthRegisterStaleBearerIT {
 
+    /** Owner claim for the seeded shop; the first registration must send it (ADR 0069). */
+    private String ownerClaim;
+
+    @Autowired
+    private zelisline.ub.tenancy.repository.BusinessOwnerClaimRepository businessOwnerClaimRepository;
+
     private static final String TENANT_A = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
     private static final String TENANT_B = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
     private static final String OWNER_ROLE_ID = "22222222-0000-0000-0000-000000000001";
@@ -99,6 +105,8 @@ class AuthRegisterStaleBearerIT {
             business.setSlug(pair[1]);
             businessRepository.save(business);
         }
+        ownerClaim = zelisline.ub.tenancy.support.OwnerClaimFixtures.issue(
+                businessOwnerClaimRepository, TENANT_B);
 
         User userA = new User();
         userA.setBusinessId(TENANT_A);
@@ -136,8 +144,8 @@ class AuthRegisterStaleBearerIT {
                         .header("X-Tenant-Id", TENANT_B)
                         .contentType(APPLICATION_JSON)
                         .content("""
-                                {"email":"new@example.com","name":"New User","password":"secretpass"}
-                                """))
+                                {"email":"new@example.com","name":"New User","password":"secretpass","ownerClaimToken":"%s"}
+                                """.formatted(ownerClaim)))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.email").value("new@example.com"));
     }

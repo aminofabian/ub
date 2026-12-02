@@ -52,6 +52,8 @@ import zelisline.ub.platform.security.JwtAuthenticationFilter;
 import zelisline.ub.platform.security.JwtTokenService;
 import zelisline.ub.platform.security.LoginIpRateLimiter;
 import zelisline.ub.platform.security.LoginRateLimitFilter;
+import zelisline.ub.platform.security.SignupRateLimitFilter;
+import zelisline.ub.platform.security.SignupRateLimiter;
 import zelisline.ub.platform.security.MetricsBearerTokenFilter;
 import zelisline.ub.platform.security.RefreshIpRateLimiter;
 import zelisline.ub.platform.security.RefreshRateLimitFilter;
@@ -109,6 +111,7 @@ public class SecurityConfig {
             PublicSupplierPageRateLimitFilter publicSupplierPageRateLimitFilter,
             PublicPickupMtaaniQuoteRateLimitFilter publicPickupMtaaniQuoteRateLimitFilter,
             LoginRateLimitFilter loginRateLimitFilter,
+            SignupRateLimitFilter signupRateLimitFilter,
             RefreshRateLimitFilter refreshRateLimitFilter,
             JwtAuthenticationFilter jwtAuthenticationFilter,
             ApiKeyAuthenticationFilter apiKeyAuthenticationFilter,
@@ -240,6 +243,7 @@ public class SecurityConfig {
         http.addFilterAfter(publicPickupMtaaniQuoteRateLimitFilter, PublicSupportRateLimitFilter.class);
         http.addFilterAfter(publicSupplierPageRateLimitFilter, PublicSupportRateLimitFilter.class);
         http.addFilterAfter(loginRateLimitFilter, PublicContactMessageRateLimitFilter.class);
+        http.addFilterAfter(signupRateLimitFilter, LoginRateLimitFilter.class);
         http.addFilterAfter(refreshRateLimitFilter, LoginRateLimitFilter.class);
         http.addFilterAfter(jwtAuthenticationFilter, RefreshRateLimitFilter.class);
         http.addFilterAfter(apiKeyAuthenticationFilter, JwtAuthenticationFilter.class);
@@ -296,6 +300,11 @@ public class SecurityConfig {
     @Bean
     public LoginRateLimitFilter loginRateLimitFilter(LoginIpRateLimiter loginIpRateLimiter) {
         return new LoginRateLimitFilter(loginIpRateLimiter);
+    }
+
+    @Bean
+    public SignupRateLimitFilter signupRateLimitFilter(SignupRateLimiter signupRateLimiter) {
+        return new SignupRateLimitFilter(signupRateLimiter);
     }
 
     @Bean

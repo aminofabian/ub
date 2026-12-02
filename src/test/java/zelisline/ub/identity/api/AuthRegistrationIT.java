@@ -33,6 +33,12 @@ import zelisline.ub.tenancy.repository.DomainMappingRepository;
 @ActiveProfiles("test")
 class AuthRegistrationIT {
 
+    /** Owner claim for the seeded shop; the first registration must send it (ADR 0069). */
+    private String ownerClaim;
+
+    @Autowired
+    private zelisline.ub.tenancy.repository.BusinessOwnerClaimRepository businessOwnerClaimRepository;
+
     private static final String TENANT = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
     private static final String OWNER_ROLE_ID = "22222222-0000-0000-0000-000000000001";
     private static final String VIEWER_ROLE_ID = "22222222-0000-0000-0000-000000000005";
@@ -79,6 +85,8 @@ class AuthRegistrationIT {
         business.setName("Tenant A");
         business.setSlug("tenant-a-reg");
         businessRepository.save(business);
+        ownerClaim = zelisline.ub.tenancy.support.OwnerClaimFixtures.issue(
+                businessOwnerClaimRepository, TENANT);
 
         Role owner = new Role();
         owner.setId(OWNER_ROLE_ID);
@@ -115,8 +123,8 @@ class AuthRegistrationIT {
                         .header("X-Tenant-Id", TENANT)
                         .contentType(APPLICATION_JSON)
                         .content("""
-                                {"email":"known@example.com","name":"Known User","password":"secretpass"}
-                                """))
+                                {"email":"known@example.com","name":"Known User","password":"secretpass","ownerClaimToken":"%s"}
+                                """.formatted(ownerClaim)))
                 .andExpect(status().isCreated());
 
         mockMvc.perform(post("/api/v1/auth/email-lookup")
@@ -141,8 +149,8 @@ class AuthRegistrationIT {
                         .header("X-Tenant-Id", TENANT)
                         .contentType(APPLICATION_JSON)
                         .content("""
-                                {"email":"nomail@example.com","name":"No Mail","password":"secretpass"}
-                                """))
+                                {"email":"nomail@example.com","name":"No Mail","password":"secretpass","ownerClaimToken":"%s"}
+                                """.formatted(ownerClaim)))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.status").value("invited"))
                 .andExpect(jsonPath("$.verificationUrl").isNotEmpty());
@@ -156,8 +164,8 @@ class AuthRegistrationIT {
                         .header("X-Tenant-Id", TENANT)
                         .contentType(APPLICATION_JSON)
                         .content("""
-                                {"email":"nomail-resend@example.com","name":"No Mail Resend","password":"secretpass"}
-                                """))
+                                {"email":"nomail-resend@example.com","name":"No Mail Resend","password":"secretpass","ownerClaimToken":"%s"}
+                                """.formatted(ownerClaim)))
                 .andExpect(status().isCreated());
 
         mockMvc.perform(post("/api/v1/auth/resend-verification")
@@ -178,8 +186,8 @@ class AuthRegistrationIT {
                         .header("X-Tenant-Id", TENANT)
                         .contentType(APPLICATION_JSON)
                         .content("""
-                                {"email":"mailok@example.com","name":"Mail Ok","password":"secretpass"}
-                                """))
+                                {"email":"mailok@example.com","name":"Mail Ok","password":"secretpass","ownerClaimToken":"%s"}
+                                """.formatted(ownerClaim)))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.status").value("invited"))
                 .andExpect(jsonPath("$.verificationUrl").doesNotExist());
@@ -191,8 +199,8 @@ class AuthRegistrationIT {
                         .header("X-Tenant-Id", TENANT)
                         .contentType(APPLICATION_JSON)
                         .content("""
-                                {"email":"new@example.com","name":"New User","password":"secretpass"}
-                                """))
+                                {"email":"new@example.com","name":"New User","password":"secretpass","ownerClaimToken":"%s"}
+                                """.formatted(ownerClaim)))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.email").value("new@example.com"))
                 .andExpect(jsonPath("$.status").value("invited"));
@@ -245,8 +253,8 @@ class AuthRegistrationIT {
                         .header("X-Tenant-Id", TENANT)
                         .contentType(APPLICATION_JSON)
                         .content("""
-                                {"email":"otp@example.com","name":"Otp User","password":"secretpass"}
-                                """))
+                                {"email":"otp@example.com","name":"Otp User","password":"secretpass","ownerClaimToken":"%s"}
+                                """.formatted(ownerClaim)))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.status").value("invited"));
 

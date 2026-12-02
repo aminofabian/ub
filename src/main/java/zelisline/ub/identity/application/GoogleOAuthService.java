@@ -52,6 +52,7 @@ import zelisline.ub.identity.repository.UserRepository;
 import zelisline.ub.platform.application.PlatformIntegrationSettingsService;
 import zelisline.ub.tenancy.api.TenantRequestIds;
 import zelisline.ub.tenancy.api.dto.PublicSignInDestinationResponse;
+import zelisline.ub.tenancy.application.BusinessOwnerClaimService;
 import zelisline.ub.tenancy.application.PublicSignInDestinationService;
 import zelisline.ub.tenancy.domain.Business;
 import zelisline.ub.tenancy.repository.BusinessRepository;
@@ -86,6 +87,7 @@ public class GoogleOAuthService {
     private final BusinessRepository businessRepository;
     private final PublicSignInDestinationService publicSignInDestinationService;
     private final AuthService authService;
+    private final BusinessOwnerClaimService businessOwnerClaimService;
     private final PasswordEncoder passwordEncoder;
     private final RefreshTokenCookieSupport refreshTokenCookieSupport;
     private final ObjectMapper objectMapper;
@@ -115,11 +117,20 @@ public class GoogleOAuthService {
                 && !OAuthLoginState.INTENT_SIGN_UP.equals(intent)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "intent must be sign_in or sign_up");
         }
+        String ownerClaimHash = null;
         if (OAuthLoginState.INTENT_SIGN_UP.equals(intent)) {
             String businessId = firstNonBlank(body.businessId(), TenantRequestIds.resolveBusinessIdOrNull(http));
             if (businessId == null) {
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST, "Name your business before continuing with Google");
+            }
+            // Ownerless shop: check the claim now so the visitor is not sent to Google for
+            // nothing; it is consumed only when the user is created (ADR 0069).
+            if (userRepository.countByBusinessIdAndDeletedAtIsNull(businessId.trim()) == 0) {
+                if (!businessOwnerClaimService.isUsable(businessId.trim(), body.ownerClaimToken())) {
+                    throw BusinessOwnerClaimService.claimRequired();
+                }
+                ownerClaimHash = BusinessOwnerClaimService.hashOrNull(body.ownerClaimToken());
             }
         }
 
@@ -138,7 +149,7 @@ public class GoogleOAuthService {
         // starts still pin the shop after the apex-only Google callback.
         row.setBusinessId(
                 firstNonBlank(body.businessId(), TenantRequestIds.resolveBusinessIdOrNull(http)));
-        row.setOnboardDraftJson(encodeReturnHost(sanitizeReturnHost(body.returnHost())));
+        row.setOnboardDraftJson(encodeDraft(sanitizeReturnHost(body.returnHost()), ownerClaimHash));
         row.setBrowserBinding(browserBinding);
         row.setNonce(nonce);
         row.setRedirectUri(redirectUri);
@@ -681,7 +692,7 @@ public class GoogleOAuthService {
         user.setName(name == null || name.isBlank() ? email : name.trim());
         user.setPasswordHash(passwordEncoder.encode(generateSentinelPassword()));
         user.setStatus(UserStatus.ACTIVE);
-        user.setRoleId(resolveSignupRole(businessId).getId());
+        user.setRoleId(resolveSignupRole(businessId, row).getId());
         user.setFailedAttempts(0);
         user.setAuthHourFailures(0);
         user = userRepository.save(user);
@@ -707,8 +718,14 @@ public class GoogleOAuthService {
         userOAuthIdentityRepository.save(link);
     }
 
-    private Role resolveSignupRole(String businessId) {
+    private Role resolveSignupRole(String businessId, OAuthLoginState row) {
         if (userRepository.countByBusinessIdAndDeletedAtIsNull(businessId) == 0) {
+            // Same rule as password sign-up (ADR 0069): the shop's first user must hold
+            // the claim kept at start, and it is consumed with the user insert.
+            if (!businessOwnerClaimService.tryConsumeHash(
+                    businessId, decodeOwnerClaimHash(row.getOnboardDraftJson()))) {
+                throw oauthError("owner_claim_required", HttpStatus.FORBIDDEN);
+            }
             return roleRepository
                     .findSystemRoleByKey(IdentityService.OWNER_ROLE_KEY)
                     .orElseThrow(() -> new ResponseStatusException(
@@ -891,12 +908,31 @@ public class GoogleOAuthService {
         return t.length() > 253 ? null : t;
     }
 
-    private String encodeReturnHost(String host) {
-        if (host == null || host.isBlank()) {
+    /** Return host and, for a first-owner Google sign-up, the owner claim's hash (never the raw token). */
+    private String encodeDraft(String host, String ownerClaimHash) {
+        java.util.Map<String, String> draft = new java.util.LinkedHashMap<>();
+        if (host != null && !host.isBlank()) {
+            draft.put("returnHost", host);
+        }
+        if (ownerClaimHash != null && !ownerClaimHash.isBlank()) {
+            draft.put("ownerClaimHash", ownerClaimHash);
+        }
+        if (draft.isEmpty()) {
             return null;
         }
         try {
-            return objectMapper.writeValueAsString(java.util.Map.of("returnHost", host));
+            return objectMapper.writeValueAsString(draft);
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    private String decodeOwnerClaimHash(String draftJson) {
+        if (draftJson == null || draftJson.isBlank()) {
+            return null;
+        }
+        try {
+            return text(objectMapper.readTree(draftJson), "ownerClaimHash");
         } catch (Exception ex) {
             return null;
         }

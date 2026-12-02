@@ -37,6 +37,12 @@ import zelisline.ub.tenancy.repository.DomainMappingRepository;
 @ActiveProfiles("test")
 class AuthStaffInviteRegistrationIT {
 
+    /** Owner claim for the seeded shop; the first registration must send it (ADR 0069). */
+    private String ownerClaim;
+
+    @Autowired
+    private zelisline.ub.tenancy.repository.BusinessOwnerClaimRepository businessOwnerClaimRepository;
+
     private static final String TENANT = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
     private static final String OWNER_ROLE_ID = "22222222-0000-0000-0000-000000000001";
     private static final String BUYER_ROLE_ID = "22222222-0000-0000-0000-000000000006";
@@ -72,6 +78,8 @@ class AuthStaffInviteRegistrationIT {
         business.setName("Tenant A");
         business.setSlug("tenant-a-staff-inv");
         businessRepository.save(business);
+        ownerClaim = zelisline.ub.tenancy.support.OwnerClaimFixtures.issue(
+                businessOwnerClaimRepository, TENANT);
 
         Role owner = new Role();
         owner.setId(OWNER_ROLE_ID);
@@ -104,16 +112,16 @@ class AuthStaffInviteRegistrationIT {
                         .header("X-Tenant-Id", TENANT)
                         .contentType(APPLICATION_JSON)
                         .content("""
-                                {"email":"bootstrap@example.com","name":"A","password":"secretpass"}
-                                """))
+                                {"email":"bootstrap@example.com","name":"A","password":"secretpass","ownerClaimToken":"%s"}
+                                """.formatted(ownerClaim)))
                 .andExpect(status().isCreated());
 
         mockMvc.perform(post("/api/v1/auth/register")
                         .header("X-Tenant-Id", TENANT)
                         .contentType(APPLICATION_JSON)
                         .content("""
-                                {"email":"bad-invite@example.com","name":"B","password":"secretpass","staffInviteToken":"wrong"}
-                                """))
+                                {"email":"bad-invite@example.com","name":"B","password":"secretpass","ownerClaimToken":"%s","staffInviteToken":"wrong"}
+                                """.formatted(ownerClaim)))
                 .andExpect(status().isForbidden());
 
         verify(notificationService, never()).sendEmailVerificationEmail(
@@ -126,16 +134,16 @@ class AuthStaffInviteRegistrationIT {
                         .header("X-Tenant-Id", TENANT)
                         .contentType(APPLICATION_JSON)
                         .content("""
-                                {"email":"one@example.com","name":"One","password":"secretpass"}
-                                """))
+                                {"email":"one@example.com","name":"One","password":"secretpass","ownerClaimToken":"%s"}
+                                """.formatted(ownerClaim)))
                 .andExpect(status().isCreated());
 
         mockMvc.perform(post("/api/v1/auth/register")
                         .header("X-Tenant-Id", TENANT)
                         .contentType(APPLICATION_JSON)
                         .content("""
-                                {"email":"staff@example.com","name":"Staff","password":"secretpass","staffInviteToken":"fixture-invite-secret"}
-                                """))
+                                {"email":"staff@example.com","name":"Staff","password":"secretpass","ownerClaimToken":"%s","staffInviteToken":"fixture-invite-secret"}
+                                """.formatted(ownerClaim)))
                 .andExpect(status().isCreated());
 
         assertThat(

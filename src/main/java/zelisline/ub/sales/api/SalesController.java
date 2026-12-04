@@ -33,6 +33,9 @@ import zelisline.ub.sales.api.dto.PostVoidSaleRequest;
 import zelisline.ub.sales.api.dto.PosTopProductResponse;
 import zelisline.ub.sales.api.dto.RefundResponse;
 import zelisline.ub.sales.api.dto.SaleResponse;
+import zelisline.ub.sales.api.dto.TillRecentSaleRow;
+import zelisline.ub.sales.application.CashierRecentSalesAccess;
+import zelisline.ub.sales.application.SalesIntelligenceService;
 import zelisline.ub.sales.application.PosTopProductsService;
 import zelisline.ub.sales.application.SalePaymentAdjustService;
 import zelisline.ub.sales.application.SaleRefundService;
@@ -61,6 +64,11 @@ public class SalesController {
     private final VariableWeightBarcodeService variableWeightBarcodeService;
     private final PosTopProductsService posTopProductsService;
     private final CurrentUserPermissions currentUserPermissions;
+    private final SalesIntelligenceService salesIntelligenceService;
+    private final CashierRecentSalesAccess cashierRecentSalesAccess;
+
+    /** Line cap: enough to rebuild the latest handful of baskets on the till. */
+    private static final int TILL_RECENT_SALES_MAX_ROWS = 150;
 
     /**
      * Server-aggregated top sellers for the POS catalog. Ranks items by units
@@ -90,6 +98,45 @@ public class SalesController {
         }
         return posTopProductsService.topProductsForBranch(
                 businessId, resolvedBranch, itemTypeId, limit);
+    }
+
+    /**
+     * The till's "Recent sales" panel: latest sale lines at the caller's branch
+     * (the last seven days, newest first). Branch-locked roles always get their
+     * own branch, whatever {@code branchId} says.
+     *
+     * <p>Users without {@code sales.intelligence.read} need the business toggle
+     * {@code inventory.checkout.allowCashierRecentSales} (on by default).</p>
+     */
+    @GetMapping("/recent-tape")
+    @PreAuthorize("hasPermission(null, 'sales.sell')")
+    public List<TillRecentSaleRow> tillRecentSales(
+            @RequestParam(required = false) String branchId,
+            @RequestParam(required = false) Integer limit,
+            HttpServletRequest request
+    ) {
+        TenantPrincipal principal = CurrentTenantUser.requireHuman(request);
+        String businessId = TenantRequestIds.resolveBusinessId(request);
+        if (!currentUserPermissions.has("sales.intelligence.read")) {
+            cashierRecentSalesAccess.requireEnabled(businessId);
+        }
+        String branch = branchResolutionService.resolveBranchForReport(
+                businessId, principal.roleId(), principal.branchId(), branchId);
+        int rowLimit = Math.max(1, Math.min(limit == null ? TILL_RECENT_SALES_MAX_ROWS : limit,
+                TILL_RECENT_SALES_MAX_ROWS));
+        return salesIntelligenceService.recentSalesForTill(businessId, branch, rowLimit)
+                .stream()
+                .map(row -> new TillRecentSaleRow(
+                        row.saleId(),
+                        row.soldAt(),
+                        row.cashierName(),
+                        row.paymentMethod(),
+                        row.paymentMethods(),
+                        row.itemName(),
+                        row.quantity(),
+                        row.lineTotal(),
+                        row.status()))
+                .toList();
     }
 
     @GetMapping("/variable-weight-barcode")

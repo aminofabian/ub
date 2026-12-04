@@ -934,6 +934,16 @@ public class SalesIntelligenceService {
              GROUP BY sp.method
             """;
 
+    /**
+     * Latest sale lines for the till's "Recent sales" panel: the last seven
+     * business-local days at one branch (or all, for HQ users), newest first.
+     */
+    @Transactional(readOnly = true)
+    public List<RecentSaleRow> recentSalesForTill(String businessId, String branchId, int rowLimit) {
+        LocalDate today = LocalDate.now(businessZone(businessId));
+        return recentSales(businessId, today.minusDays(6), today, branchId, null, null, rowLimit, false);
+    }
+
     @Transactional(readOnly = true)
     public List<RecentSaleRow> recentSales(
             String businessId,

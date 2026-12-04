@@ -43,6 +43,8 @@ public class BusinessInventorySettingsService {
     private static final String KEY_CHECKOUT = "checkout";
     private static final String KEY_CAPTURE_CUSTOMER_FOR_CASH_AND_MPESA =
             "captureCustomerForCashAndMpesa";
+    private static final String KEY_ALLOW_CASHIER_RECENT_SALES =
+            "allowCashierRecentSales";
     private static final String KEY_SHOW_SYSTEM_STOCK =
             "showSystemStockToStockManager";
     private static final String KEY_DAILY_AUDIT_SAMPLE_SIZE = "dailyAuditSampleSize";
@@ -352,7 +354,8 @@ public class BusinessInventorySettingsService {
             return CheckoutSettingsResponse.defaults();
         }
         return new CheckoutSettingsResponse(
-                checkout.path(KEY_CAPTURE_CUSTOMER_FOR_CASH_AND_MPESA).asBoolean(false)
+                checkout.path(KEY_CAPTURE_CUSTOMER_FOR_CASH_AND_MPESA).asBoolean(false),
+                checkout.path(KEY_ALLOW_CASHIER_RECENT_SALES).asBoolean(true)
         );
     }
 
@@ -527,6 +530,12 @@ public class BusinessInventorySettingsService {
             checkout.put(
                     KEY_CAPTURE_CUSTOMER_FOR_CASH_AND_MPESA,
                     patch.captureCustomerForCashAndMpesa()
+            );
+        }
+        if (patch.allowCashierRecentSales() != null) {
+            checkout.put(
+                    KEY_ALLOW_CASHIER_RECENT_SALES,
+                    patch.allowCashierRecentSales()
             );
         }
     }

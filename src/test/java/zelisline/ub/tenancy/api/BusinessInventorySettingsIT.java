@@ -153,7 +153,9 @@ class BusinessInventorySettingsIT {
                 .andExpect(jsonPath("$.inventory.creditTabs.allowCashierSearchCustomersByName")
                         .value(false))
                 .andExpect(jsonPath("$.inventory.checkout.captureCustomerForCashAndMpesa")
-                        .value(false));
+                        .value(false))
+                .andExpect(jsonPath("$.inventory.checkout.allowCashierRecentSales")
+                        .value(true));
     }
 
     @Test
@@ -164,11 +166,13 @@ class BusinessInventorySettingsIT {
                         .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER)
                         .contentType(APPLICATION_JSON)
                         .content("""
-                                {"inventory":{"checkout":{"captureCustomerForCashAndMpesa":true}}}
+                                {"inventory":{"checkout":{"captureCustomerForCashAndMpesa":true,"allowCashierRecentSales":false}}}
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.inventory.checkout.captureCustomerForCashAndMpesa")
-                        .value(true));
+                        .value(true))
+                .andExpect(jsonPath("$.inventory.checkout.allowCashierRecentSales")
+                        .value(false));
 
         entityManager.clear();
 
@@ -178,7 +182,9 @@ class BusinessInventorySettingsIT {
                         .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.inventory.checkout.captureCustomerForCashAndMpesa")
-                        .value(true));
+                        .value(true))
+                .andExpect(jsonPath("$.inventory.checkout.allowCashierRecentSales")
+                        .value(false));
     }
 
     @Test

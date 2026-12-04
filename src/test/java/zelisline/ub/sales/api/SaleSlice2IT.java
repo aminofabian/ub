@@ -1693,6 +1693,126 @@ class SaleSlice2IT {
                 .isEqualByComparingTo(new BigDecimal("5"));
     }
 
+    // --- Till "Recent sales" panel ---
+
+    private void sellFiveAtBranch() throws Exception {
+        openShift(new BigDecimal("100.00"));
+        String body = """
+                {"branchId":"%s","lines":[{"itemId":"%s","quantity":5,"unitPrice":5}],"payments":[{"method":"cash","amount":25}]}
+                """.formatted(branchId, itemId);
+        mockMvc.perform(post("/api/v1/sales")
+                        .contentType(APPLICATION_JSON)
+                        .content(body)
+                        .header("Idempotency-Key", "recent-tape-" + UUID.randomUUID())
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, cashier.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_POS))
+                .andExpect(status().isCreated());
+    }
+
+    @Test
+    void tillRecentSales_onByDefault_forCashier_withoutProfit() throws Exception {
+        sellFiveAtBranch();
+
+        MvcResult res = mockMvc.perform(get("/api/v1/sales/recent-tape")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, cashier.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_POS)
+                        .header(TestAuthenticationFilter.HEADER_BRANCH_ID, branchId))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        JsonNode rows = objectMapper.readTree(res.getResponse().getContentAsString());
+        assertThat(rows).hasSize(1);
+        assertThat(rows.get(0).get("lineTotal").decimalValue())
+                .isEqualByComparingTo(new BigDecimal("25"));
+        assertThat(rows.get(0).get("cashierName").asText()).isEqualTo("Cashier");
+        assertThat(rows.get(0).has("profit")).isFalse();
+    }
+
+    @Test
+    void tillRecentSales_forbiddenWhenAdminTurnsItOff() throws Exception {
+        sellFiveAtBranch();
+        Business biz = businessRepository.findById(TENANT).orElseThrow();
+        biz.setSettings("{\"inventory\":{\"checkout\":{\"allowCashierRecentSales\":false}}}");
+        businessRepository.save(biz);
+
+        mockMvc.perform(get("/api/v1/sales/recent-tape")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, cashier.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_POS)
+                        .header(TestAuthenticationFilter.HEADER_BRANCH_ID, branchId))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void tillRecentSales_branchLockedCashier_cannotReadAnotherBranch() throws Exception {
+        sellFiveAtBranch();
+
+        Branch other = new Branch();
+        other.setBusinessId(TENANT);
+        other.setName("Other Branch");
+        branchRepository.save(other);
+        Role lockedRole = new Role();
+        lockedRole.setId(ROLE_LOCKED);
+        lockedRole.setBusinessId(null);
+        lockedRole.setRoleKey("cashier");
+        lockedRole.setName("Locked Cashier");
+        lockedRole.setSystem(true);
+        roleRepository.save(lockedRole);
+        RolePermission rp = new RolePermission();
+        rp.setId(new RolePermission.Id(ROLE_LOCKED, P_SELL));
+        rolePermissionRepository.save(rp);
+        User lockedCashier = new User();
+        lockedCashier.setBusinessId(TENANT);
+        lockedCashier.setEmail("locked-tape@test");
+        lockedCashier.setName("Locked Cashier");
+        lockedCashier.setRoleId(ROLE_LOCKED);
+        lockedCashier.setBranchId(other.getId());
+        lockedCashier.setStatus(UserStatus.ACTIVE);
+        lockedCashier.setPasswordHash("$2a$10$stubstubstubstubstubstubstubstubst");
+        userRepository.save(lockedCashier);
+
+        // Asking for the sale's branch explicitly still returns only their own branch.
+        mockMvc.perform(get("/api/v1/sales/recent-tape")
+                        .param("branchId", branchId)
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, lockedCashier.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_LOCKED)
+                        .header(TestAuthenticationFilter.HEADER_BRANCH_ID, other.getId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+    }
+
+    @Test
+    void tillRecentSales_secondTenantSeesNoneOfFirstTenantsSales() throws Exception {
+        sellFiveAtBranch();
+
+        String otherTenant = "dddddddd-dddd-dddd-dddd-dddddddddddd";
+        Business ob = new Business();
+        ob.setId(otherTenant);
+        ob.setName("Other Shop");
+        ob.setSlug("other-shop-tape");
+        businessRepository.save(ob);
+        User intruder = new User();
+        intruder.setBusinessId(otherTenant);
+        intruder.setEmail("intruder-tape@test");
+        intruder.setName("Intruder");
+        intruder.setRoleId(ROLE_POS);
+        intruder.setStatus(UserStatus.ACTIVE);
+        intruder.setPasswordHash("$2a$10$stubstubstubstubstubstubstubstubst");
+        userRepository.save(intruder);
+
+        // Even naming the first tenant's branch, the query stays in the caller's business.
+        mockMvc.perform(get("/api/v1/sales/recent-tape")
+                        .param("branchId", branchId)
+                        .header("X-Tenant-Id", otherTenant)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, intruder.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_POS))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+    }
+
     // --- Shift moved to another device: the old till's offline queue still lands on it ---
 
     private static final String TILL_A = "till-power-cut-a1";

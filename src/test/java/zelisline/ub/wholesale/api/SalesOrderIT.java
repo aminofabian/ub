@@ -1613,7 +1613,12 @@ class SalesOrderIT {
         String settings = business.getSettings() == null || business.getSettings().isBlank()
                 ? "{}"
                 : business.getSettings();
-        var root = (com.fasterxml.jackson.databind.node.ObjectNode) objectMapper.readTree(settings);
+        var stored = objectMapper.readTree(settings);
+        // H2's JSON column hands a string written from Java back as a quoted JSON string; unwrap it.
+        if (stored.isTextual()) {
+            stored = objectMapper.readTree(stored.asText());
+        }
+        var root = (com.fasterxml.jackson.databind.node.ObjectNode) stored;
         var flags = root.has("featureFlags") && root.get("featureFlags").isObject()
                 ? (com.fasterxml.jackson.databind.node.ObjectNode) root.get("featureFlags")
                 : root.putObject("featureFlags");

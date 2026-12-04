@@ -135,9 +135,11 @@ class SetupProgressServiceTest {
 
     @Test
     void supplierStepsKeepTheBannerUpAfterTheShopIsReady() {
-        Business business = business("biz-1", "{}");
+        // Every shop step done with full points: the optional "go_live" (online shop on) and stock from
+        // a catalogue import (a quick add earns 8 of 10), so the first open step is the supplier one.
+        Business business = business("biz-1", "{\"storefront\":{\"enabled\":true}}");
         when(businessRepository.findByIdAndDeletedAtIsNull("biz-1")).thenReturn(java.util.Optional.of(business));
-        when(gateService.snapshot("biz-1")).thenReturn(snapshot(true, 5, 0, 1, true, true, true));
+        when(gateService.snapshot("biz-1")).thenReturn(snapshot(true, 5, 1, 1, true, true, true));
         when(opsAlertSettingsService.resolveForBusiness("biz-1")).thenReturn(verifiedPhone());
         when(supplierProductRepository.countActiveLinksForBusiness("biz-1")).thenReturn(2L);
         when(itemRepository.existsActiveVariantByBusinessId("biz-1")).thenReturn(false);

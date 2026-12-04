@@ -156,6 +156,19 @@ class DesktopCustomerMovementSyncServiceTest {
     }
 
     @Test
+    void anOnlineShopWithoutMovementSyncYetIsNotAnError() {
+        server.expect(requestTo(BASE + "/cutover?tillId=" + LOCAL))
+                .andRespond(org.springframework.test.web.client.response.MockRestResponseCreators
+                        .withStatus(org.springframework.http.HttpStatus.NOT_FOUND));
+
+        DesktopCustomerMovementSyncService.Result r = service.sync();
+
+        server.verify();
+        assertEquals(0, r.applied());
+        verify(exchange, never()).takeTillSnapshot(anyString());
+    }
+
+    @Test
     void aPcWithoutTheSyncPermissionQuietlyStaysOnTheStopGap() {
         server.expect(requestTo(BASE + "/cutover?tillId=" + LOCAL))
                 .andRespond(org.springframework.test.web.client.response.MockRestResponseCreators

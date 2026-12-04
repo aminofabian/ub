@@ -79,6 +79,12 @@ public class DesktopCustomerMovementSyncService {
                     .retrieve()
                     .body(CustomerMovementSyncSnapshot.CutoverStatus.class));
         } catch (ResponseStatusException e) {
+            if (e.getStatusCode().value() == HttpStatus.NOT_FOUND.value()) {
+                // The online shop does not have movement sync yet (the cloud ships first, ADR 0078):
+                // stay on the stop-gap copy, quietly.
+                log.debug("[customer-movements] the online shop does not offer movement sync yet");
+                return new Result(0, 0);
+            }
             if (e.getStatusCode().value() != HttpStatus.FORBIDDEN.value()) {
                 throw e;
             }
@@ -316,6 +322,10 @@ public class DesktopCustomerMovementSyncService {
             try {
                 return request.apply(client, session);
             } catch (Exception e) {
+                if (isNotFound(e)) {
+                    throw new ResponseStatusException(HttpStatus.NOT_FOUND,
+                            "The online shop does not offer customer-balance sync yet");
+                }
                 if (isForbidden(e)) {
                     throw new ResponseStatusException(HttpStatus.FORBIDDEN,
                             "Customer balances can't sync: connect this PC with the shop owner's or an admin's sign-in");
@@ -333,6 +343,10 @@ public class DesktopCustomerMovementSyncService {
                 return request.apply(client, session);
             }
         }
+    }
+
+    private static boolean isNotFound(Exception e) {
+        return e instanceof org.springframework.web.client.HttpClientErrorException.NotFound;
     }
 
     private static boolean isForbidden(Exception e) {

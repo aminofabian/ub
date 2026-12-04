@@ -53,6 +53,33 @@ class LicenseServiceTest {
     }
 
     @Test
+    void activeAndExpiredLicencesReportWhenTheyWereIssued() {
+        Instant expires = Instant.now().plus(30, ChronoUnit.DAYS);
+        LicenseStatus active = till.checkStatus(tokenFor(THIS_MACHINE, BUSINESS, expires), BUSINESS);
+        // tokenFor issues the key a day ago; the status carries that as when the period began.
+        org.junit.jupiter.api.Assertions.assertNotNull(active.activatedAt());
+        org.junit.jupiter.api.Assertions.assertTrue(active.activatedAt().isBefore(Instant.now()));
+        assertEquals(expires, active.expiresAt());
+
+        LicenseStatus expired = till.checkStatus(
+            tokenFor(THIS_MACHINE, BUSINESS, Instant.now().minus(1, ChronoUnit.HOURS)), BUSINESS);
+        assertEquals("expired", expired.state());
+        org.junit.jupiter.api.Assertions.assertNotNull(expired.activatedAt());
+    }
+
+    @Test
+    void aTrialPeriodRunsThirtyDaysFromSetup() {
+        Instant setup = Instant.parse("2026-12-01T09:00:00Z");
+        LicenseStatus trial = LicenseStatus.trialActive(27).withPeriod(setup, setup.plus(30, ChronoUnit.DAYS));
+        assertEquals(setup, trial.activatedAt());
+        assertEquals(Instant.parse("2026-12-31T09:00:00Z"), trial.expiresAt());
+        // An expiry already set (a paid licence) is never replaced by the trial end.
+        Instant paidEnd = Instant.parse("2027-06-01T00:00:00Z");
+        LicenseStatus paid = LicenseStatus.valid("shop", paidEnd, 179).withPeriod(setup, setup.plus(30, ChronoUnit.DAYS));
+        assertEquals(paidEnd, paid.expiresAt());
+    }
+
+    @Test
     void tokenForAnotherMachineIsRejected() {
         LicenseStatus status = till.checkStatus(
             tokenFor(OTHER_MACHINE, BUSINESS, Instant.now().plus(30, ChronoUnit.DAYS)),

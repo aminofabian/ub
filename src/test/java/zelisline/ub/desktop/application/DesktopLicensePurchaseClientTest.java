@@ -120,7 +120,7 @@ class DesktopLicensePurchaseClientTest {
         createOrder("o-1");
         java.time.Instant longer = java.time.Instant.now().plus(300, java.time.temporal.ChronoUnit.DAYS);
         when(licenseGuard.currentStatus()).thenReturn(
-            new LicenseStatus("active", "ok", "starter", 300L, longer, false, FP, null, null, null));
+            new LicenseStatus("active", "ok", "starter", 300L, longer, false, FP, null, null, null, null));
         when(licenseService.decodeAndVerify("short.token")).thenReturn(new LicensePayload(
             "Shop", "starter", java.time.Instant.now(),
             java.time.Instant.now().plus(30, java.time.temporal.ChronoUnit.DAYS), FP));
@@ -296,6 +296,6 @@ class DesktopLicensePurchaseClientTest {
     }
 
     private static LicenseStatus status() {
-        return new LicenseStatus("active", "ok", "starter", 30L, null, false, FP, null, null, null);
+        return new LicenseStatus("active", "ok", "starter", 30L, null, false, FP, null, null, null, null);
     }
 }

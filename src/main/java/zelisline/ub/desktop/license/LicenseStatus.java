@@ -44,7 +44,13 @@ public record LicenseStatus(
         /** When the till last attempted a key sync from the platform (null = never). */
         Instant keySyncedAt,
         /** Whether the last key‑sync attempt reached the platform (null = never synced). */
-        Boolean keySyncOk
+        Boolean keySyncOk,
+        /**
+         * When the current period began: the licence key's issue time, or the
+         * setup time for a trial (null when unknown). With {@link #expiresAt}
+         * the Settings page draws how much of the period is left.
+         */
+        Instant activatedAt
 ) {
     // ── factory methods ────────────────────────────────────────────────
 
@@ -56,6 +62,7 @@ public record LicenseStatus(
                 daysRemaining,
                 expiresAt,
                 false,
+                null,
                 null,
                 null,
                 null,
@@ -74,6 +81,7 @@ public record LicenseStatus(
                 null,
                 null,
                 null,
+                null,
                 null
         );
     }
@@ -86,6 +94,7 @@ public record LicenseStatus(
                 null,
                 null,
                 true,
+                null,
                 null,
                 null,
                 null,
@@ -104,6 +113,7 @@ public record LicenseStatus(
                 null,
                 null,
                 null,
+                null,
                 null
         );
     }
@@ -119,6 +129,7 @@ public record LicenseStatus(
                 null,
                 null,
                 null,
+                null,
                 null
         );
     }
@@ -127,7 +138,7 @@ public record LicenseStatus(
     LicenseStatus withMachineId(String machineId) {
         return new LicenseStatus(
             state, message, plan, daysRemaining, expiresAt, readOnly, machineId,
-            keySource, keySyncedAt, keySyncOk);
+            keySource, keySyncedAt, keySyncOk, activatedAt);
     }
 
     /**
@@ -166,13 +177,24 @@ public record LicenseStatus(
         };
         return new LicenseStatus(
             state, refreshedMessage, planOut, daysOut, expiresOut, readOnly, machineId,
-            keySource, keySyncedAt, keySyncOk);
+            keySource, keySyncedAt, keySyncOk, activatedAt);
+    }
+
+    /**
+     * Copy with when the period began, and its end when none is set yet (a
+     * trial has no expiry in its signed form, so its end comes from setup + 30 days).
+     */
+    LicenseStatus withPeriod(Instant activatedAt, Instant periodEnd) {
+        Instant end = expiresAt != null ? expiresAt : periodEnd;
+        return new LicenseStatus(
+            state, message, plan, daysRemaining, end, readOnly, machineId,
+            keySource, keySyncedAt, keySyncOk, activatedAt);
     }
 
     /** Copy with the verification-key diagnostics attached (status endpoint). */
     LicenseStatus withVerificationDetails(String keySource, Instant keySyncedAt, Boolean keySyncOk) {
         return new LicenseStatus(
             state, message, plan, daysRemaining, expiresAt, readOnly, machineId,
-            keySource, keySyncedAt, keySyncOk);
+            keySource, keySyncedAt, keySyncOk, activatedAt);
     }
 }

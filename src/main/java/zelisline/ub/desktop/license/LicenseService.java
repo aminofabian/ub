@@ -331,7 +331,7 @@ public class LicenseService {
                 return LicenseStatus.expired(
                     payload.plan(),
                     payload.expiresAt()
-                ).withMachineId(machineId);
+                ).withMachineId(machineId).withPeriod(payload.issuedAt(), null);
             }
 
             long days =
@@ -345,7 +345,7 @@ public class LicenseService {
                 payload.plan(),
                 payload.expiresAt(),
                 days
-            ).withMachineId(machineId);
+            ).withMachineId(machineId).withPeriod(payload.issuedAt(), null);
         }
 
         // ── Trial mode ────────────────────────────────────────────────
@@ -381,10 +381,11 @@ public class LicenseService {
             if (daysRemaining <= 0) {
                 return LicenseStatus.trialExpired(
                     setupAt.plus(TRIAL_DAYS, ChronoUnit.DAYS)
-                ).withMachineId(machineId);
+                ).withMachineId(machineId).withPeriod(setupAt, null);
             }
 
-            return LicenseStatus.trialActive(daysRemaining).withMachineId(machineId);
+            return LicenseStatus.trialActive(daysRemaining).withMachineId(machineId)
+                .withPeriod(setupAt, setupAt.plus(TRIAL_DAYS, ChronoUnit.DAYS));
         } catch (IOException e) {
             log.warn(
                 "[License] could not read .initialized file: {}",

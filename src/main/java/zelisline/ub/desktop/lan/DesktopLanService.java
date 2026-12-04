@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -16,7 +17,9 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.annotation.Profile;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
 /**
@@ -41,6 +44,11 @@ public class DesktopLanService {
     private static final String NETSH = "C:\\Windows\\System32\\netsh.exe";
 
     private final Path lanEnabledFile;
+    /**
+     * Written once the till has asked Windows (UAC) to open the firewall at start-up, so a
+     * "No" on that prompt is not repeated on every launch. Turning LAN on again asks anew.
+     */
+    private final Path firewallAskedFile;
     private final int serverPort;
     /** Windows Firewall rule name used to open the POS port for LAN clients. */
     private final String firewallRuleName;
@@ -49,6 +57,7 @@ public class DesktopLanService {
             @Value("${APP_DATA:${user.home}/.palmart}") String appDataDir,
             @Value("${server.port:5050}") int serverPort) {
         this.lanEnabledFile = Path.of(appDataDir, "conf", "lan-enabled");
+        this.firewallAskedFile = Path.of(appDataDir, "conf", "lan-firewall-asked");
         this.serverPort = serverPort;
         this.firewallRuleName = "Palmart Kiosk " + serverPort;
     }
@@ -196,10 +205,111 @@ public class DesktopLanService {
             } else {
                 log.warn("[LAN] firewall rule {} failed (exit {}): {}",
                         add ? "add" : "remove", p.exitValue(), out.trim());
+                if (add) {
+                    // Usually "requires elevation": ask Windows once instead of leaving the
+                    // owner a command to type. Off the request thread — the prompt waits on them.
+                    startElevatedAdd("LAN turned on");
+                }
             }
         } catch (Exception e) {
             log.warn("[LAN] could not {} firewall rule: {}", add ? "add" : "remove", e.getMessage());
         }
+    }
+
+    /**
+     * A till that already shares on LAN but has no firewall rule (Windows asked nobody, or the
+     * owner never ran the command) opens it by itself after start-up: one Windows permission
+     * prompt, asked once. Without the rule every other device is silently blocked.
+     */
+    @EventListener(ApplicationReadyEvent.class)
+    public void ensureFirewallRuleOnStart() {
+        if (!isWindows() || !isLanEnabled() || Files.exists(firewallAskedFile)) {
+            return;
+        }
+        Thread t = new Thread(() -> {
+            if (firewallRuleExists() != Boolean.FALSE) {
+                return;
+            }
+            try {
+                Files.createDirectories(firewallAskedFile.getParent());
+                Files.writeString(firewallAskedFile, java.time.Instant.now().toString(), StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                log.warn("[LAN] could not record the firewall prompt: {}", e.getMessage());
+            }
+            addRuleElevated("start-up: LAN on, rule missing");
+        }, "lan-firewall");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void startElevatedAdd(String reason) {
+        Thread t = new Thread(() -> addRuleElevated(reason), "lan-firewall");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /**
+     * {@code true}/{@code false} from netsh's exit code (1 = no rule by that name, in any
+     * language), {@code null} when it could not be checked.
+     */
+    private Boolean firewallRuleExists() {
+        try {
+            Process p = new ProcessBuilder(NETSH, "advfirewall", "firewall", "show", "rule",
+                    "name=" + firewallRuleName).redirectErrorStream(true).start();
+            p.getInputStream().readAllBytes();
+            if (!p.waitFor(10, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                return null;
+            }
+            return p.exitValue() == 0;
+        } catch (Exception e) {
+            log.warn("[LAN] could not check firewall rule: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /** Adds the rule through UAC (Start-Process -Verb RunAs); the owner answers one prompt. */
+    private void addRuleElevated(String reason) {
+        try {
+            String encoded = Base64.getEncoder().encodeToString(
+                    elevatedAddScript(firewallRuleName, serverPort).getBytes(StandardCharsets.UTF_16LE));
+            Process p = new ProcessBuilder(
+                    System.getenv().getOrDefault("SystemRoot", "C:\\Windows")
+                            + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+                    "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded)
+                    .redirectErrorStream(true).start();
+            p.getInputStream().readAllBytes();
+            // The prompt waits on a person; give them a few minutes.
+            if (!p.waitFor(5, TimeUnit.MINUTES)) {
+                p.destroyForcibly();
+                log.warn("[LAN] firewall prompt not answered ({})", reason);
+                return;
+            }
+            int code = p.exitValue();
+            if (code == 0) {
+                log.info("[LAN] firewall rule added after Windows prompt ({}): {}", reason, firewallRuleName);
+            } else if (code == 1223) {
+                log.info("[LAN] owner declined the firewall prompt ({})", reason);
+            } else {
+                log.warn("[LAN] elevated firewall add failed (exit {}, {})", code, reason);
+            }
+        } catch (Exception e) {
+            log.warn("[LAN] could not ask Windows to open the firewall: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * PowerShell that runs netsh elevated and exits with its code; 1223 when the UAC prompt is
+     * declined (Windows' ERROR_CANCELLED). Sent with -EncodedCommand, so the quotes survive
+     * both command lines untouched.
+     */
+    static String elevatedAddScript(String ruleName, int port) {
+        String args = "advfirewall firewall add rule name=\"" + ruleName.replace("'", "''").replace("\"", "")
+                + "\" dir=in action=allow protocol=TCP localport=" + port;
+        return "$a = '" + args + "'; "
+                + "try { $p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\\netsh.exe') "
+                + "-ArgumentList $a -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode } "
+                + "catch { exit 1223 }";
     }
 
     /**

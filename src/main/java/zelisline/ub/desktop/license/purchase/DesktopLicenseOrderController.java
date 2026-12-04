@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -48,6 +49,16 @@ public class DesktopLicenseOrderController {
         CurrentTenantUser.require(request);
         return purchaseService.createOrder(
             TenantRequestIds.resolveBusinessId(request), body.machineId(), body.plan());
+    }
+
+    /** The licence already issued to this shop for {@code machineId}; empty when there is none. */
+    @GetMapping("/current")
+    @PreAuthorize("hasPermission(null, 'business.manage_subscription')")
+    public DesktopLicensePurchaseService.CurrentLicenceView current(
+            HttpServletRequest request,
+            @RequestParam("machineId") String machineId) {
+        CurrentTenantUser.require(request);
+        return purchaseService.currentForMachine(TenantRequestIds.resolveBusinessId(request), machineId);
     }
 
     @GetMapping("/orders/{orderId}")

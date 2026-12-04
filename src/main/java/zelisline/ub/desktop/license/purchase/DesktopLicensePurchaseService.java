@@ -94,6 +94,9 @@ public class DesktopLicensePurchaseService {
 
     public record PayResponse(String status, String message) {}
 
+    /** The best licence issued to this shop for this machine, if any is still valid. */
+    public record CurrentLicenceView(String licenseToken, Instant licenseExpiresAt) {}
+
     // ── Prices ──────────────────────────────────────────────────────────
 
     @Transactional(readOnly = true)
@@ -162,6 +165,26 @@ public class DesktopLicensePurchaseService {
         }
         return new TillOrderView(order.getId(), order.getStatus().name(), order.getPlanLabel(),
             order.getAmountKes(), token, licenceExpires, order.getPayTokenExpiresAt());
+    }
+
+    /**
+     * Lets a till that lost its key (a backup restore, a reinstall) take back the licence it paid
+     * for, without anyone resending it. Scoped to the caller's own shop, and the token only
+     * verifies on the machine it names.
+     */
+    @Transactional(readOnly = true)
+    public CurrentLicenceView currentForMachine(String businessId, String machineFingerprint) {
+        String fp = machineFingerprint == null ? "" : machineFingerprint.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!FINGERPRINT.matcher(fp).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown machine id");
+        }
+        Business business = businessRepository.findByIdAndDeletedAtIsNull(businessId)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Business not found"));
+        return issueRepository.findActiveForMachineAndBusiness(fp, business.getName(), Instant.now())
+            .stream()
+            .findFirst()
+            .map(i -> new CurrentLicenceView(i.getToken(), i.getExpiresAt()))
+            .orElse(new CurrentLicenceView(null, null));
     }
 
     // ── Public pay page ────────────────────────────────────────────────

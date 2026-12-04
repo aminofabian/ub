@@ -84,6 +84,43 @@ class DesktopLicensePurchaseServiceTest {
             .thenReturn(List.of());
     }
 
+    // ── currentForMachine ───────────────────────────────────────────────
+
+    @Test
+    void currentForMachineReturnsTheBestLicenceIssuedToThisShop() {
+        DesktopLicenseIssue issue = new DesktopLicenseIssue();
+        issue.setToken("paid.token");
+        issue.setExpiresAt(java.time.Instant.parse("2027-12-04T00:00:00Z"));
+        when(issueRepository.findActiveForMachineAndBusiness(eq(FP), eq(BIZ_NAME), any()))
+            .thenReturn(List.of(issue));
+
+        DesktopLicensePurchaseService.CurrentLicenceView view = service.currentForMachine(BIZ, FP);
+
+        assertThat(view.licenseToken()).isEqualTo("paid.token");
+        assertThat(view.licenseExpiresAt()).isEqualTo(java.time.Instant.parse("2027-12-04T00:00:00Z"));
+    }
+
+    @Test
+    void currentForMachineGivesAnotherShopNothing() {
+        DesktopLicenseIssue issue = new DesktopLicenseIssue();
+        issue.setToken("paid.token");
+        when(issueRepository.findActiveForMachineAndBusiness(eq(FP), eq(BIZ_NAME), any()))
+            .thenReturn(List.of(issue));
+        Business other = new Business();
+        other.setId("other-biz");
+        other.setName("Another Shop");
+        when(businessRepository.findByIdAndDeletedAtIsNull("other-biz")).thenReturn(Optional.of(other));
+
+        DesktopLicensePurchaseService.CurrentLicenceView view = service.currentForMachine("other-biz", FP);
+
+        assertThat(view.licenseToken()).isNull();
+    }
+
+    @Test
+    void currentForMachineRejectsAMachineIdThatIsNot64Hex() {
+        assertStatus(() -> service.currentForMachine(BIZ, "abc"), HttpStatus.BAD_REQUEST);
+    }
+
     // ── createOrder ─────────────────────────────────────────────────────
 
     @Test

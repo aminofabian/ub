@@ -190,16 +190,63 @@ public class DesktopLicensePurchaseClient {
         return p == null ? null : new Order(p.orderId(), null, null, null, p.payUrl(), null);
     }
 
-    /** From each sync: finish a purchase whose popup was closed. Never raises. */
+    /**
+     * From each sync: finish a purchase whose popup was closed, then, if the till is still not
+     * licensed, take back a licence the shop already paid for. Never raises.
+     */
     public void completePendingQuietly() {
-        Pending p = loadPending();
-        if (p == null || cloudSyncSession.load().isEmpty()) {
+        if (cloudSyncSession.load().isEmpty()) {
             return;
         }
+        Pending p = loadPending();
+        if (p != null) {
+            try {
+                check(p.orderId());
+            } catch (Exception e) {
+                log.debug("[DesktopLicence] pending order {} not finished yet: {}", p.orderId(), e.getMessage());
+            }
+        }
+        recoverIssuedQuietly();
+    }
+
+    private record CloudCurrentLicence(String licenseToken, Instant licenseExpiresAt) {}
+
+    /** A trial till has nothing to take back; ask the online shop at most this often. */
+    static final java.time.Duration RECOVER_EVERY = java.time.Duration.ofMinutes(15);
+    private volatile Instant lastRecoverAttempt = Instant.EPOCH;
+
+    /**
+     * A till that lost its key (backup restore, reinstall, new database) while the online shop
+     * holds a valid licence issued for this machine: install it again, so nobody has to resend
+     * and paste it. Does nothing when the till is already licensed or the shop has none.
+     */
+    void recoverIssuedQuietly() {
         try {
-            check(p.orderId());
+            LicenseStatus current = licenseGuard.currentStatus();
+            if (current != null && "active".equals(current.state())) {
+                return;
+            }
+            Instant now = Instant.now();
+            if (now.isBefore(lastRecoverAttempt.plus(RECOVER_EVERY))) {
+                return;
+            }
+            lastRecoverAttempt = now;
+            CloudCurrentLicence found = call(session -> client(session).get()
+                .uri(u -> u.path("/api/v1/desktop-license/current")
+                    .queryParam("machineId", fingerprintProvider.get()).build())
+                .header("Authorization", "Bearer " + session.accessToken())
+                .header("X-Tenant-Id", session.cloudBusinessId())
+                .accept(MediaType.APPLICATION_JSON)
+                .retrieve()
+                .body(CloudCurrentLicence.class));
+            if (found == null || found.licenseToken() == null || found.licenseToken().isBlank()) {
+                return;
+            }
+            LicenseStatus status = installer.install(found.licenseToken());
+            log.info("[DesktopLicence] took back this machine's paid licence from the online shop ({})",
+                status.state());
         } catch (Exception e) {
-            log.debug("[DesktopLicence] pending order {} not finished yet: {}", p.orderId(), e.getMessage());
+            log.debug("[DesktopLicence] no licence to take back: {}", e.getMessage());
         }
     }
 

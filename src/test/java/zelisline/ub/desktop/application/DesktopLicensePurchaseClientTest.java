@@ -64,6 +64,8 @@ class DesktopLicensePurchaseClientTest {
     void setUp() {
         server = MockRestServiceServer.bindTo(builder).build();
         when(cloudSyncSession.load()).thenReturn(Optional.of(session("access-1")));
+        // Licensed by default, so the sync hook does not also look for a licence to take back.
+        when(licenseGuard.currentStatus()).thenReturn(status());
         client = new DesktopLicensePurchaseClient(cloudSyncSession, builder, fingerprint, installer,
             deviceService, licenseGuard, licenseService, appData.toString());
     }
@@ -288,6 +290,60 @@ class DesktopLicensePurchaseClientTest {
 
     private Path pendingFile() {
         return appData.resolve("conf/license-order.json");
+    }
+
+    // ── Taking back a paid licence ─────────────────────────────────────
+
+    @Test
+    void anUnlicensedTillTakesBackTheLicenceIssuedForThisMachine() {
+        when(licenseGuard.currentStatus()).thenReturn(trial());
+        when(installer.install("paid.token")).thenReturn(status());
+        server.expect(requestTo(ORIGIN + "/api/v1/desktop-license/current?machineId=" + FP))
+            .andExpect(method(HttpMethod.GET))
+            .andExpect(header("Authorization", "Bearer access-1"))
+            .andExpect(header("X-Tenant-Id", "cloud-biz"))
+            .andRespond(withSuccess("{\"licenseToken\":\"paid.token\"}", MediaType.APPLICATION_JSON));
+
+        client.completePendingQuietly();
+
+        server.verify();
+        verify(installer).install("paid.token");
+    }
+
+    @Test
+    void aLicensedTillDoesNotAsk() {
+        client.completePendingQuietly();
+
+        server.verify();
+        verify(installer, never()).install(anyString());
+    }
+
+    @Test
+    void nothingIssuedMeansNothingInstalled() {
+        when(licenseGuard.currentStatus()).thenReturn(trial());
+        server.expect(requestTo(ORIGIN + "/api/v1/desktop-license/current?machineId=" + FP))
+            .andRespond(withSuccess("{\"licenseToken\":null}", MediaType.APPLICATION_JSON));
+
+        client.completePendingQuietly();
+
+        server.verify();
+        verify(installer, never()).install(anyString());
+    }
+
+    @Test
+    void aTrialTillAsksAtMostEveryFifteenMinutes() {
+        when(licenseGuard.currentStatus()).thenReturn(trial());
+        server.expect(requestTo(ORIGIN + "/api/v1/desktop-license/current?machineId=" + FP))
+            .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+
+        client.completePendingQuietly();
+        client.completePendingQuietly();
+
+        server.verify(); // exactly one request
+    }
+
+    private static LicenseStatus trial() {
+        return new LicenseStatus("trial", "Trial", null, 20L, null, false, FP, null, null, null, null);
     }
 
     private static CloudSyncSession.Session session(String accessToken) {

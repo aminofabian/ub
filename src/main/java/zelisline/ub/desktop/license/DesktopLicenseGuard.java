@@ -78,7 +78,7 @@ public class DesktopLicenseGuard {
         return currentStatus().readOnly();
     }
 
-    private static String readStoredLicenseToken(Business business) {
+    static String readStoredLicenseToken(Business business) {
         String settings = business.getSettings();
         if (settings == null || settings.isBlank()) {
             return null;

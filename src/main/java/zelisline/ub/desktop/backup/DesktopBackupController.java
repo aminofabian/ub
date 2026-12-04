@@ -11,6 +11,7 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.security.access.prepost.PreAuthorize;
 
 import lombok.RequiredArgsConstructor;
+import zelisline.ub.desktop.license.DesktopLicenseKeeper;
 
 @RestController
 @Profile("desktop")
@@ -19,6 +20,7 @@ import lombok.RequiredArgsConstructor;
 public class DesktopBackupController {
 
     private final DesktopBackupService backupService;
+    private final DesktopLicenseKeeper licenseKeeper;
 
     @GetMapping
     public List<DesktopBackupService.BackupInfo> list() {
@@ -46,8 +48,11 @@ public class DesktopBackupController {
     @PostMapping("/restore/{filename}")
     @PreAuthorize("hasPermission(null, 'business.manage_settings')")
     public void restore(@PathVariable String filename) {
+        // A backup from before the licence was bought would put the till back on trial.
+        String licenseKey = licenseKeeper.currentKey();
         try {
             backupService.restore(filename);
+            licenseKeeper.keepAfterRestore(licenseKey);
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         }

@@ -449,11 +449,37 @@ class DesktopSyncPullServiceTest {
     }
 
     @Test
+    void aSyncedSaleStoredHoursOffTakesTheOnlineShopsTime() throws Exception {
+        Instant cloudTime = Instant.parse("2026-08-20T10:00:00Z");
+        Sale existing = new Sale();
+        existing.setId("sale-1");
+        existing.setBusinessId(LOCAL_BUSINESS);
+        existing.setCloudSyncedAt(Instant.parse("2026-08-20T10:05:00Z"));
+        existing.setSoldAt(cloudTime.plusSeconds(11 * 3600)); // a Pacific PC moved to Nairobi
+        when(saleRepository.findByIdAndBusinessId("sale-1", LOCAL_BUSINESS))
+            .thenReturn(Optional.of(existing));
+        zelisline.ub.sales.domain.SaleItem linked = saleItem("line-1");
+        linked.setItemId("item-1");
+        when(saleItemRepository.findBySaleIdOrderByLineIndexAsc("sale-1"))
+            .thenReturn(List.of(linked));
+        expectSalesRequest("1970-01-01T00:00:00Z", snapshotJson(List.of(cloudSale("sale-1", 1L, BRANCH_ID,
+            cloudTime, List.of(line("line-1", 0, "item-1"))))));
+
+        int inserted = service.pullCloudSales();
+
+        assertEquals(0, inserted); // a corrected time is not a new sale (no chime)
+        assertEquals(cloudTime, existing.getSoldAt());
+        verify(saleRepository).save(existing);
+        verify(saleRepository).alignUploadMarker("sale-1");
+    }
+
+    @Test
     void mirroredSaleMissingALineGetsItOnRePull() throws Exception {
         Sale existing = new Sale();
         existing.setId("sale-1");
         existing.setBusinessId(LOCAL_BUSINESS);
         existing.setCloudSyncedAt(Instant.parse("2026-08-20T10:05:00Z"));
+        existing.setSoldAt(Instant.parse("2026-08-20T10:00:00Z"));
         when(saleRepository.findByIdAndBusinessId("sale-1", LOCAL_BUSINESS))
             .thenReturn(Optional.of(existing));
         zelisline.ub.sales.domain.SaleItem linked = saleItem("line-1");
@@ -480,6 +506,7 @@ class DesktopSyncPullServiceTest {
         existing.setId("sale-1");
         existing.setBusinessId(LOCAL_BUSINESS);
         existing.setCloudSyncedAt(Instant.parse("2026-08-20T10:05:00Z"));
+        existing.setSoldAt(Instant.parse("2026-08-20T10:00:00Z"));
         when(saleRepository.findByIdAndBusinessId("sale-1", LOCAL_BUSINESS))
             .thenReturn(Optional.of(existing));
         zelisline.ub.sales.domain.SaleItem unlinked = saleItem("line-1"); // itemId null

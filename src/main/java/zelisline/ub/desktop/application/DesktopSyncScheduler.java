@@ -347,7 +347,12 @@ public class DesktopSyncScheduler {
         recordHealth(failures, streams, firstError);
         // A licence paid for while the popup was closed installs here (ADR 0073).
         licensePurchaseClient.completePendingQuietly();
-        announce(pulled + shiftsPulled + changedSales, "sale");
+        // Only sales new to this till sound the sale chime. Shift updates and
+        // corrections to sales already here refresh open screens silently: the
+        // changed-sales query re-reads its newest row every pass, so counting
+        // these as sales made the till chime with no sale.
+        announce(pulled, "sale");
+        announce(shiftsPulled + changedSales, "refresh");
         announce(suppliesPulled, "supply");
 
         boolean anyWork = pulled > 0 || suppliesPulled > 0 || ordersPulled > 0 || movementsApplied > 0

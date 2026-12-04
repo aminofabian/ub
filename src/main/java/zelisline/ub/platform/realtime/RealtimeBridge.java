@@ -398,6 +398,11 @@ public class RealtimeBridge {
         if (!supply) {
             dataMap.put("saleId", "");
             dataMap.put("amount", "0");
+            // "refresh": figures changed (shift update, corrected sale) but no new sale —
+            // screens reload without the sale chime.
+            if ("refresh".equals(event.kind())) {
+                dataMap.put("refresh", "true");
+            }
         }
         String payloadJson = toJson(dataMap);
         if (payloadJson == null) return;

@@ -173,6 +173,19 @@ public class DesktopSyncPullService {
     @Value("${app.desktop.business-id:}")
     private String desktopBusinessId;
 
+    /** APP_DATA; holds the one-time sale-time repair marker. */
+    @Value("${APP_DATA:${user.home}/.palmart}")
+    private String appDataDir;
+
+    /**
+     * Written after the first full-history pass that took every synced sale's time from the
+     * online shop. Tills whose Windows time zone was wrong (or later changed) stored sale times
+     * hours off; that pass puts them right once, then the 3-day repair keeps them right.
+     */
+    static final String SALE_TIME_REPAIR_MARKER = "conf/sale-times-from-cloud-v1";
+    /** Differences smaller than this are rounding, not a wrong time. */
+    static final java.time.Duration SALE_TIME_TOLERANCE = java.time.Duration.ofMinutes(1);
+
     public record PullResult(
         int branches,
         int categories,
@@ -253,6 +266,21 @@ public class DesktopSyncPullService {
      * The stored cursor never moves backwards.
      */
     public int repairRecentCloudSales() {
+        java.nio.file.Path marker = appDataDir == null || appDataDir.isBlank()
+            ? null
+            : java.nio.file.Path.of(appDataDir).resolve(SALE_TIME_REPAIR_MARKER);
+        if (marker != null && !java.nio.file.Files.exists(marker)) {
+            // First start with this build: walk the whole history once so every synced sale
+            // takes the online shop's time (see SALE_TIME_REPAIR_MARKER).
+            int n = pullCloudSales(java.time.Instant.EPOCH);
+            try {
+                java.nio.file.Files.createDirectories(marker.getParent());
+                java.nio.file.Files.writeString(marker, java.time.Instant.now().toString());
+            } catch (java.io.IOException e) {
+                log.warn("[DesktopSync] could not record the sale-time repair: {}", e.getMessage());
+            }
+            return n;
+        }
         return pullCloudSales(java.time.Instant.now().minus(REPAIR_WINDOW));
     }
 
@@ -1402,6 +1430,7 @@ public class DesktopSyncPullService {
                 // added to them). Unsent till sales are never touched.
                 if (existing.getCloudSyncedAt() != null) {
                     fillMissingLines(existing, data);
+                    adoptCloudSaleTime(existing, data);
                 }
                 continue;
             }
@@ -1410,6 +1439,33 @@ public class DesktopSyncPullService {
             }
         }
         return inserted;
+    }
+
+    /**
+     * The online shop's sold time is the true one (the till sent it as an instant). A till copy
+     * that disagrees by a minute or more was stored under a different Windows time zone — the
+     * sale then counts on the wrong day and hour — so take the shop's time. Not a new sale: it
+     * neither sounds the chime nor uploads again.
+     */
+    private void adoptCloudSaleTime(Sale existing, CloudSalesSnapshot.CloudSaleData data) {
+        if (!saleTimeDiffers(existing.getSoldAt(), data.soldAt())) {
+            return;
+        }
+        log.info("[DesktopSync] sale {} time {} -> {} (from the online shop)",
+            existing.getId(), existing.getSoldAt(), data.soldAt());
+        existing.setSoldAt(data.soldAt());
+        saleRepository.save(existing);
+        saleRepository.alignUploadMarker(existing.getId());
+    }
+
+    static boolean saleTimeDiffers(java.time.Instant local, java.time.Instant cloud) {
+        if (cloud == null) {
+            return false;
+        }
+        if (local == null) {
+            return true;
+        }
+        return java.time.Duration.between(local, cloud).abs().compareTo(SALE_TIME_TOLERANCE) >= 0;
     }
 
     /** Upsert a cloud customer (phones replaced wholesale; balance adopted as-is). */
@@ -1823,7 +1879,9 @@ public class DesktopSyncPullService {
             sale.setStatus(d.status());
             changed = true;
         }
-        if (!java.util.Objects.equals(sale.getVoidedAt(), d.voidedAt())) {
+        // The till stores whole seconds; the cloud sends fractions. Compare seconds,
+        // or every voided sale looks changed on every pass.
+        if (!sameSecond(sale.getVoidedAt(), d.voidedAt())) {
             sale.setVoidedAt(d.voidedAt());
             sale.setVoidNotes(d.voidNotes());
             changed = true;
@@ -1878,6 +1936,13 @@ public class DesktopSyncPullService {
             }
         }
         return false;
+    }
+
+    static boolean sameSecond(java.time.Instant a, java.time.Instant b) {
+        if (a == null || b == null) {
+            return a == b;
+        }
+        return a.getEpochSecond() == b.getEpochSecond();
     }
 
     private static String blankAsNull(String s) {

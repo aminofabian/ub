@@ -56,12 +56,27 @@ public class InventoryRoleAccessService {
         };
     }
 
-    /** Delegates {@code catalog.items.link_suppliers}. */
+    /** Delegates {@code catalog.items.link_suppliers}. On by default for floor roles (ADR 0070). */
     public boolean grantsDelegatedLinkSuppliers(String businessId, String roleId) {
         SuppliersAccessSettingsResponse settings = readSuppliers(businessId);
         return switch (resolveRoleKey(roleId)) {
             case STOCK_MANAGER -> settings.allowLinkProductsForStockManager();
             case CASHIER, BUTCHER_CASHIER -> settings.allowLinkProductsForCashier();
+            case GROCERY_CLERK, GROCERY_MANAGER -> settings.allowLinkProductsForGroceryClerk();
+            default -> false;
+        };
+    }
+
+    /**
+     * Delegates {@code catalog.items.create}: adding a new product, not editing, repricing
+     * or deleting one (those stay on {@code catalog.items.write}). On by default (ADR 0070).
+     */
+    public boolean grantsDelegatedProductCreate(String businessId, String roleId) {
+        SuppliersAccessSettingsResponse settings = readSuppliers(businessId);
+        return switch (resolveRoleKey(roleId)) {
+            case STOCK_MANAGER -> settings.allowCreateProductsForStockManager();
+            case CASHIER, BUTCHER_CASHIER -> settings.allowCreateProductsForCashier();
+            case GROCERY_CLERK, GROCERY_MANAGER -> settings.allowCreateProductsForGroceryClerk();
             default -> false;
         };
     }

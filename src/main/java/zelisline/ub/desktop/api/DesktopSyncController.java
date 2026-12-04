@@ -138,6 +138,7 @@ public class DesktopSyncController {
     private final BranchRepository branchRepository;
     private final CategoryRepository categoryRepository;
     private final ItemRepository itemRepository;
+    private final zelisline.ub.purchasing.repository.SupplierPaymentAllocationRepository supplierPaymentAllocationRepository;
     private final ItemImageRepository itemImageRepository;
     private final ItemTypeRepository itemTypeRepository;
     private final TaxRateRepository taxRateRepository;
@@ -148,6 +149,7 @@ public class DesktopSyncController {
     private final SaleItemRepository saleItemRepository;
     private final SalePaymentRepository salePaymentRepository;
     private final ShiftRepository shiftRepository;
+    private final zelisline.ub.sales.repository.CashDrawoutRepository cashDrawoutRepository;
     private final CustomerRepository customerRepository;
     private final CustomerPhoneRepository customerPhoneRepository;
     private final CreditAccountRepository creditAccountRepository;
@@ -514,6 +516,53 @@ public class DesktopSyncController {
     }
 
     /**
+     * Cloud → till shift pull: shifts changed at/after {@code since} (web POS
+     * and other tills), with their drawouts, so a till can show them with real
+     * figures. Sales travel separately. Each till skips its own shifts.
+     */
+    @GetMapping("/shifts")
+    public zelisline.ub.desktop.api.dto.CloudShiftsSnapshot cloudShifts(
+            @RequestParam(defaultValue = "1970-01-01T00:00:00Z") String since,
+            HttpServletRequest request) {
+        String businessId = TenantRequestIds.resolveBusinessId(request);
+        Instant cursor = parseCursor(since);
+        List<zelisline.ub.sales.domain.Shift> shifts = shiftRepository
+            .findForDesktopSyncPull(businessId, cursor, PageRequest.of(0, 500));
+        java.util.Map<String, List<zelisline.ub.sales.domain.CashDrawout>> drawoutsByShift = shifts.isEmpty()
+            ? java.util.Map.of()
+            : cashDrawoutRepository
+                .findByShiftIdIn(shifts.stream().map(zelisline.ub.sales.domain.Shift::getId).toList())
+                .stream()
+                .collect(java.util.stream.Collectors.groupingBy(zelisline.ub.sales.domain.CashDrawout::getShiftId));
+        List<ShiftSyncRequest.ShiftData> rows = shifts
+            .stream()
+            .map(s -> new ShiftSyncRequest.ShiftData(
+                s.getId(),
+                s.getBranchId(),
+                s.getTillDeviceKey(),
+                s.getStatus(),
+                s.getOpenedBy(),
+                s.getOpeningCash(),
+                s.getExpectedClosingCash(),
+                s.getCountedClosingCash(),
+                s.getClosingVariance(),
+                s.getOpeningNotes(),
+                s.getClosingNotes(),
+                s.getVarianceReason(),
+                s.isBlindClosing(),
+                s.isAutoManaged(),
+                s.getOpenedAt(),
+                s.getClosedAt(),
+                s.getCashTakenOut(),
+                null,
+                zelisline.ub.desktop.application.DrawoutMirrorWriter.toDataList(
+                    drawoutsByShift.getOrDefault(s.getId(), List.of())),
+                s.getUpdatedAt()))
+            .toList();
+        return new zelisline.ub.desktop.api.dto.CloudShiftsSnapshot(rows);
+    }
+
+    /**
      * Cloud → till sales pull (the "down" direction of sync): every sale made
      * at/after {@code since} (web POS, other tills), with items + payments, so
      * the till can mirror remote sales into its local database. Idempotent on
@@ -528,7 +577,26 @@ public class DesktopSyncController {
         List<Sale> sales = saleRepository
             .findByBusinessIdAndSoldAtGreaterThanEqualOrderBySoldAtAsc(
                 businessId, cursor, PageRequest.of(0, 500));
+        return toSalesSnapshot(businessId, sales);
+    }
 
+    /**
+     * Cloud → till: sales whose row changed at/after {@code since} (payment
+     * corrections, voids, refunds made online), oldest change first, so a till
+     * can update its copies. Same shape as {@code GET /sales}.
+     */
+    @GetMapping("/sales/changed")
+    public CloudSalesSnapshot changedCloudSales(
+            @RequestParam String since,
+            HttpServletRequest request) {
+        String businessId = TenantRequestIds.resolveBusinessId(request);
+        Instant cursor = parseCursor(since);
+        List<Sale> sales = saleRepository.findChangedForDesktopPull(
+            businessId, cursor, PageRequest.of(0, 500));
+        return toSalesSnapshot(businessId, sales);
+    }
+
+    private CloudSalesSnapshot toSalesSnapshot(String businessId, List<Sale> sales) {
         // Batch-load shifts so each sale carries its shift's openedAt (the till
         // needs it to create the placeholder shift the FK requires).
         List<String> shiftIds = sales.stream().map(Sale::getShiftId).distinct().toList();
@@ -740,7 +808,8 @@ public class DesktopSyncController {
             sale.getRefundedTotal(),
             sale.getReceiptNo(),
             items,
-            payments
+            payments,
+            sale.getUpdatedAt()
         );
     }
 
@@ -892,6 +961,29 @@ public class DesktopSyncController {
         return new SupplySyncSnapshot(data);
     }
 
+    /**
+     * Till → cloud: paid totals for the till's recent supplier bills, so the
+     * till's supplies list shows bills paid online as paid (ADR 0071). Only
+     * bills of the caller's business are answered.
+     */
+    @PostMapping("/supplier-invoice-payments")
+    public zelisline.ub.desktop.api.dto.SupplierInvoicePaymentsSnapshot supplierInvoicePayments(
+            @Valid @RequestBody zelisline.ub.desktop.api.dto.SupplierInvoicePaymentsRequest body,
+            HttpServletRequest request) {
+        String businessId = TenantRequestIds.resolveBusinessId(request);
+        if (body.invoiceIds().isEmpty()) {
+            return new zelisline.ub.desktop.api.dto.SupplierInvoicePaymentsSnapshot(List.of());
+        }
+        List<zelisline.ub.desktop.api.dto.SupplierInvoicePaymentsSnapshot.InvoicePaid> rows =
+            supplierPaymentAllocationRepository
+                .sumPaidByInvoiceIds(businessId, java.util.Set.copyOf(body.invoiceIds()))
+                .stream()
+                .map(r -> new zelisline.ub.desktop.api.dto.SupplierInvoicePaymentsSnapshot.InvoicePaid(
+                    (String) r[0], (java.math.BigDecimal) r[1]))
+                .toList();
+        return new zelisline.ub.desktop.api.dto.SupplierInvoicePaymentsSnapshot(rows);
+    }
+
     private SupplySyncSnapshot.SupplyData toSupplyData(RawPurchaseSession session) {
         List<SupplySyncSnapshot.SupplyLineData> lines = rawPurchaseLineRepository
             .findBySessionIdOrderBySortOrderAscIdAsc(session.getId())
@@ -956,7 +1048,8 @@ public class DesktopSyncController {
             invoice.getGrandTotal(),
             invoice.getStatus(),
             invoice.getNotes(),
-            lines
+            lines,
+            invoice.getCreatedAt()
         );
     }
 

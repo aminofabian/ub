@@ -106,6 +106,7 @@ public class DesktopSyncIngestService {
     private final WebOrderFulfillmentService webOrderFulfillmentService;
     private final ApplicationEventPublisher eventPublisher;
     private final AuditEventRepository auditEventRepository;
+    private final DrawoutMirrorWriter drawoutMirrorWriter;
 
     @Transactional
     public ShiftSyncAck ingest(String businessId, ShiftSyncRequest request) {
@@ -130,19 +131,29 @@ public class DesktopSyncIngestService {
         int salesSkipped = 0;
 
         for (ShiftSyncRequest.ShiftData data : request.shifts()) {
-            ingestShift(businessId, data);
+            if (!ingestShift(businessId, data)) {
+                // Ignored shift (a till's copy of an online shift): its sales
+                // are the online shop's own and must not be re-inserted.
+                salesSkipped += data.sales() == null ? 0 : data.sales().size();
+                continue;
+            }
             shifts++;
 
             if (data.sales() == null) {
                 continue;
             }
             for (ShiftSyncRequest.SaleData saleData : data.sales()) {
+                Sale known = saleRepository.findByIdAndBusinessId(saleData.id(), businessId).orElse(null);
+                if (known != null) {
+                    // Re-sent because it changed at the till after upload
+                    // (voided / refunded): carry the change, never the lines.
+                    applyTillSaleChanges(known, saleData);
+                    salesSkipped++;
+                    continue;
+                }
                 if (saleRepository
                         .findByBusinessIdAndIdempotencyKey(businessId, saleData.idempotencyKey())
-                        .isPresent()
-                        || saleRepository
-                            .findByIdAndBusinessId(saleData.id(), businessId)
-                            .isPresent()) {
+                        .isPresent()) {
                     salesSkipped++;
                     continue;
                 }
@@ -636,6 +647,13 @@ public class DesktopSyncIngestService {
             // goods_receipt_id points at a cloud-side document the till never
             // created — drop it, same as batch ids.
             invoice.setGoodsReceiptId(null);
+            // Keep when the bill was recorded at the till (not the upload
+            // time), so "today's supplies" agree on both sides. A time in the
+            // future is a bad till clock: fall back to now.
+            Instant tillCreatedAt = data.invoice().createdAt();
+            if (tillCreatedAt != null && !tillCreatedAt.isAfter(Instant.now())) {
+                invoice.setCreatedAt(tillCreatedAt);
+            }
             supplierInvoiceRepository.save(invoice);
 
             if (data.invoice().lines() != null) {
@@ -715,7 +733,92 @@ public class DesktopSyncIngestService {
         return new WebOrderSyncAck(0, applied, skipped, processedOrderIds);
     }
 
-    private void ingestShift(String businessId, ShiftSyncRequest.ShiftData data) {
+    /**
+     * A sale the cloud already has was voided or refunded at the till after
+     * it was uploaded. Moves only away from "completed" (a stale re-send can
+     * never un-void a sale), and the refunded total only grows. Lines,
+     * payments and the cloud's stock mirror are not touched.
+     */
+    private void applyTillSaleChanges(Sale sale, ShiftSyncRequest.SaleData data) {
+        boolean changed = false;
+        if (SalesConstants.SALE_STATUS_COMPLETED.equals(sale.getStatus())
+                && data.status() != null
+                && !data.status().equals(sale.getStatus())
+                && (SalesConstants.SALE_STATUS_VOIDED.equals(data.status())
+                    || SalesConstants.SALE_STATUS_REFUNDED.equals(data.status()))) {
+            sale.setStatus(data.status());
+            changed = true;
+        }
+        if (data.voidedAt() != null && sale.getVoidedAt() == null
+                && SalesConstants.SALE_STATUS_VOIDED.equals(sale.getStatus())) {
+            sale.setVoidedAt(data.voidedAt());
+            sale.setVoidNotes(data.voidNotes());
+            changed = true;
+        }
+        java.math.BigDecimal refunded = data.refundedTotal();
+        if (refunded != null && (sale.getRefundedTotal() == null
+                || refunded.compareTo(sale.getRefundedTotal()) > 0)) {
+            sale.setRefundedTotal(refunded);
+            changed = true;
+        }
+        if (data.payments() != null && paymentsDiffer(sale.getId(), data.payments())) {
+            // Corrected at the till (e.g. cash → M-Pesa): the till owns this
+            // sale's payments, so take its rows. No ledger entries are posted
+            // for till sales here, as on first upload.
+            salePaymentRepository.deleteBySaleId(sale.getId());
+            salePaymentRepository.flush();
+            for (ShiftSyncRequest.SalePaymentData p : data.payments()) {
+                SalePayment payment = new SalePayment();
+                payment.setId(p.id());
+                payment.setSaleId(sale.getId());
+                payment.setMethod(p.method());
+                payment.setAmount(p.amount());
+                payment.setReference(p.reference());
+                payment.setSortOrder(p.sortOrder());
+                salePaymentRepository.save(payment);
+            }
+            sale.setCashReceived(data.cashReceived());
+            changed = true;
+        }
+        if (changed) {
+            saleRepository.save(sale);
+            log.info("[DesktopSync] till change applied to sale {}: status {}", sale.getId(), sale.getStatus());
+        }
+    }
+
+    /** Same tenders in the same order (method, amount, reference)? */
+    private boolean paymentsDiffer(String saleId, List<ShiftSyncRequest.SalePaymentData> incoming) {
+        List<SalePayment> current = salePaymentRepository.findBySaleIdOrderBySortOrderAsc(saleId);
+        List<ShiftSyncRequest.SalePaymentData> sorted = incoming.stream()
+            .sorted(java.util.Comparator.comparingInt(ShiftSyncRequest.SalePaymentData::sortOrder))
+            .toList();
+        if (current.size() != sorted.size()) {
+            return true;
+        }
+        for (int i = 0; i < sorted.size(); i++) {
+            SalePayment a = current.get(i);
+            ShiftSyncRequest.SalePaymentData b = sorted.get(i);
+            if (!java.util.Objects.equals(a.getMethod(), b.method())
+                    || a.getAmount() == null || b.amount() == null
+                    || a.getAmount().compareTo(b.amount()) != 0
+                    || !java.util.Objects.equals(blankToNull(a.getReference()), blankToNull(b.reference()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @return false when the shift was ignored (see below) */
+    private boolean ingestShift(String businessId, ShiftSyncRequest.ShiftData data) {
+        // A till never sends its copy of an online shift; if one arrives
+        // anyway (older or buggy build), it must not overwrite the real shift.
+        if ((data.tillDeviceKey() != null && data.tillDeviceKey().startsWith("cloud:"))
+                || !(SalesConstants.SHIFT_STATUS_OPEN.equals(data.status())
+                    || SalesConstants.SHIFT_STATUS_CLOSED.equals(data.status()))) {
+            log.warn("[DesktopSync] ignoring shift {} from a till: status {} / key {} is a copy or unknown",
+                data.id(), data.status(), data.tillDeviceKey());
+            return false;
+        }
         Shift shift = shiftRepository
             .findByIdAndBusinessId(data.id(), businessId)
             .orElseGet(() -> {
@@ -729,7 +832,10 @@ public class DesktopSyncIngestService {
         // Blank → null: a legacy shift (no X-Till-Device-Id) is the shared
         // branch drawer, never an empty-string key.
         shift.setTillDeviceKey(blankToNull(data.tillDeviceKey()));
-        shift.setStatus(data.status());
+        // A shift reconciled online stays reconciled when the till re-sends it.
+        if (!SalesConstants.SHIFT_STATUS_RECONCILED.equals(shift.getStatus())) {
+            shift.setStatus(data.status());
+        }
         // shifts.opened_by is NOT NULL — without this every new shift upload
         // failed the whole ingest (sale included) on the cloud.
         shift.setOpenedBy(data.openedBy());
@@ -748,6 +854,9 @@ public class DesktopSyncIngestService {
         shift.setOpenedAt(data.openedAt());
         shift.setClosedAt(data.closedAt());
         shiftRepository.save(shift);
+        // Display copies of the till's drawouts (already applied; ADR 0072).
+        drawoutMirrorWriter.upsert(businessId, shift, data.drawouts());
+        return true;
     }
 
     private static String blankToNull(String s) {

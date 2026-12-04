@@ -57,7 +57,8 @@ public class SuperAdminStkPushService {
             StkPushContextType.SUBSCRIPTION_RENEWAL,
             StkPushContextType.DOMAIN_ORDER,
             StkPushContextType.DOMAIN_THEME_OFFER,
-            StkPushContextType.KIOSK_PAY_TOPUP);
+            StkPushContextType.KIOSK_PAY_TOPUP,
+            StkPushContextType.DESKTOP_LICENSE_PURCHASE);
 
     @Transactional(readOnly = true)
     public List<GatewayStkPushOpsResponse> listPlatformPaid(int limit) {

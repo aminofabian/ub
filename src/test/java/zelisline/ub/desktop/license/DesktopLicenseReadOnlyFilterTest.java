@@ -43,6 +43,17 @@ class DesktopLicenseReadOnlyFilterTest {
     }
 
     @Test
+    void licencePurchaseIsWritableOnAnExpiredTill() {
+        // ADR 0073: an expired till must be able to buy its licence.
+        assertTrue(DesktopLicenseReadOnlyFilter.isWriteWhitelisted("/api/v1/desktop/license-purchase"));
+        assertTrue(DesktopLicenseReadOnlyFilter.isWriteWhitelisted(
+            "/api/v1/desktop/license-purchase/0190a1b2-c3d4/open"));
+        assertTrue(filter.shouldNotFilter(request("POST", "/api/v1/desktop/license-purchase")));
+        assertTrue(filter.shouldNotFilter(
+            request("POST", "/api/v1/desktop/license-purchase/0190a1b2-c3d4/open")));
+    }
+
+    @Test
     void ordinaryBusinessWritesAreNotWhitelisted() {
         assertFalse(DesktopLicenseReadOnlyFilter.isWriteWhitelisted("/api/v1/sales"));
         assertFalse(DesktopLicenseReadOnlyFilter.isWriteWhitelisted("/api/v1/products"));

@@ -8,6 +8,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
+import org.springframework.security.access.prepost.PreAuthorize;
+
 import lombok.RequiredArgsConstructor;
 
 @RestController
@@ -40,7 +42,9 @@ public class DesktopBackupController {
         }
     }
 
+    /** Overwrites this PC's database with an older copy, so only owners, admins and managers. */
     @PostMapping("/restore/{filename}")
+    @PreAuthorize("hasPermission(null, 'business.manage_settings')")
     public void restore(@PathVariable String filename) {
         try {
             backupService.restore(filename);

@@ -190,6 +190,7 @@ public class DrawoutService {
     @Transactional
     public DrawoutResponse approveDrawout(String businessId, String drawoutId, ApproveDrawoutRequest request, String userId) {
         CashDrawout drawout = requireOwnDrawout(businessId, drawoutId);
+        refuseCopy(drawout);
 
         if (!SalesConstants.DRAWOUT_STATUS_PENDING_APPROVAL.equals(drawout.getStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Drawout is not pending approval");
@@ -236,6 +237,7 @@ public class DrawoutService {
     @Transactional
     public DrawoutResponse rejectDrawout(String businessId, String drawoutId, RejectDrawoutRequest request, String userId) {
         CashDrawout drawout = requireOwnDrawout(businessId, drawoutId);
+        refuseCopy(drawout);
 
         if (!SalesConstants.DRAWOUT_STATUS_PENDING_APPROVAL.equals(drawout.getStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Drawout is not pending approval");
@@ -276,6 +278,7 @@ public class DrawoutService {
     @Transactional
     public DrawoutResponse voidDrawout(String businessId, String drawoutId, VoidDrawoutRequest request, String userId) {
         CashDrawout drawout = requireOwnDrawout(businessId, drawoutId);
+        refuseCopy(drawout);
 
         if (!SalesConstants.DRAWOUT_STATUS_APPROVED.equals(drawout.getStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Only approved drawouts can be voided");
@@ -364,6 +367,7 @@ public class DrawoutService {
     @Transactional
     public DrawoutResponse approveByToken(String token) {
         CashDrawout drawout = requireDrawoutFromToken(token);
+        refuseCopy(drawout);
         Shift shift = shiftRepository.findById(drawout.getShiftId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Shift not found"));
         String actorId = drawoutApprovalNotifier.resolveLinkActorUserId(shift.getBusinessId());
@@ -380,6 +384,7 @@ public class DrawoutService {
     @Transactional
     public DrawoutResponse rejectByToken(String token, String reason) {
         CashDrawout drawout = requireDrawoutFromToken(token);
+        refuseCopy(drawout);
         Shift shift = shiftRepository.findById(drawout.getShiftId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Shift not found"));
         String actorId = drawoutApprovalNotifier.resolveLinkActorUserId(shift.getBusinessId());
@@ -399,6 +404,18 @@ public class DrawoutService {
      * own; their shift does. Checked before anything else, so a drawout of another business answers
      * the same "not found" whatever its state, and nothing about it is touched or revealed.
      */
+    /**
+     * Copies of drawouts from the other side of desktop sync are read-only:
+     * acting on one here would move cash or post an expense on the side that
+     * does not own the shift (ADR 0072).
+     */
+    private static void refuseCopy(CashDrawout drawout) {
+        if (drawout.isMirrored()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This drawout belongs to another till or the online shop. Approve, reject or void it there.");
+        }
+    }
+
     private CashDrawout requireOwnDrawout(String businessId, String drawoutId) {
         CashDrawout drawout = cashDrawoutRepository.findById(drawoutId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Drawout not found"));
@@ -434,6 +451,7 @@ public class DrawoutService {
         }
 
         return allPending.stream()
+                .filter(d -> !d.isMirrored())
                 .map(d -> toDrawoutResponse(d, businessId))
                 .toList();
     }
@@ -658,6 +676,7 @@ public class DrawoutService {
     public boolean classifyDrawoutAsExpense(
             String businessId, String drawoutId, String categoryCode, String userId) {
         CashDrawout drawout = requireOwnDrawout(businessId, drawoutId);
+        refuseCopy(drawout);
         Shift shift = shiftRepository.findByIdAndBusinessId(drawout.getShiftId(), businessId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Shift not found"));
         if (!SalesConstants.DRAWOUT_STATUS_APPROVED.equals(drawout.getStatus())) {

@@ -124,7 +124,10 @@ public class SupplyReceiptQueryService {
             BigDecimal grand = inv.getGrandTotal()
                     .add(extras)
                     .setScale(2, RoundingMode.HALF_UP);
+            // Payments recorded on this side, plus (desktop till) what was paid
+            // online — the till does not hold online payment rows (ADR 0071).
             BigDecimal paid = nz(allocationRepository.sumAmountBySupplierInvoiceId(inv.getId()))
+                    .add(nz(inv.getCloudAmountPaid()))
                     .setScale(2, RoundingMode.HALF_UP);
             BigDecimal open = grand.subtract(paid).setScale(2, RoundingMode.HALF_UP);
             String status = paymentStatus(open, paid);

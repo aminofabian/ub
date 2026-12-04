@@ -81,7 +81,8 @@ public class DesktopSyncTriggerController {
             ? 0
             : saleRepository.countByBusinessIdAndCloudSyncedAtIsNull(id);
         return new SyncSummary(
-            h.connected(), pending, h.lastFlushAt(), h.lastOkAt(), h.sessionExpired(), h.lastError());
+            h.connected(), pending, h.lastFlushAt(), h.lastOkAt(), h.sessionExpired(), h.lastError(),
+            h.problem());
     }
 
     public record SyncSummary(
@@ -90,7 +91,9 @@ public class DesktopSyncTriggerController {
         long lastFlushAt,
         long lastOkAt,
         boolean sessionExpired,
-        String lastError
+        String lastError,
+        /** Refused records, in cashier wording; null when there are none. */
+        String problem
     ) {}
 
     /** Live progress of the background product-photo download. */

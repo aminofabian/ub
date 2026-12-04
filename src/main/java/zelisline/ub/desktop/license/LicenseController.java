@@ -37,6 +37,7 @@ public class LicenseController {
     private final BusinessRepository businessRepository;
     private final DesktopSetupService desktopSetupService;
     private final DesktopLicenseKeySyncer licenseKeySyncer;
+    private final DesktopLicenseInstaller licenseInstaller;
 
     /**
      * Current license state. The frontend calls this on every page load
@@ -67,59 +68,7 @@ public class LicenseController {
     @PostMapping
     @ResponseStatus(HttpStatus.OK)
     public LicenseStatus renew(@Valid @RequestBody LicenseRenewRequest request) {
-        String businessId = desktopSetupService.getDesktopBusinessId();
-        if (businessId.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                    "Business not configured");
-        }
-
-        Business business = businessRepository.findByIdAndDeletedAtIsNull(businessId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
-                        "Business not found"));
-
-        LicensePayload payload = licenseService.decodeAndVerify(request.token());
-        if (payload == null) {
-            // The till may not have synced the console's signing key yet (e.g.
-            // the issuer key was just rotated). Pull it once — short timeouts,
-            // never raises — and re-verify before giving up.
-            licenseKeySyncer.syncNow();
-            payload = licenseService.decodeAndVerify(request.token());
-        }
-        if (payload == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "Invalid license key — signature verification failed. "
-                            + "Make sure you pasted the entire token.");
-        }
-
-        // Verify the full license (business name, machine binding, expiry)
-        // BEFORE persisting — a token for another machine must never be
-        // stored, or the till would flip read-only with a confusing message.
-        LicenseStatus status = licenseService.checkStatus(
-                request.token().trim(), business.getName());
-        if ("invalid".equals(status.state())) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, status.message());
-        }
-
-        // Store the new token in business settings
-        String settings = business.getSettings();
-        try {
-            com.fasterxml.jackson.databind.ObjectMapper json =
-                    new com.fasterxml.jackson.databind.ObjectMapper();
-            com.fasterxml.jackson.databind.node.ObjectNode root =
-                    (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(settings);
-            com.fasterxml.jackson.databind.node.ObjectNode desktopNode =
-                    root.withObject("/desktop");
-            desktopNode.put("licenseKey", request.token().trim());
-            business.setSettings(json.writeValueAsString(root));
-            businessRepository.save(business);
-        } catch (Exception e) {
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
-                    "Failed to store license key: " + e.getMessage(), e);
-        }
-
-        return withVerificationDetails(
-            licenseService.checkStatus(request.token().trim(), business.getName())
-        );
+        return withVerificationDetails(licenseInstaller.install(request.token()));
     }
 
     /**

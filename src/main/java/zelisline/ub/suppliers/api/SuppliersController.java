@@ -60,6 +60,7 @@ public class SuppliersController {
     private final TenantSupplierPortalInviteService tenantSupplierPortalInviteService;
     private final SupplierPayoutPhoneVerificationService payoutPhoneVerificationService;
     private final SupplierConnectionVisibilityService supplierConnectionVisibilityService;
+    private final zelisline.ub.catalog.application.DepartmentScopeService departmentScopeService;
 
     @PostMapping("/duplicate-check")
     @PreAuthorize("hasPermission(null, 'suppliers.write')")
@@ -81,11 +82,15 @@ public class SuppliersController {
             Pageable pageable,
             HttpServletRequest request) {
         CurrentTenantUser.require(request);
+        // A person limited to departments sees the suppliers of those departments, whatever the app asked (ADR 0070).
+        List<String> departments = departmentScopeService.currentScope()
+                .map(scope -> (List<String>) List.copyOf(scope))
+                .orElse(itemTypeIds);
         return supplierService.listSuppliers(
                 TenantRequestIds.resolveBusinessId(request),
                 search,
                 status,
-                itemTypeIds,
+                departments,
                 pageable);
     }
 
@@ -222,8 +227,14 @@ public class SuppliersController {
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
-        return itemSupplierLinkService.listLinksForSupplier(
+        List<SupplierItemLinkResponse> links = itemSupplierLinkService.listLinksForSupplier(
                 TenantRequestIds.resolveBusinessId(request), supplierId, branchId);
+        // Only the products of the caller's departments (ADR 0070).
+        return departmentScopeService.currentScope()
+                .map(scope -> links.stream()
+                        .filter(link -> zelisline.ub.catalog.application.DepartmentScopeService.inScope(scope, link.itemTypeId()))
+                        .toList())
+                .orElse(links);
     }
 
     @GetMapping("/{supplierId}/purchase-history")

@@ -7,6 +7,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,6 +33,8 @@ import zelisline.ub.credits.repository.CustomerPhoneRepository;
 import zelisline.ub.credits.repository.CustomerRepository;
 import zelisline.ub.desktop.api.dto.CloudSalesSnapshot;
 import zelisline.ub.desktop.api.dto.MasterDataSnapshot;
+import zelisline.ub.desktop.api.dto.SupplierInvoicePaymentsRequest;
+import zelisline.ub.desktop.api.dto.SupplierInvoicePaymentsSnapshot;
 import zelisline.ub.desktop.api.dto.SupplySyncSnapshot;
 import zelisline.ub.desktop.api.dto.WebOrderSyncSnapshot;
 import zelisline.ub.identity.repository.UserRepository;
@@ -117,6 +120,16 @@ public class DesktopSyncPullService {
     private static final int MOVEMENTS_PAGE_SIZE = 500;
     /** Safety cap on pull pagination so a pathological cursor cannot loop forever. */
     private static final int MAX_PULL_PAGES = 200;
+    /** How far back the startup repair pass re-pulls supplies. */
+    static final java.time.Duration SUPPLIES_REPAIR_WINDOW = java.time.Duration.ofDays(30);
+    /** Supplier bills whose online paid total the till keeps current. */
+    static final java.time.Period SUPPLIER_PAYMENTS_WINDOW = java.time.Period.ofDays(180);
+    /** Minimum gap between supplier-payment refreshes. */
+    static final java.time.Duration SUPPLIER_PAYMENTS_MIN_INTERVAL = java.time.Duration.ofMinutes(5);
+    /** How far back the startup repair pass re-pulls cloud sales. */
+    static final java.time.Duration REPAIR_WINDOW = java.time.Duration.ofDays(3);
+    /** Minimum gap between master-data refreshes triggered by the sales pull. */
+    static final java.time.Duration MASTER_REFRESH_MIN_INTERVAL = java.time.Duration.ofMinutes(10);
 
     private final BusinessRepository businessRepository;
     private final BranchRepository branchRepository;
@@ -170,7 +183,9 @@ public class DesktopSyncPullService {
         int suppliers
     ) {}
 
-    public PullResult pullMasterData() {
+    // synchronized: the full sync and the sales pull can both trigger it.
+    public synchronized PullResult pullMasterData() {
+        java.time.Instant startedAt = java.time.Instant.now();
         String localId = desktopBusinessId == null ? "" : desktopBusinessId.trim();
         CloudSyncSession.Session mapping = cloudSyncSession.load().orElse(null);
         if (mapping == null || localId.isEmpty()) {
@@ -200,6 +215,7 @@ public class DesktopSyncPullService {
         mediaSyncService.rehostAsync(localId, outcome.pendingImages(), outcome.pendingBranding());
         cloudSyncSession.persistStaffIds(fetch.session(), outcome.staffIds());
 
+        lastMasterDataOkStartedAt = startedAt;
         PullResult result = outcome.result();
         log.info(
             "[DesktopSync] pull refresh: {} branch(es), {} category(ies), {} item(s), {} tax rate(s), {} staff, {} image(s)",
@@ -226,6 +242,36 @@ public class DesktopSyncPullService {
      * @return number of new sales mirrored into the local database
      */
     public int pullCloudSales() {
+        return pullCloudSales(null);
+    }
+
+    /**
+     * Startup repair pass: pull the last {@link #REPAIR_WINDOW} again, even if
+     * the cursor is past it. Re-pulled sales already on the till get any lines
+     * an older pull dropped, and cloud sales uploaded late (another till or an
+     * offline web POS catching up, with an older {@code soldAt}) are picked up.
+     * The stored cursor never moves backwards.
+     */
+    public int repairRecentCloudSales() {
+        return pullCloudSales(java.time.Instant.now().minus(REPAIR_WINDOW));
+    }
+
+    /** One sales pull at a time: the quick web-sales poll and the full flush both call it. */
+    private final java.util.concurrent.locks.ReentrantLock salesPullLock =
+        new java.util.concurrent.locks.ReentrantLock();
+
+    private int pullCloudSales(java.time.Instant repairFrom) {
+        if (!salesPullLock.tryLock()) {
+            return 0; // another pull is running; it will bring the same sales
+        }
+        try {
+            return doPullCloudSales(repairFrom);
+        } finally {
+            salesPullLock.unlock();
+        }
+    }
+
+    private int doPullCloudSales(java.time.Instant repairFrom) {
         String localId = desktopBusinessId == null ? "" : desktopBusinessId.trim();
         CloudSyncSession.Session mapping = cloudSyncSession.load().orElse(null);
         if (mapping == null || localId.isEmpty()) {
@@ -235,9 +281,12 @@ public class DesktopSyncPullService {
             );
         }
 
-        java.time.Instant cursor = mapping.lastSalesPullAt() != null
+        java.time.Instant saved = mapping.lastSalesPullAt() != null
             ? mapping.lastSalesPullAt()
             : java.time.Instant.EPOCH;
+        java.time.Instant cursor = repairFrom != null && repairFrom.isBefore(saved)
+            ? repairFrom
+            : saved;
         RestClient client = restClientBuilder.baseUrl(mapping.origin()).build();
 
         // A till that was offline for a while can have many pages of cloud sales
@@ -251,14 +300,19 @@ public class DesktopSyncPullService {
                     MAX_PULL_PAGES);
                 break;
             }
+            java.time.Instant pageFetchedAt = java.time.Instant.now();
             CloudSalesSnapshot snapshot = fetchSales(client, mapping, cursor);
             List<CloudSalesSnapshot.CloudSaleData> sales = snapshot.sales();
             if (sales == null || sales.isEmpty()) {
                 break;
             }
 
+            // New products, branches or staff made online since the last
+            // master-data sync: fetch them first so the sales keep their lines.
+            refreshMasterDataIfMissing(localId, sales);
+
             Integer inserted = transactionTemplate.execute(status ->
-                upsertCloudSales(localId, snapshot));
+                upsertCloudSales(localId, snapshot, pageFetchedAt));
             if (inserted == null) {
                 throw new ResponseStatusException(
                     HttpStatus.INTERNAL_SERVER_ERROR,
@@ -276,7 +330,10 @@ public class DesktopSyncPullService {
                 .orElse(null);
             if (newest != null && newest.isAfter(cursor)) {
                 cursor = newest;
-                cloudSyncSession.persistLastSalesPullAt(mapping, cursor);
+                if (cursor.isAfter(saved)) {
+                    cloudSyncSession.persistLastSalesPullAt(mapping, cursor);
+                    saved = cursor;
+                }
             }
 
             if (sales.size() < SALES_PAGE_SIZE) {
@@ -304,6 +361,19 @@ public class DesktopSyncPullService {
      * @return number of new supply sessions mirrored into the local database
      */
     public int pullSupplies() {
+        return pullSupplies(null);
+    }
+
+    /**
+     * Startup repair pass for supplies: re-pull the last {@link #SUPPLIES_REPAIR_WINDOW}
+     * so bills mirrored by older builds get their real creation time and
+     * current status. The stored cursor never moves backwards.
+     */
+    public int repairRecentSupplies() {
+        return pullSupplies(java.time.Instant.now().minus(SUPPLIES_REPAIR_WINDOW));
+    }
+
+    private int pullSupplies(java.time.Instant repairFrom) {
         String localId = desktopBusinessId == null ? "" : desktopBusinessId.trim();
         CloudSyncSession.Session mapping = cloudSyncSession.load().orElse(null);
         if (mapping == null || localId.isEmpty()) {
@@ -313,9 +383,12 @@ public class DesktopSyncPullService {
             );
         }
 
-        java.time.Instant cursor = mapping.lastSuppliesPullAt() != null
+        java.time.Instant savedSupplies = mapping.lastSuppliesPullAt() != null
             ? mapping.lastSuppliesPullAt()
             : java.time.Instant.EPOCH;
+        java.time.Instant cursor = repairFrom != null && repairFrom.isBefore(savedSupplies)
+            ? repairFrom
+            : savedSupplies;
         RestClient client = restClientBuilder.baseUrl(mapping.origin()).build();
 
         int total = 0;
@@ -349,7 +422,10 @@ public class DesktopSyncPullService {
                 .orElse(null);
             if (newest != null && newest.isAfter(cursor)) {
                 cursor = newest;
-                cloudSyncSession.persistLastSuppliesPullAt(mapping, cursor);
+                if (cursor.isAfter(savedSupplies)) {
+                    cloudSyncSession.persistLastSuppliesPullAt(mapping, cursor);
+                    savedSupplies = cursor;
+                }
             }
 
             if (supplies.size() < SALES_PAGE_SIZE) {
@@ -430,6 +506,7 @@ public class DesktopSyncPullService {
         int inserted = 0;
         for (SupplySyncSnapshot.SupplyData data : supplies) {
             if (rawPurchaseSessionRepository.findByIdAndBusinessId(data.sessionId(), localId).isPresent()) {
+                refreshMirroredInvoice(localId, data);
                 continue;
             }
             try {
@@ -450,6 +527,45 @@ public class DesktopSyncPullService {
             }
         }
         return inserted;
+    }
+
+    /**
+     * A supply already on the till was edited online (status, totals, due
+     * date) or was mirrored by an older build without its creation time:
+     * bring the till's copy of the bill in line. Lines are left as they are.
+     */
+    private void refreshMirroredInvoice(String localId, SupplySyncSnapshot.SupplyData data) {
+        SupplySyncSnapshot.InvoiceData remote = data.invoice();
+        if (remote == null) {
+            return;
+        }
+        SupplierInvoice local = supplierInvoiceRepository.findById(remote.id())
+            .filter(i -> localId.equals(i.getBusinessId()))
+            .orElse(null);
+        if (local == null) {
+            return;
+        }
+        boolean changed = !java.util.Objects.equals(local.getStatus(), remote.status())
+            || !bdEquals(local.getGrandTotal(), remote.grandTotal())
+            || !bdEquals(local.getSubtotal(), remote.subtotal())
+            || !bdEquals(local.getTaxTotal(), remote.taxTotal())
+            || !java.util.Objects.equals(local.getDueDate(), remote.dueDate());
+        if (changed) {
+            local.setStatus(remote.status());
+            local.setSubtotal(remote.subtotal());
+            local.setTaxTotal(remote.taxTotal());
+            local.setGrandTotal(remote.grandTotal());
+            local.setDueDate(remote.dueDate());
+            supplierInvoiceRepository.save(local);
+        }
+        // Keep the earlier time. A bill mirrored from the online shop was
+        // stamped when it was pulled (later than its real time); a bill this
+        // till created and uploaded may carry the upload time online (later
+        // than the till's). Earlier is right in both cases.
+        if (remote.createdAt() != null
+                && (local.getCreatedAt() == null || remote.createdAt().isBefore(local.getCreatedAt()))) {
+            supplierInvoiceRepository.updateCreatedAt(localId, local.getId(), remote.createdAt());
+        }
     }
 
     /** Insert one cloud supply session (lines + invoice) as a till-local mirror. */
@@ -524,6 +640,12 @@ public class DesktopSyncPullService {
             invoice.setStatus(data.invoice().status());
             invoice.setNotes(data.invoice().notes());
             invoice.setGoodsReceiptId(null);
+            // Keep the online creation time: the supplies list groups "today"
+            // by it, and a mirror stamped at pull time put every bill pulled
+            // after an outage under the wrong day.
+            if (data.invoice().createdAt() != null) {
+                invoice.setCreatedAt(data.invoice().createdAt());
+            }
             supplierInvoiceRepository.save(invoice);
 
             if (data.invoice().lines() != null) {
@@ -1255,7 +1377,8 @@ public class DesktopSyncPullService {
      * Insert cloud sales that don't exist locally yet. Runs in the caller's
      * transaction. Returns the number of newly inserted sales.
      */
-    private Integer upsertCloudSales(String localId, CloudSalesSnapshot snapshot) {
+    private Integer upsertCloudSales(
+            String localId, CloudSalesSnapshot snapshot, java.time.Instant pageFetchedAt) {
         String fallbackUser = userRepository
             .findIdsByBusinessIdAndDeletedAtIsNull(localId)
             .stream()
@@ -1272,11 +1395,19 @@ public class DesktopSyncPullService {
         }
         int inserted = 0;
         for (CloudSalesSnapshot.CloudSaleData data : snapshot.sales()) {
-            if (saleRepository.findByIdAndBusinessId(data.id(), localId).isPresent()) {
+            Sale existing = saleRepository.findByIdAndBusinessId(data.id(), localId).orElse(null);
+            if (existing != null) {
+                // Synced sales only: mirrored cloud sales, and the till's own
+                // uploads (the cloud keeps their line ids, so nothing is
+                // added to them). Unsent till sales are never touched.
+                if (existing.getCloudSyncedAt() != null) {
+                    fillMissingLines(existing, data);
+                }
                 continue;
             }
-            insertCloudSale(localId, data, fallbackUser);
-            inserted++;
+            if (insertCloudSale(localId, data, fallbackUser, pageFetchedAt)) {
+                inserted++;
+            }
         }
         return inserted;
     }
@@ -1394,18 +1525,28 @@ public class DesktopSyncPullService {
         return false;
     }
 
-    private void insertCloudSale(
+    private boolean insertCloudSale(
             String localId,
             CloudSalesSnapshot.CloudSaleData data,
-            String fallbackUser) {
+            String fallbackUser,
+            java.time.Instant pageFetchedAt) {
         // sales.branch_id / shifts.branch_id are NOT NULL FKs to branches the
-        // till mirrors during master-data sync. A sale at a branch the till
-        // hasn't seen yet fails loudly (the cursor doesn't advance, so it
-        // retries after the next master-data refresh) instead of tripping an
-        // obscure FK error that wedges the whole pull.
+        // till mirrors during master-data sync.
         if (branchRepository
             .findByIdAndBusinessIdAndDeletedAtIsNull(data.branchId(), localId)
             .isEmpty()) {
+            if (masterDataLoadedSince(pageFetchedAt)) {
+                // Branches were reloaded successfully after this page was
+                // fetched and this one is still missing, so it is gone online.
+                // Skip this one sale: failing the page would stop every newer
+                // sale too.
+                log.warn("[DesktopSync] skipping cloud sale {}: its branch {} is not on this till",
+                    data.id(), data.branchId());
+                return false;
+            }
+            // Master data could not be refreshed: fail the page so the cursor
+            // stays put and the sale is retried after the next refresh, rather
+            // than being skipped for good.
             throw new ResponseStatusException(
                 HttpStatus.CONFLICT,
                 "A cloud sale (" + data.id() + ") is at a branch this till hasn't "
@@ -1441,6 +1582,10 @@ public class DesktopSyncPullService {
                 created.setId(data.shiftId());
                 created.setBusinessId(localId);
                 created.setBranchId(data.branchId());
+                // Marks it as a copy of an online shift: never uploaded, never
+                // picked as this till's shift (ADR 0072). The shift pull fills
+                // in its real figures.
+                created.setTillDeviceKey(DesktopSyncPushService.ONLINE_SHIFT_KEY_PREFIX + "shared");
                 created.setOpenedBy(soldBy);
                 created.setStatus(SalesConstants.SHIFT_STATUS_CLOSED);
                 created.setOpeningCash(java.math.BigDecimal.ZERO);
@@ -1452,7 +1597,11 @@ public class DesktopSyncPullService {
                 created.setCloudSyncedAt(java.time.Instant.now());
                 return created;
             });
+        boolean newPlaceholder = shift.getVersion() == 0 && shift.getUpdatedAt() == null;
         shiftRepository.save(shift);
+        if (newPlaceholder) {
+            shiftRepository.alignUploadMarker(shift.getId());
+        }
 
         Sale sale = new Sale();
         sale.setId(data.id());
@@ -1494,46 +1643,12 @@ public class DesktopSyncPullService {
             : data.refundedTotal());
         sale.setCloudSyncedAt(java.time.Instant.now());
         saleRepository.save(sale);
+        // In step as of its own insert, so it never counts as changed here.
+        saleRepository.alignUploadMarker(sale.getId());
 
         if (data.items() != null) {
             for (CloudSalesSnapshot.CloudSaleItemData itemData : data.items()) {
-                // Lines referencing items this till hasn't mirrored yet are
-                // skipped (the sale row itself keeps the correct total).
-                if (itemData.itemId() == null
-                    || itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull(
-                        itemData.itemId(), localId).isEmpty()) {
-                    log.debug("[DesktopSync] skipping line {} of sale {} (item not on this till)",
-                        itemData.lineIndex(), data.id());
-                    continue;
-                }
-                SaleItem item = new SaleItem();
-                item.setId(itemData.id());
-                item.setSaleId(sale.getId());
-                item.setLineIndex(itemData.lineIndex());
-                item.setLineKind(itemData.lineKind() == null
-                    ? SaleLineKinds.ITEM
-                    : itemData.lineKind());
-                item.setLineLabel(itemData.lineLabel());
-                item.setDisplayName(itemData.displayName());
-                item.setItemId(itemData.itemId());
-                item.setBatchId(null);
-                item.setQuantity(itemData.quantity());
-                item.setUnitPrice(itemData.unitPrice());
-                item.setLineTotal(itemData.lineTotal());
-                item.setUnitCost(itemData.unitCost());
-                item.setCostTotal(itemData.costTotal());
-                item.setProfit(itemData.profit());
-                item.setRegularUnitPrice(itemData.regularUnitPrice());
-                item.setDiscountAmount(itemData.discountAmount());
-                item.setDiscountId(itemData.discountId());
-                item.setDiscountName(itemData.discountName());
-                // Tax breakdown rides along so cloud-originated sales carry VAT on the till too.
-                item.setTaxCode(itemData.taxCode());
-                item.setTaxRatePercent(itemData.taxRatePercent());
-                item.setTaxAmount(itemData.taxAmount() == null
-                    ? java.math.BigDecimal.ZERO
-                    : itemData.taxAmount());
-                saleItemRepository.save(item);
+                saleItemRepository.save(toSaleItem(localId, sale.getId(), itemData));
             }
         }
 
@@ -1548,6 +1663,590 @@ public class DesktopSyncPullService {
                 payment.setSortOrder(paymentData.sortOrder());
                 salePaymentRepository.save(payment);
             }
+        }
+        return true;
+    }
+
+    /**
+     * A cloud sale line as stored on the till. A line whose product is not on
+     * the till even after the master-data refresh keeps its name, quantity and
+     * total with no product link, rather than being dropped — a dropped line
+     * made the sale vanish from the till's activity feed and revenue.
+     */
+    private SaleItem toSaleItem(String localId, String saleId, CloudSalesSnapshot.CloudSaleItemData itemData) {
+        SaleItem item = new SaleItem();
+        item.setId(itemData.id());
+        item.setSaleId(saleId);
+        item.setLineIndex(itemData.lineIndex());
+        item.setLineKind(itemData.lineKind() == null
+            ? SaleLineKinds.ITEM
+            : itemData.lineKind());
+        item.setLineLabel(itemData.lineLabel());
+        item.setDisplayName(itemData.displayName());
+        item.setItemId(knownItem(localId, itemData.itemId()));
+        item.setBatchId(null);
+        item.setQuantity(itemData.quantity());
+        item.setUnitPrice(itemData.unitPrice());
+        item.setLineTotal(itemData.lineTotal());
+        item.setUnitCost(itemData.unitCost());
+        item.setCostTotal(itemData.costTotal());
+        item.setProfit(itemData.profit());
+        item.setRegularUnitPrice(itemData.regularUnitPrice());
+        item.setDiscountAmount(itemData.discountAmount());
+        item.setDiscountId(itemData.discountId());
+        item.setDiscountName(itemData.discountName());
+        // Tax breakdown rides along so cloud-originated sales carry VAT on the till too.
+        item.setTaxCode(itemData.taxCode());
+        item.setTaxRatePercent(itemData.taxRatePercent());
+        item.setTaxAmount(itemData.taxAmount() == null
+            ? java.math.BigDecimal.ZERO
+            : itemData.taxAmount());
+        return item;
+    }
+
+    private String knownItem(String localId, String itemId) {
+        if (itemId == null) {
+            return null;
+        }
+        return itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull(itemId, localId).isPresent()
+            ? itemId
+            : null;
+    }
+
+    /** Add lines an older pull dropped (it skipped lines for products the till did not have yet). */
+    private void fillMissingLines(Sale sale, CloudSalesSnapshot.CloudSaleData data) {
+        if (data.items() == null || data.items().isEmpty()) {
+            return;
+        }
+        java.util.Map<String, SaleItem> have = saleItemRepository.findBySaleIdOrderByLineIndexAsc(sale.getId())
+            .stream()
+            .collect(java.util.stream.Collectors.toMap(SaleItem::getId, x -> x, (a, b) -> a));
+        int added = 0;
+        for (CloudSalesSnapshot.CloudSaleItemData itemData : data.items()) {
+            if (itemData.id() == null) {
+                continue;
+            }
+            SaleItem local = have.get(itemData.id());
+            if (local != null) {
+                // Saved earlier without its product (not on the till then):
+                // link it now that the product has arrived.
+                if (local.getItemId() == null && itemData.itemId() != null) {
+                    String known = knownItem(sale.getBusinessId(), itemData.itemId());
+                    if (known != null) {
+                        local.setItemId(known);
+                        saleItemRepository.save(local);
+                        added++;
+                    }
+                }
+                continue;
+            }
+            saleItemRepository.save(toSaleItem(sale.getBusinessId(), sale.getId(), itemData));
+            added++;
+        }
+        if (added > 0) {
+            log.info("[DesktopSync] filled or relinked {} line(s) of cloud sale {}", added, sale.getId());
+        }
+    }
+
+    // ── Changed online sales (ADR 0072) ───────────────────────────────────
+
+    /** Where the changed-sales pull resumes; in memory, so a restart looks back {@link #CHANGED_SALES_FIRST_WINDOW}. */
+    private volatile java.time.Instant changedSalesCursor;
+    static final java.time.Duration CHANGED_SALES_FIRST_WINDOW = java.time.Duration.ofHours(36);
+
+    /**
+     * Bring this till's copies of online sales up to date when they change
+     * online after being pulled: payment corrections (cash → M-Pesa, credit),
+     * voids and refunds. Only copies are touched (the sale's shift is a copy
+     * of an online shift); this till's own sales are its source of truth.
+     *
+     * @return number of copies updated
+     */
+    public int pullChangedCloudSales() {
+        String localId = desktopBusinessId == null ? "" : desktopBusinessId.trim();
+        CloudSyncSession.Session mapping = cloudSyncSession.load().orElse(null);
+        if (mapping == null || localId.isEmpty()) {
+            return 0;
+        }
+        java.time.Instant since = changedSalesCursor != null
+            ? changedSalesCursor
+            : java.time.Instant.now().minus(CHANGED_SALES_FIRST_WINDOW);
+        RestClient client = restClientBuilder.baseUrl(mapping.origin()).build();
+        int updated = 0;
+        for (int page = 0; page < MAX_SHIFT_PAGES; page++) {
+            CloudSalesSnapshot snapshot = fetchChangedSales(client, mapping, since);
+            List<CloudSalesSnapshot.CloudSaleData> rows = snapshot.sales() == null ? List.of() : snapshot.sales();
+            Integer n = transactionTemplate.execute(status -> {
+                int c = 0;
+                for (CloudSalesSnapshot.CloudSaleData d : rows) {
+                    if (updateOnlineSaleCopy(localId, d)) {
+                        c++;
+                    }
+                }
+                return c;
+            });
+            updated += n == null ? 0 : n;
+            java.time.Instant newest = rows.stream()
+                .map(CloudSalesSnapshot.CloudSaleData::updatedAt)
+                .filter(java.util.Objects::nonNull)
+                .max(java.time.Instant::compareTo)
+                .orElse(null);
+            if (rows.size() < SALES_PAGE_SIZE || newest == null || !newest.isAfter(since)) {
+                if (newest != null && newest.isAfter(since)) {
+                    since = newest;
+                }
+                break; // short page, or a full page that cannot move the cursor
+            }
+            since = newest;
+        }
+        changedSalesCursor = since;
+        if (updated > 0) {
+            log.info("[DesktopSync] changed online sales: {} copy(ies) updated", updated);
+        }
+        return updated;
+    }
+
+    private boolean updateOnlineSaleCopy(String localId, CloudSalesSnapshot.CloudSaleData d) {
+        if (d == null || d.id() == null) {
+            return false;
+        }
+        Sale sale = saleRepository.findByIdAndBusinessId(d.id(), localId).orElse(null);
+        if (sale == null) {
+            return false; // not here yet: the new-sales pull brings it
+        }
+        Shift shift = shiftRepository.findByIdAndBusinessId(sale.getShiftId(), localId).orElse(null);
+        if (shift == null || !DesktopSyncPushService.isOnlineShiftCopy(shift)) {
+            return false; // this till's own sale
+        }
+        boolean changed = false;
+        if (!java.util.Objects.equals(sale.getStatus(), d.status()) && d.status() != null) {
+            sale.setStatus(d.status());
+            changed = true;
+        }
+        if (!java.util.Objects.equals(sale.getVoidedAt(), d.voidedAt())) {
+            sale.setVoidedAt(d.voidedAt());
+            sale.setVoidNotes(d.voidNotes());
+            changed = true;
+        }
+        if (d.refundedTotal() != null && !bdEquals(sale.getRefundedTotal(), d.refundedTotal())) {
+            sale.setRefundedTotal(d.refundedTotal());
+            changed = true;
+        }
+        if (!bdEquals(sale.getCashReceived(), d.cashReceived())) {
+            sale.setCashReceived(d.cashReceived());
+            changed = true;
+        }
+        if (d.payments() != null && paymentsDiffer(sale.getId(), d.payments())) {
+            salePaymentRepository.deleteBySaleId(sale.getId());
+            salePaymentRepository.flush();
+            for (CloudSalesSnapshot.CloudSalePaymentData p : d.payments()) {
+                SalePayment payment = new SalePayment();
+                payment.setId(p.id());
+                payment.setSaleId(sale.getId());
+                payment.setMethod(p.method());
+                payment.setAmount(p.amount());
+                payment.setReference(p.reference());
+                payment.setSortOrder(p.sortOrder());
+                salePaymentRepository.save(payment);
+            }
+            changed = true;
+        }
+        fillMissingLines(sale, d);
+        if (!changed) {
+            return false;
+        }
+        saleRepository.save(sale);
+        saleRepository.alignUploadMarker(sale.getId());
+        return true;
+    }
+
+    private boolean paymentsDiffer(String saleId, List<CloudSalesSnapshot.CloudSalePaymentData> incoming) {
+        List<SalePayment> current = salePaymentRepository.findBySaleIdOrderBySortOrderAsc(saleId);
+        List<CloudSalesSnapshot.CloudSalePaymentData> sorted = incoming.stream()
+            .sorted(java.util.Comparator.comparingInt(CloudSalesSnapshot.CloudSalePaymentData::sortOrder))
+            .toList();
+        if (current.size() != sorted.size()) {
+            return true;
+        }
+        for (int i = 0; i < sorted.size(); i++) {
+            SalePayment a = current.get(i);
+            CloudSalesSnapshot.CloudSalePaymentData b = sorted.get(i);
+            if (!java.util.Objects.equals(a.getMethod(), b.method())
+                    || !bdEquals(a.getAmount(), b.amount())
+                    || !java.util.Objects.equals(blankAsNull(a.getReference()), blankAsNull(b.reference()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String blankAsNull(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
+    }
+
+    private CloudSalesSnapshot fetchChangedSales(
+            RestClient client, CloudSyncSession.Session mapping, java.time.Instant since) {
+        java.util.function.Function<CloudSyncSession.Session, CloudSalesSnapshot> call = session -> {
+            CloudSalesSnapshot body = client
+                .get()
+                .uri(uriBuilder -> uriBuilder
+                    .path("/api/v1/desktop/sync/sales/changed")
+                    .queryParam("since", since.toString())
+                    .build())
+                .header("Authorization", "Bearer " + session.accessToken())
+                .header("X-Tenant-Id", session.cloudBusinessId())
+                .accept(MediaType.APPLICATION_JSON)
+                .retrieve()
+                .body(CloudSalesSnapshot.class);
+            return body == null ? new CloudSalesSnapshot(List.of(), List.of()) : body;
+        };
+        try {
+            return call.apply(mapping);
+        } catch (Exception e) {
+            if (!isUnauthorized(e)) {
+                throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY, "Could not download changed sales (" + e.getMessage() + ")");
+            }
+            CloudSyncSession.Session refreshed = cloudSyncSession.refresh(client, mapping).orElse(null);
+            if (refreshed == null) {
+                throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Your online-shop session has expired — open Settings → Sync to reconnect");
+            }
+            try {
+                return call.apply(refreshed);
+            } catch (Exception e2) {
+                throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY, "Could not download changed sales (" + e2.getMessage() + ")");
+            }
+        }
+    }
+
+    // ── Online shifts (ADR 0072) ──────────────────────────────────────────
+
+    /** Local status for a shift that is open online: no "open shift" lookup on the till matches it. */
+    public static final String SHIFT_STATUS_OPEN_ONLINE = "open_remote";
+    /** Shifts changed online within this window are pulled each flush (stateless; no cursor). */
+    static final java.time.Duration SHIFTS_WINDOW = java.time.Duration.ofHours(36);
+    /** First pull after the app starts looks further back. */
+    static final java.time.Duration SHIFTS_FIRST_WINDOW = java.time.Duration.ofDays(7);
+    static final int SHIFTS_PAGE_SIZE = 500;
+    static final int MAX_SHIFT_PAGES = 20;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DrawoutMirrorWriter drawoutMirrorWriter;
+
+    private volatile boolean shiftsPulledOnce;
+
+    /**
+     * Pull shifts run online (web POS, other tills) with their real figures
+     * and drawouts, so the till shows them as they are instead of as zeroed
+     * placeholders. This till's own shifts are skipped. A shift open online
+     * is stored as {@link #SHIFT_STATUS_OPEN_ONLINE} with a {@code cloud:}
+     * device key, so the till never sells into it, auto-closes it or carries
+     * its float forward.
+     *
+     * @return number of online shifts stored or updated
+     */
+    public int pullCloudShifts() {
+        String localId = desktopBusinessId == null ? "" : desktopBusinessId.trim();
+        CloudSyncSession.Session mapping = cloudSyncSession.load().orElse(null);
+        if (mapping == null || localId.isEmpty()) {
+            return 0;
+        }
+        java.time.Instant since = java.time.Instant.now()
+            .minus(shiftsPulledOnce ? SHIFTS_WINDOW : SHIFTS_FIRST_WINDOW);
+        // (reassigned while paging)
+        RestClient client = restClientBuilder.baseUrl(mapping.origin()).build();
+        String fallbackUser = userRepository.findIdsByBusinessIdAndDeletedAtIsNull(localId)
+            .stream().findFirst().orElse(null);
+        int result = 0;
+        // The online shop answers 500 shifts per call, oldest change first:
+        // page forward from the last change seen until a short page.
+        for (int page = 0; page < MAX_SHIFT_PAGES; page++) {
+            zelisline.ub.desktop.api.dto.CloudShiftsSnapshot snapshot = fetchCloudShifts(client, mapping, since);
+            List<zelisline.ub.desktop.api.dto.ShiftSyncRequest.ShiftData> rows = snapshot.shifts();
+            Integer stored = transactionTemplate.execute(status -> {
+                int n = 0;
+                for (zelisline.ub.desktop.api.dto.ShiftSyncRequest.ShiftData d : rows) {
+                    if (upsertOnlineShift(localId, d, fallbackUser)) {
+                        n++;
+                    }
+                }
+                return n;
+            });
+            result += stored == null ? 0 : stored;
+            if (rows.size() < SHIFTS_PAGE_SIZE) {
+                break;
+            }
+            java.time.Instant last = rows.get(rows.size() - 1).updatedAt();
+            if (last == null || !last.isAfter(since)) {
+                break; // cannot move forward safely
+            }
+            since = last;
+        }
+        shiftsPulledOnce = true;
+        if (result > 0) {
+            log.info("[DesktopSync] shifts pull: {} online shift(s) updated from {}", result, mapping.origin());
+        }
+        return result;
+    }
+
+    private boolean upsertOnlineShift(
+            String localId,
+            zelisline.ub.desktop.api.dto.ShiftSyncRequest.ShiftData d,
+            String fallbackUser) {
+        if (d == null || d.id() == null || d.branchId() == null) {
+            return false;
+        }
+        // Hidden shifts the system runs when a shop has shifts turned off:
+        // nothing to show at the till.
+        if (d.autoManaged()) {
+            return false;
+        }
+        Shift local = shiftRepository.findByIdAndBusinessId(d.id(), localId).orElse(null);
+        if (local != null && !DesktopSyncPushService.isOnlineShiftCopy(local)) {
+            return false; // this till's own shift: the till is its source of truth
+        }
+        if (branchRepository.findByIdAndBusinessIdAndDeletedAtIsNull(d.branchId(), localId).isEmpty()) {
+            return false;
+        }
+        String openedBy = d.openedBy() != null
+            && userRepository.findByIdAndBusinessIdAndDeletedAtIsNull(d.openedBy(), localId).isPresent()
+            ? d.openedBy()
+            : fallbackUser;
+        if (openedBy == null) {
+            return false;
+        }
+        if (local == null) {
+            local = new Shift();
+            local.setId(d.id());
+            local.setBusinessId(localId);
+        }
+        String key = DesktopSyncPushService.ONLINE_SHIFT_KEY_PREFIX
+            + (d.tillDeviceKey() == null || d.tillDeviceKey().isBlank() ? "shared" : d.tillDeviceKey());
+        local.setTillDeviceKey(key.length() > 64 ? key.substring(0, 64) : key);
+        local.setBranchId(d.branchId());
+        local.setStatus(SalesConstants.SHIFT_STATUS_OPEN.equals(d.status())
+            ? SHIFT_STATUS_OPEN_ONLINE
+            : d.status());
+        local.setOpenedBy(openedBy);
+        local.setOpeningCash(d.openingCash() == null ? java.math.BigDecimal.ZERO : d.openingCash());
+        local.setExpectedClosingCash(d.expectedClosingCash() == null
+            ? java.math.BigDecimal.ZERO : d.expectedClosingCash());
+        local.setCountedClosingCash(d.countedClosingCash());
+        local.setClosingVariance(d.closingVariance());
+        if (d.cashTakenOut() != null) {
+            local.setCashTakenOut(d.cashTakenOut());
+        }
+        local.setOpeningNotes(d.openingNotes());
+        local.setClosingNotes(d.closingNotes());
+        local.setVarianceReason(d.varianceReason());
+        local.setBlindClosing(d.blindClosing());
+        local.setAutoManaged(false); // never let the till's auto-shift job touch a copy
+        local.setOpenedAt(d.openedAt() == null ? java.time.Instant.now() : d.openedAt());
+        local.setClosedAt(d.closedAt());
+        local.setCloudSyncedAt(java.time.Instant.now());
+        shiftRepository.save(local);
+        shiftRepository.alignUploadMarker(local.getId());
+        if (drawoutMirrorWriter != null) {
+            drawoutMirrorWriter.upsert(localId, local, d.drawouts());
+        }
+        return true;
+    }
+
+    private zelisline.ub.desktop.api.dto.CloudShiftsSnapshot fetchCloudShifts(
+            RestClient client, CloudSyncSession.Session mapping, java.time.Instant since) {
+        java.util.function.Function<CloudSyncSession.Session, zelisline.ub.desktop.api.dto.CloudShiftsSnapshot> call =
+            session -> {
+                zelisline.ub.desktop.api.dto.CloudShiftsSnapshot body = client
+                    .get()
+                    .uri(uriBuilder -> uriBuilder
+                        .path("/api/v1/desktop/sync/shifts")
+                        .queryParam("since", since.toString())
+                        .build())
+                    .header("Authorization", "Bearer " + session.accessToken())
+                    .header("X-Tenant-Id", session.cloudBusinessId())
+                    .accept(MediaType.APPLICATION_JSON)
+                    .retrieve()
+                    .body(zelisline.ub.desktop.api.dto.CloudShiftsSnapshot.class);
+                return body == null || body.shifts() == null
+                    ? new zelisline.ub.desktop.api.dto.CloudShiftsSnapshot(List.of())
+                    : body;
+            };
+        try {
+            return call.apply(mapping);
+        } catch (Exception e) {
+            if (!isUnauthorized(e)) {
+                throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY, "Could not download shifts (" + e.getMessage() + ")");
+            }
+            CloudSyncSession.Session refreshed = cloudSyncSession.refresh(client, mapping).orElse(null);
+            if (refreshed == null) {
+                throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Your online-shop session has expired — open Settings → Sync to reconnect");
+            }
+            try {
+                return call.apply(refreshed);
+            } catch (Exception e2) {
+                throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY, "Could not download shifts (" + e2.getMessage() + ")");
+            }
+        }
+    }
+
+    // ── Supplier bill payments (ADR 0071) ─────────────────────────────────
+
+    private volatile java.time.Instant lastSupplierPaymentsPull = java.time.Instant.EPOCH;
+
+    /**
+     * Ask the online shop how much has been paid on this till's recent
+     * supplier bills and keep that total on each bill, so bills paid online no
+     * longer show as unpaid at the till. Stateless (the till sends ids, no
+     * cursor): a payment reversed online lowers the total again. Runs at most
+     * every {@link #SUPPLIER_PAYMENTS_MIN_INTERVAL}.
+     *
+     * @return number of bills whose paid total changed
+     */
+    public int pullSupplierPayments() {
+        String localId = desktopBusinessId == null ? "" : desktopBusinessId.trim();
+        CloudSyncSession.Session mapping = cloudSyncSession.load().orElse(null);
+        if (mapping == null || localId.isEmpty()) {
+            return 0;
+        }
+        java.time.Instant now = java.time.Instant.now();
+        if (lastSupplierPaymentsPull.plus(SUPPLIER_PAYMENTS_MIN_INTERVAL).isAfter(now)) {
+            return 0;
+        }
+        List<String> ids = supplierInvoiceRepository.findRecentIdsForDesktopPaymentSync(
+            localId,
+            java.time.LocalDate.now(java.time.ZoneId.of("Africa/Nairobi")).minus(SUPPLIER_PAYMENTS_WINDOW),
+            org.springframework.data.domain.PageRequest.of(0, SupplierInvoicePaymentsRequest.MAX_IDS));
+        if (ids.isEmpty()) {
+            lastSupplierPaymentsPull = now;
+            return 0;
+        }
+        RestClient client = restClientBuilder.baseUrl(mapping.origin()).build();
+        SupplierInvoicePaymentsSnapshot snapshot = fetchSupplierPayments(client, mapping, ids);
+        Integer changed = transactionTemplate.execute(status -> {
+            int n = 0;
+            for (SupplierInvoicePaymentsSnapshot.InvoicePaid row : snapshot.invoices()) {
+                if (row.invoiceId() == null || row.amountPaid() == null) {
+                    continue;
+                }
+                SupplierInvoice inv = supplierInvoiceRepository.findById(row.invoiceId())
+                    .filter(i -> localId.equals(i.getBusinessId()))
+                    .orElse(null);
+                if (inv == null || bdEquals(inv.getCloudAmountPaid(), row.amountPaid())) {
+                    continue;
+                }
+                n += supplierInvoiceRepository.updateCloudAmountPaid(localId, inv.getId(), row.amountPaid());
+            }
+            return n;
+        });
+        lastSupplierPaymentsPull = now;
+        int result = changed == null ? 0 : changed;
+        if (result > 0) {
+            log.info("[DesktopSync] supplier payments: {} bill(s) updated from {}", result, mapping.origin());
+        }
+        return result;
+    }
+
+    private SupplierInvoicePaymentsSnapshot fetchSupplierPayments(
+            RestClient client, CloudSyncSession.Session mapping, List<String> ids) {
+        java.util.function.Function<CloudSyncSession.Session, SupplierInvoicePaymentsSnapshot> call = session -> {
+            SupplierInvoicePaymentsSnapshot body = client
+                .post()
+                .uri("/api/v1/desktop/sync/supplier-invoice-payments")
+                .header("Authorization", "Bearer " + session.accessToken())
+                .header("X-Tenant-Id", session.cloudBusinessId())
+                .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.APPLICATION_JSON)
+                .body(new SupplierInvoicePaymentsRequest(ids))
+                .retrieve()
+                .body(SupplierInvoicePaymentsSnapshot.class);
+            return body == null || body.invoices() == null
+                ? new SupplierInvoicePaymentsSnapshot(List.of())
+                : body;
+        };
+        try {
+            return call.apply(mapping);
+        } catch (Exception e) {
+            if (!isUnauthorized(e)) {
+                throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY,
+                    "Could not download supplier payments (" + e.getMessage() + ")");
+            }
+            CloudSyncSession.Session refreshed = cloudSyncSession.refresh(client, mapping).orElse(null);
+            if (refreshed == null) {
+                throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Your online-shop session has expired — open Settings → Sync to reconnect");
+            }
+            try {
+                return call.apply(refreshed);
+            } catch (Exception e2) {
+                throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY,
+                    "Could not download supplier payments (" + e2.getMessage() + ")");
+            }
+        }
+    }
+
+    /** When the last successful master-data pull (any trigger) started. */
+    private volatile java.time.Instant lastMasterDataOkStartedAt = java.time.Instant.EPOCH;
+
+    /**
+     * True when branches/products were loaded successfully by a pull that
+     * started after this page of sales was fetched — so a branch still
+     * missing really is gone online, not just newer than the last refresh.
+     */
+    private boolean masterDataLoadedSince(java.time.Instant pageFetchedAt) {
+        return !lastMasterDataOkStartedAt.isBefore(pageFetchedAt);
+    }
+
+    /** Last master-data refresh triggered by the sales pull (rate limit). */
+    private volatile java.time.Instant lastSalesMasterRefresh = java.time.Instant.EPOCH;
+
+    /**
+     * If a page of cloud sales references branches or products the till has
+     * not mirrored yet, run a master-data pull first — at most every
+     * {@link #MASTER_REFRESH_MIN_INTERVAL}, so a product deleted online cannot
+     * make every flush download the whole catalogue. Failures are logged and
+     * the sales are still stored (unknown lines keep no product link).
+     */
+    private void refreshMasterDataIfMissing(String localId, List<CloudSalesSnapshot.CloudSaleData> sales) {
+        boolean missing = false;
+        boolean branchMissing = false;
+        for (CloudSalesSnapshot.CloudSaleData sale : sales) {
+            if (sale.branchId() != null && branchRepository
+                    .findByIdAndBusinessIdAndDeletedAtIsNull(sale.branchId(), localId).isEmpty()) {
+                missing = true;
+                branchMissing = true;
+                break;
+            }
+            if (sale.items() != null && sale.items().stream()
+                    .anyMatch(l -> l.itemId() != null && knownItem(localId, l.itemId()) == null)) {
+                missing = true;
+                break;
+            }
+        }
+        if (!missing) {
+            return;
+        }
+        java.time.Instant now = java.time.Instant.now();
+        // A missing branch is rare and decides whether a sale is skipped, so
+        // it always gets a fresh load; missing products are rate-limited.
+        if (!branchMissing && lastSalesMasterRefresh.plus(MASTER_REFRESH_MIN_INTERVAL).isAfter(now)) {
+            return;
+        }
+        lastSalesMasterRefresh = now;
+        try {
+            log.info("[DesktopSync] cloud sales reference products or branches this till lacks — refreshing master data first");
+            pullMasterData();
+        } catch (Exception e) {
+            log.warn("[DesktopSync] master-data refresh before the sales pull failed: {}", e.getMessage());
         }
     }
 

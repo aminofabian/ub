@@ -38,7 +38,9 @@ public record CloudSalesSnapshot(
             BigDecimal refundedTotal,
             Long receiptNo,
             List<CloudSaleItemData> items,
-            List<CloudSalePaymentData> payments
+            List<CloudSalePaymentData> payments,
+            /** When the sale last changed online (changed-sales paging); null from older builds. */
+            java.time.Instant updatedAt
     ) {}
 
     public record CloudSaleItemData(

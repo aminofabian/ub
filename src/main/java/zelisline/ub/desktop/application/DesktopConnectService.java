@@ -352,6 +352,16 @@ public class DesktopConnectService {
         }
 
         String origin = request.normalizedOrigin();
+        // Reconnect needs no sign-in, so it must not be able to move this PC
+        // to another server or shop: sync, staff sign-in and the owner check
+        // for reset all trust the saved session.
+        CloudSyncSession.Session linked = cloudSyncSession.load().orElse(null);
+        if (linked != null && !sameOrigin(linked.origin(), origin)) {
+            throw new ResponseStatusException(
+                HttpStatus.CONFLICT,
+                "This PC is linked to a different online shop address — reconnect to " + linked.origin()
+            );
+        }
         RestClient client = RestClient.builder().baseUrl(origin).build();
         String resolvedBusinessId = resolveBusinessIdByEmail(client, request.email());
 
@@ -393,9 +403,17 @@ public class DesktopConnectService {
             );
         }
 
+        if (linked != null && linked.cloudBusinessId() != null
+                && !linked.cloudBusinessId().equals(cloudBusinessId)) {
+            throw new ResponseStatusException(
+                HttpStatus.CONFLICT,
+                "That account belongs to a different shop than the one on this PC"
+            );
+        }
+
         // Keep staff-id mapping + pull cursors from the previous session so
         // reconnect does not force a full historical re-pull.
-        CloudSyncSession.Session previous = cloudSyncSession.load().orElse(null);
+        CloudSyncSession.Session previous = linked;
         List<String> staffIds = previous == null ? List.of() : previous.staffIds();
         if (refreshToken == null || refreshToken.isBlank()) {
             throw new ResponseStatusException(
@@ -944,5 +962,16 @@ public class DesktopConnectService {
         String code = zelisline.ub.pharmacy.application.DesktopTillPolicy.REFUSAL_CODE;
         return (body != null && body.contains(code))
             || (e.getMessage() != null && e.getMessage().contains(code));
+    }
+
+    private static boolean sameOrigin(String saved, String requested) {
+        if (saved == null || saved.isBlank()) {
+            return true;
+        }
+        String a = saved.trim();
+        while (a.endsWith("/")) {
+            a = a.substring(0, a.length() - 1);
+        }
+        return a.equalsIgnoreCase(requested);
     }
 }

@@ -15,6 +15,43 @@ import zelisline.ub.sales.domain.Shift;
 
 public interface ShiftRepository extends JpaRepository<Shift, String> {
 
+    /**
+     * Desktop: set the upload marker without touching updated_at (a bulk
+     * update skips @PreUpdate), only if the row is still the version that was
+     * uploaded. 0 means it changed meanwhile and goes again next flush.
+     */
+    @org.springframework.data.jpa.repository.Modifying(flushAutomatically = true, clearAutomatically = false)
+    @org.springframework.data.jpa.repository.Query(
+        "update Shift x set x.cloudSyncedAt = :at where x.id = :id and x.version = :version")
+    @org.springframework.transaction.annotation.Transactional
+    int markUploaded(
+            @org.springframework.data.repository.query.Param("id") String id,
+            @org.springframework.data.repository.query.Param("version") long version,
+            @org.springframework.data.repository.query.Param("at") java.time.Instant at);
+
+    /** Desktop: a row copied from the online shop counts as in step as of its own last write. */
+    @org.springframework.data.jpa.repository.Modifying(flushAutomatically = true)
+    @org.springframework.data.jpa.repository.Query(
+        "update Shift x set x.cloudSyncedAt = x.updatedAt where x.id = :id")
+    int alignUploadMarker(@org.springframework.data.repository.query.Param("id") String id);
+
+    /**
+     * Desktop, once per start: rows stamped by older builds (which saved the
+     * row, moving updated_at a few milliseconds past the marker) are put in
+     * step, so a strict "changed since upload" check does not resend them all.
+     */
+    @org.springframework.data.jpa.repository.Modifying
+    @org.springframework.data.jpa.repository.Query(value = """
+            update shifts set cloud_synced_at = updated_at
+             where business_id = :businessId
+               and cloud_synced_at is not null
+               and updated_at > cloud_synced_at
+               and updated_at <= cloud_synced_at + interval 5 second
+            """, nativeQuery = true)
+    @org.springframework.transaction.annotation.Transactional
+    int tidyLegacyUploadMarkers(@org.springframework.data.repository.query.Param("businessId") String businessId);
+
+
     /** Hidden shifts opened for a shop that turned shifts off, still open (one per till). */
     List<Shift> findByBusinessIdAndStatusAndAutoManagedTrue(String businessId, String status);
 
@@ -130,6 +167,31 @@ public interface ShiftRepository extends JpaRepository<Shift, String> {
     );
 
     Optional<Shift> findByIdAndBusinessId(String id, String businessId);
+
+    /** Cloud → till shift pull: shifts touched at/after the time, oldest change first. */
+    @Query("""
+            select s from Shift s
+             where s.businessId = :businessId
+               and s.updatedAt >= :since
+             order by s.updatedAt asc
+            """)
+    List<Shift> findForDesktopSyncPull(
+            @Param("businessId") String businessId,
+            @Param("since") java.time.Instant since,
+            org.springframework.data.domain.Pageable pageable);
+
+    /**
+     * Desktop: shifts that may need uploading — never uploaded, or changed
+     * since (the caller applies a small grace period and skips copies of
+     * online shifts).
+     */
+    @Query("""
+            select s from Shift s
+             where s.businessId = :businessId
+               and (s.cloudSyncedAt is null or s.updatedAt > s.cloudSyncedAt)
+             order by s.openedAt asc
+            """)
+    List<Shift> findDesktopUploadCandidates(@Param("businessId") String businessId);
 
     /** Closed shifts the desktop install has not yet uploaded to the cloud. */
     List<Shift> findByBusinessIdAndStatusAndCloudSyncedAtIsNullOrderByClosedAtAsc(

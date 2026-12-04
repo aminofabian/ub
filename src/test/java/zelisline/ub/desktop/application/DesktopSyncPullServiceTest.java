@@ -203,7 +203,8 @@ class DesktopSyncPullServiceTest {
                 null, null, null, null,
                 "B", new BigDecimal("16.000"), new BigDecimal("206.90"))),
             List.of(new CloudSalesSnapshot.CloudSalePaymentData(
-                "pay-1", "CASH", new BigDecimal("1500.00"), null, 0))
+                "pay-1", "CASH", new BigDecimal("1500.00"), null, 0)),
+            null
         );
     }
 
@@ -275,7 +276,12 @@ class DesktopSyncPullServiceTest {
             "cloud-shift-1".equals(shift.getId())
                 && shift.getStatus() != null
                 && shift.getCloudSyncedAt() != null
-                && STAFF_ID.equals(shift.getOpenedBy())));
+                && STAFF_ID.equals(shift.getOpenedBy())
+                && "cloud:shared".equals(shift.getTillDeviceKey())));
+        // Both markers are put in step with the rows' own last write, so the
+        // push side never sees a pulled sale or placeholder as changed here.
+        verify(saleRepository).alignUploadMarker("sale-1");
+        verify(shiftRepository).alignUploadMarker("cloud-shift-1");
 
         // The cursor advances to the newest sale seen and is persisted.
         verify(cloudSyncSession).persistLastSalesPullAt(
@@ -335,17 +341,755 @@ class DesktopSyncPullServiceTest {
     }
 
     @Test
-    void saleAtUnsyncedBranchFailsLoudlyAndDoesNotAdvanceTheCursor() throws Exception {
-        when(branchRepository.findByIdAndBusinessIdAndDeletedAtIsNull(BRANCH_ID, LOCAL_BUSINESS))
-            .thenReturn(Optional.empty());
-        String json = snapshotJson(List.of(cloudSale("sale-1", 1L)));
-        expectSalesRequest("1970-01-01T00:00:00Z", json);
+    void saleAtUnsyncedBranchFailsThePageWhenMasterDataCouldNotBeRefreshed() throws Exception {
+        // The refresh fails, so the till cannot tell "branch not synced yet"
+        // from "branch gone": keep the cursor so the sale is retried, not lost.
+        CloudSalesSnapshot.CloudSaleData gone = cloudSale("sale-1", 1L, "branch-gone",
+            Instant.parse("2026-08-20T10:00:00Z"), List.of(line("line-1", 0, "item-1")));
+        expectSalesRequest("1970-01-01T00:00:00Z", snapshotJson(List.of(gone)));
+        expectMasterDataFailure();
 
         ResponseStatusException ex = assertThrows(ResponseStatusException.class,
             () -> service.pullCloudSales());
 
+        server.verify();
         assertEquals(HttpStatus.CONFLICT, ex.getStatusCode());
         verify(cloudSyncSession, never()).persistLastSalesPullAt(any(), any());
+    }
+
+    @Test
+    void saleAtUnsyncedBranchIsSkippedWhenMasterDataLoadedAfterThePageAndLaterSalesStillInsert() throws Exception {
+        // A load that finished after the page was fetched still lacks the
+        // branch: it is gone online. (Stands in for the refresh succeeding.)
+        org.springframework.test.util.ReflectionTestUtils.setField(
+            service, "lastMasterDataOkStartedAt", Instant.now().plusSeconds(60));
+        CloudSalesSnapshot.CloudSaleData gone = cloudSale("sale-1", 1L, "branch-gone",
+            Instant.parse("2026-08-20T10:00:00Z"), List.of(line("line-1", 0, "item-1")));
+        CloudSalesSnapshot.CloudSaleData ok = cloudSale("sale-2", 2L, BRANCH_ID,
+            Instant.parse("2026-08-20T11:00:00Z"), List.of(line("line-2", 0, "item-1")));
+        expectSalesRequest("1970-01-01T00:00:00Z", snapshotJson(List.of(gone, ok)));
+        expectMasterDataFailure(); // the forced refresh for a missing branch
+
+        int inserted = service.pullCloudSales();
+
+        server.verify();
+        assertEquals(1, inserted);
+        verify(saleRepository, never()).save(argThat(sale -> "sale-1".equals(sale.getId())));
+        verify(saleRepository).save(argThat(sale -> "sale-2".equals(sale.getId())));
+        verify(cloudSyncSession).persistLastSalesPullAt(
+            any(), org.mockito.ArgumentMatchers.eq(Instant.parse("2026-08-20T11:00:00Z")));
+    }
+
+    // ── Lines, repair and master refresh ──────────────────────────────────
+
+    private static CloudSalesSnapshot.CloudSaleItemData line(String id, int index, String itemId) {
+        return new CloudSalesSnapshot.CloudSaleItemData(
+            id, index, "ITEM", "Line " + id, "Product " + id, itemId,
+            new BigDecimal("1"), new BigDecimal("500.00"), new BigDecimal("500.00"),
+            null, null, null, null, null, null, null, null, null, BigDecimal.ZERO);
+    }
+
+    private static CloudSalesSnapshot.CloudSaleData cloudSale(
+            String id, long receiptNo, String branchId, Instant soldAt,
+            List<CloudSalesSnapshot.CloudSaleItemData> items) {
+        return new CloudSalesSnapshot.CloudSaleData(
+            id, branchId, "cloud-shift-1", Instant.parse("2026-08-20T08:00:00Z"),
+            "completed", "idem-" + id, new BigDecimal("1000.00"), BigDecimal.ZERO,
+            new BigDecimal("1000.00"), STAFF_ID, null, soldAt, null, null,
+            BigDecimal.ZERO, receiptNo, items, List.of(), null);
+    }
+
+    private void expectMasterDataFailure() {
+        server.expect(requestTo(CLOUD_ORIGIN + "/api/v1/desktop/sync/master-data"))
+            .andExpect(method(HttpMethod.GET))
+            .andRespond(org.springframework.test.web.client.response.MockRestResponseCreators
+                .withServerError());
+    }
+
+    private static zelisline.ub.sales.domain.SaleItem saleItem(String id) {
+        zelisline.ub.sales.domain.SaleItem item = new zelisline.ub.sales.domain.SaleItem();
+        item.setId(id);
+        return item;
+    }
+
+    @Test
+    void lineWithUnknownItemIsKeptWithoutProductLink() throws Exception {
+        CloudSalesSnapshot.CloudSaleData sale = cloudSale("sale-1", 1L, BRANCH_ID,
+            Instant.parse("2026-08-20T10:00:00Z"),
+            List.of(line("line-known", 0, "item-1"), line("line-unknown", 1, "item-new")));
+        expectSalesRequest("1970-01-01T00:00:00Z", snapshotJson(List.of(sale)));
+        expectMasterDataFailure();
+
+        int inserted = service.pullCloudSales();
+
+        server.verify();
+        assertEquals(1, inserted);
+        verify(saleItemRepository).save(argThat(item ->
+            "line-unknown".equals(item.getId())
+                && item.getItemId() == null
+                && "Product line-unknown".equals(item.getDisplayName())
+                && new BigDecimal("500.00").compareTo(item.getLineTotal()) == 0));
+        verify(saleItemRepository).save(argThat(item ->
+            "line-known".equals(item.getId()) && "item-1".equals(item.getItemId())));
+    }
+
+    @Test
+    void masterRefreshForMissingItemsIsRateLimited() throws Exception {
+        String json = snapshotJson(List.of(cloudSale("sale-1", 1L, BRANCH_ID,
+            Instant.parse("2026-08-20T10:00:00Z"), List.of(line("line-1", 0, "item-new")))));
+        expectSalesRequest("1970-01-01T00:00:00Z", json);
+        expectMasterDataFailure();
+        // Second pull straight after: no second master-data request.
+        expectSalesRequest("1970-01-01T00:00:00Z", json);
+
+        service.pullCloudSales();
+        service.pullCloudSales();
+
+        server.verify();
+    }
+
+    @Test
+    void mirroredSaleMissingALineGetsItOnRePull() throws Exception {
+        Sale existing = new Sale();
+        existing.setId("sale-1");
+        existing.setBusinessId(LOCAL_BUSINESS);
+        existing.setCloudSyncedAt(Instant.parse("2026-08-20T10:05:00Z"));
+        when(saleRepository.findByIdAndBusinessId("sale-1", LOCAL_BUSINESS))
+            .thenReturn(Optional.of(existing));
+        zelisline.ub.sales.domain.SaleItem linked = saleItem("line-1");
+        linked.setItemId("item-1");
+        when(saleItemRepository.findBySaleIdOrderByLineIndexAsc("sale-1"))
+            .thenReturn(List.of(linked));
+        expectSalesRequest("1970-01-01T00:00:00Z", snapshotJson(List.of(cloudSale("sale-1", 1L, BRANCH_ID,
+            Instant.parse("2026-08-20T10:00:00Z"),
+            List.of(line("line-1", 0, "item-1"), line("line-2", 1, "item-1"))))));
+
+        int inserted = service.pullCloudSales();
+
+        server.verify();
+        assertEquals(0, inserted, "an existing sale is not counted as new");
+        verify(saleItemRepository).save(argThat(item ->
+            "line-2".equals(item.getId()) && "sale-1".equals(item.getSaleId())));
+        verify(saleItemRepository, never()).save(argThat(item -> "line-1".equals(item.getId())));
+        verify(saleRepository, never()).save(any());
+    }
+
+    @Test
+    void lineSavedWithoutItsProductIsRelinkedOnceTheProductArrives() throws Exception {
+        Sale existing = new Sale();
+        existing.setId("sale-1");
+        existing.setBusinessId(LOCAL_BUSINESS);
+        existing.setCloudSyncedAt(Instant.parse("2026-08-20T10:05:00Z"));
+        when(saleRepository.findByIdAndBusinessId("sale-1", LOCAL_BUSINESS))
+            .thenReturn(Optional.of(existing));
+        zelisline.ub.sales.domain.SaleItem unlinked = saleItem("line-1"); // itemId null
+        when(saleItemRepository.findBySaleIdOrderByLineIndexAsc("sale-1"))
+            .thenReturn(List.of(unlinked));
+        expectSalesRequest("1970-01-01T00:00:00Z", snapshotJson(List.of(cloudSale("sale-1", 1L, BRANCH_ID,
+            Instant.parse("2026-08-20T10:00:00Z"), List.of(line("line-1", 0, "item-1"))))));
+
+        service.pullCloudSales();
+
+        server.verify();
+        verify(saleItemRepository).save(argThat(item ->
+            "line-1".equals(item.getId()) && "item-1".equals(item.getItemId())));
+    }
+
+    @Test
+    void tillsOwnSaleIsNotTouchedOnRePull() throws Exception {
+        Sale own = new Sale();
+        own.setId("sale-1");
+        own.setBusinessId(LOCAL_BUSINESS);
+        own.setCloudSyncedAt(null);
+        when(saleRepository.findByIdAndBusinessId("sale-1", LOCAL_BUSINESS))
+            .thenReturn(Optional.of(own));
+        expectSalesRequest("1970-01-01T00:00:00Z", snapshotJson(List.of(cloudSale("sale-1", 1L, BRANCH_ID,
+            Instant.parse("2026-08-20T10:00:00Z"),
+            List.of(line("line-1", 0, "item-1"), line("line-2", 1, "item-1"))))));
+
+        service.pullCloudSales();
+
+        server.verify();
+        verify(saleItemRepository, never()).findBySaleIdOrderByLineIndexAsc(anyString());
+        verify(saleItemRepository, never()).save(any());
+        verify(saleRepository, never()).save(any());
+    }
+
+    private void stubSavedSalesCursor(Instant saved) {
+        when(cloudSyncSession.load()).thenReturn(Optional.of(new CloudSyncSession.Session(
+            CLOUD_ORIGIN, "cloud-biz", "access-token", "refresh-token",
+            "owner-id", List.of(STAFF_ID), saved, null, null, null, null)));
+    }
+
+    private void expectSalesSince(java.util.function.Consumer<Instant> check, String json) {
+        server.expect(request -> {
+                String path = request.getURI().getPath();
+                assertEquals("/api/v1/desktop/sync/sales", path);
+            })
+            .andExpect(request -> check.accept(Instant.parse(
+                org.springframework.web.util.UriComponentsBuilder.fromUri(request.getURI())
+                    .build().getQueryParams().getFirst("since"))))
+            .andRespond(withSuccess(json, MediaType.APPLICATION_JSON));
+    }
+
+    @Test
+    void repairRePullsTheLastThreeDaysButNeverMovesTheCursorBack() throws Exception {
+        Instant saved = Instant.now().minus(java.time.Duration.ofHours(1));
+        stubSavedSalesCursor(saved);
+        Instant soldTwoDaysAgo = Instant.now().minus(java.time.Duration.ofDays(2));
+        Instant expectedSince = Instant.now().minus(DesktopSyncPullService.REPAIR_WINDOW);
+        expectSalesSince(since -> assertTrue(
+                Math.abs(java.time.Duration.between(expectedSince, since).toSeconds()) < 60,
+                "since should be ~now-3d, was " + since),
+            snapshotJson(List.of(cloudSale("sale-late", 7L, BRANCH_ID, soldTwoDaysAgo,
+                List.of(line("line-1", 0, "item-1"))))));
+
+        int inserted = service.repairRecentCloudSales();
+
+        server.verify();
+        assertEquals(1, inserted, "a late-uploaded older sale is picked up");
+        verify(cloudSyncSession, never()).persistLastSalesPullAt(any(), any());
+    }
+
+    @Test
+    void repairUsesTheSavedCursorWhenItIsOlderThanTheWindow() throws Exception {
+        Instant saved = Instant.parse("2026-08-01T00:00:00Z");
+        stubSavedSalesCursor(saved);
+        expectSalesSince(since -> assertEquals(saved, since), "{\"sales\":[],\"customers\":[]}");
+
+        service.repairRecentCloudSales();
+
+        server.verify();
+    }
+
+    // ── Supplies ──────────────────────────────────────────────────────────
+
+    private static zelisline.ub.desktop.api.dto.SupplySyncSnapshot.InvoiceData invoiceData(
+            String status, String grand, Instant createdAt) {
+        return new zelisline.ub.desktop.api.dto.SupplySyncSnapshot.InvoiceData(
+            "inv-1", "PB-0001", java.time.LocalDate.of(2026, 8, 20), java.time.LocalDate.of(2026, 9, 20),
+            new BigDecimal(grand), BigDecimal.ZERO, new BigDecimal(grand), status, null, List.of(), createdAt);
+    }
+
+    private void expectSupplies(zelisline.ub.desktop.api.dto.SupplySyncSnapshot.InvoiceData invoice)
+            throws Exception {
+        var supply = new zelisline.ub.desktop.api.dto.SupplySyncSnapshot.SupplyData(
+            "session-1", "supplier-1", BRANCH_ID, Instant.parse("2026-08-20T07:00:00Z"),
+            "posted", null, Instant.parse("2026-08-21T09:00:00Z"), List.of(), invoice);
+        server.expect(requestTo(CLOUD_ORIGIN + "/api/v1/desktop/sync/supplies?since=1970-01-01T00:00:00Z"))
+            .andExpect(method(HttpMethod.GET))
+            .andRespond(withSuccess(objectMapper.writeValueAsString(
+                new zelisline.ub.desktop.api.dto.SupplySyncSnapshot(List.of(supply))),
+                MediaType.APPLICATION_JSON));
+    }
+
+    private zelisline.ub.purchasing.domain.SupplierInvoice mirroredInvoice(
+            String businessId, String status, String grand, Instant createdAt) {
+        var inv = new zelisline.ub.purchasing.domain.SupplierInvoice();
+        inv.setId("inv-1");
+        inv.setBusinessId(businessId);
+        inv.setStatus(status);
+        inv.setSubtotal(new BigDecimal(grand));
+        inv.setTaxTotal(BigDecimal.ZERO);
+        inv.setGrandTotal(new BigDecimal(grand));
+        inv.setDueDate(java.time.LocalDate.of(2026, 9, 20));
+        inv.setCreatedAt(createdAt);
+        return inv;
+    }
+
+    @Test
+    void insertedSupplierInvoiceKeepsTheOnlineCreationTime() throws Exception {
+        Instant createdOnline = Instant.parse("2026-08-20T07:30:00Z");
+        expectSupplies(invoiceData("posted", "1500.00", createdOnline));
+
+        int inserted = service.pullSupplies();
+
+        server.verify();
+        assertEquals(1, inserted);
+        verify(supplierInvoiceRepository).save(argThat(inv ->
+            "inv-1".equals(inv.getId()) && createdOnline.equals(inv.getCreatedAt())));
+    }
+
+    @Test
+    void mirroredInvoiceGetsStatusTotalsAndAnEarlierCreationTime() throws Exception {
+        when(rawPurchaseSessionRepository.findByIdAndBusinessId("session-1", LOCAL_BUSINESS))
+            .thenReturn(Optional.of(mock(zelisline.ub.purchasing.domain.RawPurchaseSession.class)));
+        Instant pulledAt = Instant.parse("2026-08-22T12:00:00Z");
+        var local = mirroredInvoice(LOCAL_BUSINESS, "draft", "1000.00", pulledAt);
+        when(supplierInvoiceRepository.findById("inv-1")).thenReturn(Optional.of(local));
+        Instant createdOnline = Instant.parse("2026-08-20T07:30:00Z");
+        expectSupplies(invoiceData("posted", "1500.00", createdOnline));
+
+        int inserted = service.pullSupplies();
+
+        server.verify();
+        assertEquals(0, inserted);
+        verify(supplierInvoiceRepository).save(argThat(inv ->
+            "posted".equals(inv.getStatus())
+                && new BigDecimal("1500.00").compareTo(inv.getGrandTotal()) == 0));
+        verify(supplierInvoiceRepository).updateCreatedAt(LOCAL_BUSINESS, "inv-1", createdOnline);
+    }
+
+    @Test
+    void mirroredInvoiceKeepsItsCreationTimeWhenTheOnlineOneIsLater() throws Exception {
+        when(rawPurchaseSessionRepository.findByIdAndBusinessId("session-1", LOCAL_BUSINESS))
+            .thenReturn(Optional.of(mock(zelisline.ub.purchasing.domain.RawPurchaseSession.class)));
+        Instant recordedAtTill = Instant.parse("2026-08-20T07:30:00Z");
+        var local = mirroredInvoice(LOCAL_BUSINESS, "posted", "1500.00", recordedAtTill);
+        when(supplierInvoiceRepository.findById("inv-1")).thenReturn(Optional.of(local));
+        // Uploaded later: the online copy carries the upload time.
+        expectSupplies(invoiceData("posted", "1500.00", Instant.parse("2026-08-21T09:00:00Z")));
+
+        service.pullSupplies();
+
+        server.verify();
+        verify(supplierInvoiceRepository, never()).updateCreatedAt(any(), any(), any());
+        verify(supplierInvoiceRepository, never()).save(any());
+    }
+
+    @Test
+    void mirroredInvoiceOfAnotherBusinessIsNotRefreshed() throws Exception {
+        when(rawPurchaseSessionRepository.findByIdAndBusinessId("session-1", LOCAL_BUSINESS))
+            .thenReturn(Optional.of(mock(zelisline.ub.purchasing.domain.RawPurchaseSession.class)));
+        var foreign = mirroredInvoice("other-biz", "draft", "1000.00", Instant.parse("2026-08-22T12:00:00Z"));
+        when(supplierInvoiceRepository.findById("inv-1")).thenReturn(Optional.of(foreign));
+        expectSupplies(invoiceData("posted", "1500.00", Instant.parse("2026-08-20T07:30:00Z")));
+
+        service.pullSupplies();
+
+        server.verify();
+        verify(supplierInvoiceRepository, never()).save(any());
+        verify(supplierInvoiceRepository, never()).updateCreatedAt(any(), any(), any());
+    }
+
+    // ── Supplier payments ─────────────────────────────────────────────────
+
+    @Test
+    void supplierPaymentsUpdateOnlyChangedAmountsOfThisBusinessAndAreRateLimited() throws Exception {
+        when(supplierInvoiceRepository.findRecentIdsForDesktopPaymentSync(
+                org.mockito.ArgumentMatchers.eq(LOCAL_BUSINESS), any(), any()))
+            .thenReturn(List.of("inv-changed", "inv-same", "inv-foreign"));
+        var changed = mirroredInvoice(LOCAL_BUSINESS, "posted", "1000.00", Instant.EPOCH);
+        changed.setId("inv-changed");
+        changed.setCloudAmountPaid(new BigDecimal("200.00"));
+        var same = mirroredInvoice(LOCAL_BUSINESS, "posted", "1000.00", Instant.EPOCH);
+        same.setId("inv-same");
+        same.setCloudAmountPaid(new BigDecimal("300.00"));
+        var foreign = mirroredInvoice("other-biz", "posted", "1000.00", Instant.EPOCH);
+        foreign.setId("inv-foreign");
+        when(supplierInvoiceRepository.findById("inv-changed")).thenReturn(Optional.of(changed));
+        when(supplierInvoiceRepository.findById("inv-same")).thenReturn(Optional.of(same));
+        when(supplierInvoiceRepository.findById("inv-foreign")).thenReturn(Optional.of(foreign));
+        when(supplierInvoiceRepository.updateCloudAmountPaid(
+                org.mockito.ArgumentMatchers.eq(LOCAL_BUSINESS), anyString(), any()))
+            .thenReturn(1);
+
+        server.expect(requestTo(CLOUD_ORIGIN + "/api/v1/desktop/sync/supplier-invoice-payments"))
+            .andExpect(method(HttpMethod.POST))
+            .andExpect(header("Authorization", "Bearer access-token"))
+            .andExpect(header("X-Tenant-Id", "cloud-biz"))
+            .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers
+                .jsonPath("$.invoiceIds.length()").value(3))
+            .andRespond(withSuccess("""
+                {"invoices":[
+                  {"invoiceId":"inv-changed","amountPaid":1000.00},
+                  {"invoiceId":"inv-same","amountPaid":300},
+                  {"invoiceId":"inv-foreign","amountPaid":50.00}]}
+                """, MediaType.APPLICATION_JSON));
+
+        int updated = service.pullSupplierPayments();
+        // Straight after: rate-limited, no request (the mock server would fail on one).
+        int again = service.pullSupplierPayments();
+
+        server.verify();
+        assertEquals(1, updated);
+        assertEquals(0, again);
+        verify(supplierInvoiceRepository).updateCloudAmountPaid(
+            org.mockito.ArgumentMatchers.eq(LOCAL_BUSINESS), org.mockito.ArgumentMatchers.eq("inv-changed"),
+            argThat(paid -> new BigDecimal("1000.00").compareTo(paid) == 0));
+        verify(supplierInvoiceRepository, never()).updateCloudAmountPaid(any(), org.mockito.ArgumentMatchers.eq("inv-same"), any());
+        verify(supplierInvoiceRepository, never()).updateCloudAmountPaid(any(), org.mockito.ArgumentMatchers.eq("inv-foreign"), any());
+        verify(supplierInvoiceRepository, org.mockito.Mockito.times(1))
+            .findRecentIdsForDesktopPaymentSync(any(), any(), any());
+    }
+
+    // ── Online shifts (ADR 0072) ──────────────────────────────────────────
+
+    private static zelisline.ub.desktop.api.dto.ShiftSyncRequest.ShiftData onlineShift(
+            String id, String branchId, String status, String tillKey,
+            List<zelisline.ub.desktop.api.dto.DrawoutSyncData> drawouts) {
+        return onlineShift(id, branchId, status, tillKey, drawouts, false, null);
+    }
+
+    private static zelisline.ub.desktop.api.dto.ShiftSyncRequest.ShiftData onlineShift(
+            String id, String branchId, String status, String tillKey,
+            List<zelisline.ub.desktop.api.dto.DrawoutSyncData> drawouts,
+            boolean autoManaged, Instant updatedAt) {
+        return new zelisline.ub.desktop.api.dto.ShiftSyncRequest.ShiftData(
+            id, branchId, tillKey, status, STAFF_ID,
+            new BigDecimal("2000.00"), new BigDecimal("3500.00"),
+            null, null, null, null, null, false, autoManaged,
+            Instant.parse("2026-12-02T07:00:00Z"), null, null, null, drawouts, updatedAt);
+    }
+
+    private void expectShifts(java.util.function.Consumer<Instant> checkSince,
+            zelisline.ub.desktop.api.dto.ShiftSyncRequest.ShiftData... shifts) throws Exception {
+        String json = objectMapper.writeValueAsString(
+            new zelisline.ub.desktop.api.dto.CloudShiftsSnapshot(List.of(shifts)));
+        server.expect(request -> assertEquals("/api/v1/desktop/sync/shifts", request.getURI().getPath()))
+            .andExpect(method(HttpMethod.GET))
+            .andExpect(header("Authorization", "Bearer access-token"))
+            .andExpect(header("X-Tenant-Id", "cloud-biz"))
+            .andExpect(request -> checkSince.accept(Instant.parse(
+                org.springframework.web.util.UriComponentsBuilder.fromUri(request.getURI())
+                    .build().getQueryParams().getFirst("since"))))
+            .andRespond(withSuccess(json, MediaType.APPLICATION_JSON));
+    }
+
+    private static java.util.function.Consumer<Instant> sinceAbout(java.time.Duration ago) {
+        return since -> {
+            Instant expected = Instant.now().minus(ago);
+            assertTrue(Math.abs(java.time.Duration.between(expected, since).toSeconds()) < 60,
+                "since should be ~now-" + ago + ", was " + since);
+        };
+    }
+
+    @Test
+    void onlineOpenShiftIsStoredAsARemoteCopy() throws Exception {
+        expectShifts(sinceAbout(java.time.Duration.ofDays(7)),
+            onlineShift("web-shift", BRANCH_ID, "open", null, null));
+
+        int stored = service.pullCloudShifts();
+
+        server.verify();
+        assertEquals(1, stored);
+        org.mockito.ArgumentCaptor<Shift> captor = org.mockito.ArgumentCaptor.forClass(Shift.class);
+        verify(shiftRepository).save(captor.capture());
+        Shift copy = captor.getValue();
+        assertEquals("web-shift", copy.getId());
+        assertEquals(LOCAL_BUSINESS, copy.getBusinessId());
+        assertEquals(DesktopSyncPullService.SHIFT_STATUS_OPEN_ONLINE, copy.getStatus());
+        assertEquals("cloud:shared", copy.getTillDeviceKey());
+        assertFalse(copy.isAutoManaged(), "the auto-shift job must never touch a copy");
+        assertEquals(0, new BigDecimal("3500.00").compareTo(copy.getExpectedClosingCash()));
+        assertTrue(copy.getCloudSyncedAt() != null);
+        assertTrue(DesktopSyncPushService.isOnlineShiftCopy(copy), "a copy is never uploaded back");
+        verify(shiftRepository).alignUploadMarker("web-shift");
+    }
+
+    @Test
+    void anotherTillsKeyIsPrefixedAndTruncatedTo64() throws Exception {
+        String longKey = "k".repeat(70);
+        expectShifts(since -> { }, onlineShift("till9-shift", BRANCH_ID, "closed", longKey, null));
+
+        service.pullCloudShifts();
+
+        server.verify();
+        verify(shiftRepository).save(argThat((Shift s) ->
+            s.getTillDeviceKey().length() == 64 && s.getTillDeviceKey().startsWith("cloud:k")
+                && "closed".equals(s.getStatus())));
+    }
+
+    @Test
+    void tillsOwnShiftIsSkipped() throws Exception {
+        Shift own = new Shift();
+        own.setId("own-shift");
+        own.setBusinessId(LOCAL_BUSINESS);
+        own.setTillDeviceKey("till-1");
+        own.setStatus("open");
+        when(shiftRepository.findByIdAndBusinessId("own-shift", LOCAL_BUSINESS)).thenReturn(Optional.of(own));
+        expectShifts(since -> { }, onlineShift("own-shift", BRANCH_ID, "open", "till-1", null));
+
+        int stored = service.pullCloudShifts();
+
+        server.verify();
+        assertEquals(0, stored);
+        verify(shiftRepository, never()).save(any());
+        verify(shiftRepository, never()).alignUploadMarker(anyString());
+        assertEquals("till-1", own.getTillDeviceKey());
+    }
+
+    @Test
+    void existingCopyIsUpdated() throws Exception {
+        Shift copy = new Shift();
+        copy.setId("web-shift");
+        copy.setBusinessId(LOCAL_BUSINESS);
+        copy.setTillDeviceKey("cloud:shared");
+        copy.setStatus(DesktopSyncPullService.SHIFT_STATUS_OPEN_ONLINE);
+        copy.setExpectedClosingCash(new BigDecimal("2000.00"));
+        when(shiftRepository.findByIdAndBusinessId("web-shift", LOCAL_BUSINESS)).thenReturn(Optional.of(copy));
+        var closed = new zelisline.ub.desktop.api.dto.ShiftSyncRequest.ShiftData(
+            "web-shift", BRANCH_ID, null, "closed", STAFF_ID,
+            new BigDecimal("2000.00"), new BigDecimal("3500.00"),
+            new BigDecimal("3400.00"), new BigDecimal("-100.00"), null, null, null, false, false,
+            Instant.parse("2026-12-02T07:00:00Z"), Instant.parse("2026-12-02T18:00:00Z"), null, null, null, null);
+        expectShifts(since -> { }, closed);
+
+        assertEquals(1, service.pullCloudShifts());
+
+        server.verify();
+        verify(shiftRepository).save(copy);
+        assertEquals("closed", copy.getStatus());
+        assertEquals(0, new BigDecimal("3400.00").compareTo(copy.getCountedClosingCash()));
+        assertEquals(Instant.parse("2026-12-02T18:00:00Z"), copy.getClosedAt());
+    }
+
+    @Test
+    void shiftAtUnknownBranchIsSkipped() throws Exception {
+        when(branchRepository.findByIdAndBusinessIdAndDeletedAtIsNull("branch-x", LOCAL_BUSINESS))
+            .thenReturn(Optional.empty());
+        expectShifts(since -> { }, onlineShift("web-shift", "branch-x", "open", null, null));
+
+        assertEquals(0, service.pullCloudShifts());
+
+        server.verify();
+        verify(shiftRepository, never()).save(any());
+    }
+
+    @Test
+    void secondPullUsesThe36HourWindow() throws Exception {
+        expectShifts(sinceAbout(java.time.Duration.ofDays(7)));
+        expectShifts(sinceAbout(java.time.Duration.ofHours(36)));
+
+        service.pullCloudShifts();
+        service.pullCloudShifts();
+
+        server.verify();
+    }
+
+    @Test
+    void drawoutsArePassedToTheWriterWhenPresent() throws Exception {
+        DrawoutMirrorWriter writer = mock(DrawoutMirrorWriter.class);
+        ReflectionTestUtils.setField(service, "drawoutMirrorWriter", writer);
+        var drawout = new zelisline.ub.desktop.api.dto.DrawoutSyncData(
+            "d-1", "EXPENSE", new BigDecimal("250.00"), "Tea", "Mama", null, null,
+            "APPROVED", 1, STAFF_ID, null, null, null, null, null, Instant.parse("2026-12-02T08:00:00Z"));
+        expectShifts(since -> { }, onlineShift("web-shift", BRANCH_ID, "open", null, List.of(drawout)));
+
+        service.pullCloudShifts();
+
+        server.verify();
+        verify(writer).upsert(org.mockito.ArgumentMatchers.eq(LOCAL_BUSINESS),
+            argThat((Shift s) -> "web-shift".equals(s.getId())),
+            argThat(list -> list.size() == 1 && "d-1".equals(list.get(0).id())));
+    }
+
+    @Test
+    void hiddenAutoManagedOnlineShiftIsSkipped() throws Exception {
+        expectShifts(since -> { }, onlineShift("auto-shift", BRANCH_ID, "open", "till-9", null, true, null));
+
+        assertEquals(0, service.pullCloudShifts());
+
+        server.verify();
+        verify(shiftRepository, never()).save(any());
+    }
+
+    @Test
+    void aFullPageAsksAgainFromTheLastRowsUpdatedAt() throws Exception {
+        Instant base = Instant.now().minus(java.time.Duration.ofDays(6));
+        var full = new zelisline.ub.desktop.api.dto.ShiftSyncRequest.ShiftData[DesktopSyncPullService.SHIFTS_PAGE_SIZE];
+        for (int i = 0; i < full.length; i++) {
+            full[i] = onlineShift("s-" + i, BRANCH_ID, "closed", null, null, false, base.plusSeconds(i));
+        }
+        Instant lastUpdated = base.plusSeconds(full.length - 1);
+        expectShifts(sinceAbout(java.time.Duration.ofDays(7)), full);
+        expectShifts(since -> assertEquals(lastUpdated, since),
+            onlineShift("s-next", BRANCH_ID, "closed", null, null, false, lastUpdated.plusSeconds(5)));
+
+        int stored = service.pullCloudShifts();
+
+        server.verify();
+        assertEquals(DesktopSyncPullService.SHIFTS_PAGE_SIZE + 1, stored);
+    }
+
+    @Test
+    void aFullPageWithoutUpdatedAtStopsPaging() throws Exception {
+        var full = new zelisline.ub.desktop.api.dto.ShiftSyncRequest.ShiftData[DesktopSyncPullService.SHIFTS_PAGE_SIZE];
+        for (int i = 0; i < full.length; i++) {
+            full[i] = onlineShift("s-" + i, BRANCH_ID, "closed", null, null, false, null);
+        }
+        expectShifts(since -> { }, full);
+
+        service.pullCloudShifts();
+
+        server.verify(); // exactly one request: no way to move forward safely
+    }
+
+    @Test
+    void noWriterMeansNoDrawoutsButTheShiftIsStillStored() throws Exception {
+        var drawout = new zelisline.ub.desktop.api.dto.DrawoutSyncData(
+            "d-1", "EXPENSE", new BigDecimal("250.00"), null, null, null, null,
+            "APPROVED", 1, STAFF_ID, null, null, null, null, null, null);
+        expectShifts(since -> { }, onlineShift("web-shift", BRANCH_ID, "open", null, List.of(drawout)));
+
+        assertEquals(1, service.pullCloudShifts());
+        server.verify();
+    }
+
+    // ── Changed online sales (payment corrections, voids) ─────────────────
+
+    private static CloudSalesSnapshot.CloudSaleData changedSale(
+            String id, String status, BigDecimal cashReceived,
+            List<CloudSalesSnapshot.CloudSalePaymentData> payments, Instant updatedAt) {
+        return new CloudSalesSnapshot.CloudSaleData(
+            id, BRANCH_ID, "web-shift", Instant.parse("2026-12-02T07:00:00Z"),
+            status, "idem-" + id, new BigDecimal("1500.00"), BigDecimal.ZERO,
+            cashReceived, STAFF_ID, null, Instant.parse("2026-12-02T10:00:00Z"),
+            null, null, BigDecimal.ZERO, 9L, List.of(), payments, updatedAt);
+    }
+
+    private Sale localSale(String id, String shiftId, BigDecimal cashReceived) {
+        Sale sale = new Sale();
+        sale.setId(id);
+        sale.setBusinessId(LOCAL_BUSINESS);
+        sale.setShiftId(shiftId);
+        sale.setStatus("completed");
+        sale.setRefundedTotal(BigDecimal.ZERO);
+        sale.setCashReceived(cashReceived);
+        when(saleRepository.findByIdAndBusinessId(id, LOCAL_BUSINESS)).thenReturn(Optional.of(sale));
+        return sale;
+    }
+
+    private Shift localShift(String id, String key) {
+        Shift shift = new Shift();
+        shift.setId(id);
+        shift.setBusinessId(LOCAL_BUSINESS);
+        shift.setTillDeviceKey(key);
+        shift.setStatus(DesktopSyncPullService.SHIFT_STATUS_OPEN_ONLINE);
+        when(shiftRepository.findByIdAndBusinessId(id, LOCAL_BUSINESS)).thenReturn(Optional.of(shift));
+        return shift;
+    }
+
+    private static zelisline.ub.sales.domain.SalePayment payment(String id, String method, String amount) {
+        var p = new zelisline.ub.sales.domain.SalePayment();
+        p.setId(id);
+        p.setMethod(method);
+        p.setAmount(new BigDecimal(amount));
+        p.setSortOrder(0);
+        return p;
+    }
+
+    private void expectChangedSales(java.util.function.Consumer<Instant> checkSince,
+            CloudSalesSnapshot.CloudSaleData... sales) throws Exception {
+        String json = objectMapper.writeValueAsString(new CloudSalesSnapshot(List.of(sales), null));
+        server.expect(request -> assertEquals("/api/v1/desktop/sync/sales/changed", request.getURI().getPath()))
+            .andExpect(method(HttpMethod.GET))
+            .andExpect(header("Authorization", "Bearer access-token"))
+            .andExpect(header("X-Tenant-Id", "cloud-biz"))
+            .andExpect(request -> checkSince.accept(Instant.parse(
+                org.springframework.web.util.UriComponentsBuilder.fromUri(request.getURI())
+                    .build().getQueryParams().getFirst("since"))))
+            .andRespond(withSuccess(json, MediaType.APPLICATION_JSON));
+    }
+
+    @Test
+    void copyCorrectedFromCashToMpesaOnlineGetsItsPaymentsReplaced() throws Exception {
+        Sale copy = localSale("web-sale", "web-shift", new BigDecimal("1500.00"));
+        localShift("web-shift", "cloud:shared");
+        when(salePaymentRepository.findBySaleIdOrderBySortOrderAsc("web-sale"))
+            .thenReturn(List.of(payment("pay-1", "CASH", "1500.00")));
+        expectChangedSales(sinceAbout(java.time.Duration.ofHours(36)),
+            changedSale("web-sale", "completed", null,
+                List.of(new CloudSalesSnapshot.CloudSalePaymentData("pay-2", "MPESA", new BigDecimal("1500"), "QKX1", 0)),
+                Instant.parse("2026-12-02T11:00:00Z")));
+
+        int updated = service.pullChangedCloudSales();
+
+        server.verify();
+        assertEquals(1, updated);
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(salePaymentRepository, saleRepository);
+        order.verify(salePaymentRepository).deleteBySaleId("web-sale");
+        order.verify(salePaymentRepository).flush();
+        order.verify(salePaymentRepository).save(argThat((zelisline.ub.sales.domain.SalePayment p) ->
+            "pay-2".equals(p.getId()) && "web-sale".equals(p.getSaleId()) && "MPESA".equals(p.getMethod())
+                && "QKX1".equals(p.getReference())));
+        order.verify(saleRepository).save(copy);
+        order.verify(saleRepository).alignUploadMarker("web-sale");
+        assertNull(copy.getCashReceived());
+    }
+
+    @Test
+    void voidOnlineIsCarriedToTheCopy() throws Exception {
+        Sale copy = localSale("web-sale", "web-shift", null);
+        localShift("web-shift", "cloud:shared");
+        Instant voidedAt = Instant.parse("2026-12-02T12:00:00Z");
+        var d = new CloudSalesSnapshot.CloudSaleData(
+            "web-sale", BRANCH_ID, "web-shift", Instant.parse("2026-12-02T07:00:00Z"),
+            "voided", "idem", new BigDecimal("1500.00"), BigDecimal.ZERO, new BigDecimal("1500.00"),
+            STAFF_ID, null, Instant.parse("2026-12-02T10:00:00Z"), voidedAt, "wrong", BigDecimal.ZERO,
+            9L, List.of(), null, voidedAt);
+        expectChangedSales(since -> { }, d);
+
+        assertEquals(1, service.pullChangedCloudSales());
+
+        server.verify();
+        assertEquals("voided", copy.getStatus());
+        assertEquals(voidedAt, copy.getVoidedAt());
+        verify(salePaymentRepository, never()).deleteBySaleId(anyString());
+    }
+
+    @Test
+    void tillsOwnSaleIsNotTouchedByTheChangedPull() throws Exception {
+        Sale own = localSale("own-sale", "shift-1", new BigDecimal("1500.00"));
+        localShift("shift-1", "till-1").setStatus("open");
+        expectChangedSales(since -> { },
+            changedSale("own-sale", "voided", null,
+                List.of(new CloudSalesSnapshot.CloudSalePaymentData("pay-2", "MPESA", new BigDecimal("1500"), null, 0)),
+                Instant.parse("2026-12-02T11:00:00Z")));
+
+        assertEquals(0, service.pullChangedCloudSales());
+
+        server.verify();
+        assertEquals("completed", own.getStatus());
+        verify(salePaymentRepository, never()).deleteBySaleId(anyString());
+        verify(saleRepository, never()).save(any());
+        verify(saleRepository, never()).alignUploadMarker(anyString());
+    }
+
+    @Test
+    void unknownSaleIsIgnoredByTheChangedPull() throws Exception {
+        expectChangedSales(since -> { },
+            changedSale("not-here", "voided", null, List.of(), Instant.parse("2026-12-02T11:00:00Z")));
+
+        assertEquals(0, service.pullChangedCloudSales());
+
+        server.verify();
+        verify(saleRepository, never()).save(any());
+        verify(shiftRepository, never()).findByIdAndBusinessId(anyString(), anyString());
+    }
+
+    @Test
+    void unchangedCopyIsNotSaved() throws Exception {
+        localSale("web-sale", "web-shift", new BigDecimal("1500.00"));
+        localShift("web-shift", "cloud:shared");
+        var stored = payment("pay-1", "CASH", "1500.00");
+        when(salePaymentRepository.findBySaleIdOrderBySortOrderAsc("web-sale")).thenReturn(List.of(stored));
+        expectChangedSales(since -> { },
+            changedSale("web-sale", "completed", new BigDecimal("1500"),
+                List.of(new CloudSalesSnapshot.CloudSalePaymentData("pay-1", "CASH", new BigDecimal("1500"), null, 0)),
+                Instant.parse("2026-12-02T11:00:00Z")));
+
+        assertEquals(0, service.pullChangedCloudSales());
+
+        server.verify();
+        verify(salePaymentRepository, never()).deleteBySaleId(anyString());
+        verify(saleRepository, never()).save(any());
+        verify(saleRepository, never()).alignUploadMarker(anyString());
+    }
+
+    @Test
+    void secondChangedPullResumesFromTheNewestUpdatedAtSeen() throws Exception {
+        Instant older = Instant.now().minus(java.time.Duration.ofHours(3));
+        Instant newest = Instant.now().minus(java.time.Duration.ofHours(1));
+        expectChangedSales(sinceAbout(java.time.Duration.ofHours(36)),
+            changedSale("a", "completed", null, List.of(), newest),
+            changedSale("b", "completed", null, List.of(), older));
+        expectChangedSales(since -> assertEquals(newest, since));
+
+        service.pullChangedCloudSales();
+        service.pullChangedCloudSales();
+
+        server.verify();
     }
 
     @Test

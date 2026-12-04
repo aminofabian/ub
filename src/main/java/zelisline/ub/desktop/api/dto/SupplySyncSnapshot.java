@@ -70,7 +70,9 @@ public record SupplySyncSnapshot(
             @NotNull BigDecimal grandTotal,
             @NotBlank String status,
             String notes,
-            @Valid List<InvoiceLineData> lines
+            @Valid List<InvoiceLineData> lines,
+            /** When the bill was recorded (drives "today" in the supplies list); null from older builds. */
+            Instant createdAt
     ) {}
 
     public record InvoiceLineData(

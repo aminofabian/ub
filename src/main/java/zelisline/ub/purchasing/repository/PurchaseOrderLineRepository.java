@@ -13,6 +13,8 @@ public interface PurchaseOrderLineRepository extends JpaRepository<PurchaseOrder
 
     List<PurchaseOrderLine> findByPurchaseOrderIdOrderBySortOrderAscIdAsc(String purchaseOrderId);
 
+    List<PurchaseOrderLine> findByPurchaseOrderIdIn(java.util.Collection<String> purchaseOrderIds);
+
     @Query("select coalesce(max(l.sortOrder), -1) from PurchaseOrderLine l where l.purchaseOrderId = :poId")
     int maxSortOrder(@Param("poId") String purchaseOrderId);
 

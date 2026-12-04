@@ -1,6 +1,7 @@
 package zelisline.ub.desktop.application;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -86,6 +87,7 @@ class DesktopSyncIngestServiceTest {
         mock(zelisline.ub.storefront.application.WebOrderFulfillmentService.class);
     private final ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
     private final AuditEventRepository auditEventRepository = mock(AuditEventRepository.class);
+    private final DrawoutMirrorWriter drawoutMirrorWriter = mock(DrawoutMirrorWriter.class);
 
     private DesktopSyncIngestService service() {
         return new DesktopSyncIngestService(
@@ -95,7 +97,7 @@ class DesktopSyncIngestServiceTest {
             rawPurchaseSessionRepository, rawPurchaseLineRepository,
             supplierInvoiceRepository, supplierInvoiceLineRepository,
             itemRepository, stockMovementRepository, webOrderFulfillmentService,
-            eventPublisher, auditEventRepository);
+            eventPublisher, auditEventRepository, drawoutMirrorWriter);
     }
 
     private static AuditEventPushRequest.AuditEventData audit(
@@ -142,7 +144,9 @@ class DesktopSyncIngestServiceTest {
                 null,
                 List.of(),
                 List.of()
-            ))
+            )),
+            null,
+            null
         )), null, null);
     }
 
@@ -179,7 +183,7 @@ class DesktopSyncIngestServiceTest {
                 "shift-1", "branch-1", "till-1", SalesConstants.SHIFT_STATUS_OPEN,
                 "owner-id", new BigDecimal("5000.00"), new BigDecimal("5000.00"),
                 null, null, null, null, null, false, false,
-                Instant.parse("2026-08-20T08:00:00Z"), null, null, List.of())),
+                Instant.parse("2026-08-20T08:00:00Z"), null, null, List.of(), null, null)),
             List.of(new ShiftSyncRequest.CustomerData(
                 "customer-1",
                 "Jane Doe",
@@ -238,7 +242,7 @@ class DesktopSyncIngestServiceTest {
                 "shift-1", "branch-1", "   ", SalesConstants.SHIFT_STATUS_OPEN,
                 "owner-id", new BigDecimal("5000.00"), new BigDecimal("5000.00"),
                 null, null, null, null, null, false, false,
-                Instant.parse("2026-08-20T08:00:00Z"), null, null, List.of())),
+                Instant.parse("2026-08-20T08:00:00Z"), null, null, List.of(), null, null)),
             null,
             null);
         when(shiftRepository.findByIdAndBusinessId("shift-1", "cloud-biz"))
@@ -259,7 +263,7 @@ class DesktopSyncIngestServiceTest {
                 "shift-1", "branch-1", "till-1", SalesConstants.SHIFT_STATUS_OPEN,
                 "owner-id", BigDecimal.ZERO, BigDecimal.ZERO,
                 null, null, null, null, null, false, true,
-                Instant.parse("2026-08-20T08:00:00Z"), null, null, List.of())),
+                Instant.parse("2026-08-20T08:00:00Z"), null, null, List.of(), null, null)),
             null,
             null);
         when(shiftRepository.findByIdAndBusinessId("shift-1", "cloud-biz"))
@@ -332,7 +336,7 @@ class DesktopSyncIngestServiceTest {
                     new BigDecimal("3"), new BigDecimal("10.00"), new BigDecimal("30.00"),
                     new BigDecimal("6.00"), new BigDecimal("18.00"), new BigDecimal("12.00"),
                     new BigDecimal("10.00"), BigDecimal.ZERO, null, null)),
-                List.of())))), null, null);
+                List.of())), null, null)), null, null);
     }
 
     @Test
@@ -509,5 +513,308 @@ class DesktopSyncIngestServiceTest {
         assertEquals(1, ack.ingested());
         assertEquals(2, ack.skipped());
         verify(auditEventRepository, times(1)).save(any(AuditEvent.class));
+    }
+
+    private static zelisline.ub.desktop.api.dto.SupplySyncSnapshot supplyWithInvoiceCreatedAt(Instant createdAt) {
+        var invoice = new zelisline.ub.desktop.api.dto.SupplySyncSnapshot.InvoiceData(
+            "inv-1", "PB-0001", java.time.LocalDate.of(2026, 8, 20), null,
+            new BigDecimal("1500.00"), BigDecimal.ZERO, new BigDecimal("1500.00"),
+            "posted", null, List.of(), createdAt);
+        return new zelisline.ub.desktop.api.dto.SupplySyncSnapshot(List.of(
+            new zelisline.ub.desktop.api.dto.SupplySyncSnapshot.SupplyData(
+                "session-1", "supplier-1", "branch-1", Instant.parse("2026-08-20T07:00:00Z"),
+                "posted", null, null, List.of(), invoice)));
+    }
+
+    @Test
+    void ingestedSupplierInvoiceKeepsTheTillCreationTime() {
+        Instant recordedAtTill = Instant.parse("2026-08-20T07:30:00Z");
+
+        var ack = service().ingestSupplies("cloud-biz", supplyWithInvoiceCreatedAt(recordedAtTill));
+
+        assertEquals(1, ack.sessionsIngested());
+        verify(supplierInvoiceRepository).save(argThat(inv ->
+            "inv-1".equals(inv.getId()) && recordedAtTill.equals(inv.getCreatedAt())));
+    }
+
+    @Test
+    void ingestedSupplierInvoiceIgnoresAFutureTillCreationTime() {
+        // A till with a clock in the future must not date the bill ahead of now;
+        // the entity's @PrePersist default (now) applies instead.
+        Instant future = Instant.now().plus(java.time.Duration.ofDays(2));
+
+        service().ingestSupplies("cloud-biz", supplyWithInvoiceCreatedAt(future));
+
+        verify(supplierInvoiceRepository).save(argThat(inv ->
+            "inv-1".equals(inv.getId()) && inv.getCreatedAt() == null));
+    }
+
+    // ── ADR 0072: drawouts and till-side sale changes ──────────────────────
+
+    private static ShiftSyncRequest requestWithSale(
+            String status, Instant voidedAt, String voidNotes, BigDecimal refundedTotal,
+            List<zelisline.ub.desktop.api.dto.DrawoutSyncData> drawouts) {
+        return new ShiftSyncRequest(List.of(new ShiftSyncRequest.ShiftData(
+            "shift-1", "branch-1", "till-1", SalesConstants.SHIFT_STATUS_OPEN,
+            "owner-id", new BigDecimal("5000.00"), new BigDecimal("4750.00"),
+            null, null, null, null, null, false, false,
+            Instant.parse("2026-08-20T08:00:00Z"), null, null,
+            List.of(new ShiftSyncRequest.SaleData(
+                "sale-1", "branch-1", status, "idem-1",
+                new BigDecimal("1500.00"), null, "owner-id", null,
+                Instant.parse("2026-08-20T10:00:00Z"), voidedAt, voidNotes, refundedTotal,
+                List.of(), List.of())),
+            drawouts, null)), null, null);
+    }
+
+    private static zelisline.ub.sales.domain.Sale existingSale(String status) {
+        zelisline.ub.sales.domain.Sale sale = new zelisline.ub.sales.domain.Sale();
+        sale.setId("sale-1");
+        sale.setBusinessId("cloud-biz");
+        sale.setStatus(status);
+        sale.setRefundedTotal(BigDecimal.ZERO);
+        return sale;
+    }
+
+    @Test
+    void ingestedShiftUpsertsItsDrawouts() {
+        when(shiftRepository.findByIdAndBusinessId("shift-1", "cloud-biz")).thenReturn(Optional.empty());
+        var drawout = new zelisline.ub.desktop.api.dto.DrawoutSyncData(
+            "d-1", "EXPENSE", new BigDecimal("250.00"), "Tea", "Mama", null, null,
+            "APPROVED", 1, "owner-id", null, null, null, null, null,
+            Instant.parse("2026-08-20T09:00:00Z"));
+        when(saleRepository.findByIdAndBusinessId("sale-1", "cloud-biz"))
+            .thenReturn(Optional.of(existingSale(SalesConstants.SALE_STATUS_COMPLETED)));
+
+        service().ingest("cloud-biz", requestWithSale(
+            SalesConstants.SALE_STATUS_COMPLETED, null, null, null, List.of(drawout)));
+
+        verify(drawoutMirrorWriter).upsert(eq("cloud-biz"),
+            argThat((zelisline.ub.sales.domain.Shift s) -> "shift-1".equals(s.getId())
+                && "cloud-biz".equals(s.getBusinessId())),
+            eq(List.of(drawout)));
+    }
+
+    @Test
+    void tillVoidOfAnUploadedSaleIsCarriedAcross() {
+        var known = existingSale(SalesConstants.SALE_STATUS_COMPLETED);
+        when(saleRepository.findByIdAndBusinessId("sale-1", "cloud-biz")).thenReturn(Optional.of(known));
+        Instant voidedAt = Instant.parse("2026-08-20T11:00:00Z");
+
+        ShiftSyncAck ack = service().ingest("cloud-biz", requestWithSale(
+            SalesConstants.SALE_STATUS_VOIDED, voidedAt, "wrong item", null, null));
+
+        assertEquals(0, ack.salesIngested());
+        assertEquals(1, ack.salesSkipped());
+        assertEquals(SalesConstants.SALE_STATUS_VOIDED, known.getStatus());
+        assertEquals(voidedAt, known.getVoidedAt());
+        assertEquals("wrong item", known.getVoidNotes());
+        verify(saleRepository).save(known);
+        // Never re-inserted, never re-announced, lines untouched.
+        verify(saleItemRepository, never()).save(any());
+        verify(eventPublisher, never()).publishEvent(any(RealtimeBridge.SaleCompletedEvent.class));
+    }
+
+    @Test
+    void staleCompletedReSendNeverUnVoids() {
+        var known = existingSale(SalesConstants.SALE_STATUS_VOIDED);
+        Instant voidedAt = Instant.parse("2026-08-20T11:00:00Z");
+        known.setVoidedAt(voidedAt);
+        when(saleRepository.findByIdAndBusinessId("sale-1", "cloud-biz")).thenReturn(Optional.of(known));
+
+        service().ingest("cloud-biz", requestWithSale(
+            SalesConstants.SALE_STATUS_COMPLETED, null, null, BigDecimal.ZERO, null));
+
+        assertEquals(SalesConstants.SALE_STATUS_VOIDED, known.getStatus());
+        assertEquals(voidedAt, known.getVoidedAt());
+        verify(saleRepository, never()).save(any());
+    }
+
+    @Test
+    void refundedTotalOnlyGrows() {
+        var known = existingSale(SalesConstants.SALE_STATUS_COMPLETED);
+        known.setRefundedTotal(new BigDecimal("500.00"));
+        when(saleRepository.findByIdAndBusinessId("sale-1", "cloud-biz")).thenReturn(Optional.of(known));
+
+        // Lower total from a stale re-send: ignored.
+        service().ingest("cloud-biz", requestWithSale(
+            SalesConstants.SALE_STATUS_COMPLETED, null, null, new BigDecimal("200.00"), null));
+        assertEquals(0, new BigDecimal("500.00").compareTo(known.getRefundedTotal()));
+        verify(saleRepository, never()).save(any());
+
+        // Higher total: adopted.
+        service().ingest("cloud-biz", requestWithSale(
+            SalesConstants.SALE_STATUS_REFUNDED, null, null, new BigDecimal("1500.00"), null));
+        assertEquals(0, new BigDecimal("1500.00").compareTo(known.getRefundedTotal()));
+        assertEquals(SalesConstants.SALE_STATUS_REFUNDED, known.getStatus());
+        verify(saleRepository).save(known);
+    }
+
+    @Test
+    void saleIdOfAnotherBusinessIsNotFoundAndTakesTheInsertPath() {
+        // The lookup is scoped by business, so another tenant's row is invisible:
+        // the change path is not taken and the sale goes down the normal insert
+        // path (a real database would then refuse the duplicate primary key).
+        when(saleRepository.findByIdAndBusinessId("sale-1", "cloud-biz")).thenReturn(Optional.empty());
+        when(saleRepository.findByBusinessIdAndIdempotencyKey("cloud-biz", "idem-1")).thenReturn(Optional.empty());
+        when(shiftRepository.findByIdAndBusinessId("shift-1", "cloud-biz")).thenReturn(Optional.empty());
+
+        ShiftSyncAck ack = service().ingest("cloud-biz", requestWithSale(
+            SalesConstants.SALE_STATUS_VOIDED, Instant.parse("2026-08-20T11:00:00Z"), null, null, null));
+
+        assertEquals(1, ack.salesIngested());
+        verify(saleRepository, never()).findById(any());
+        verify(saleRepository).save(argThat((zelisline.ub.sales.domain.Sale s) ->
+            "sale-1".equals(s.getId()) && "cloud-biz".equals(s.getBusinessId())));
+    }
+
+    private static ShiftSyncRequest shiftOnly(String tillKey, String status) {
+        return new ShiftSyncRequest(List.of(new ShiftSyncRequest.ShiftData(
+            "shift-1", "branch-1", tillKey, status,
+            "owner-id", new BigDecimal("5000.00"), new BigDecimal("5000.00"),
+            new BigDecimal("5000.00"), BigDecimal.ZERO, null, null, null, false, false,
+            Instant.parse("2026-08-20T08:00:00Z"), Instant.parse("2026-08-20T18:00:00Z"), null,
+            List.of(), List.of(new zelisline.ub.desktop.api.dto.DrawoutSyncData(
+                "d-1", "EXPENSE", new BigDecimal("250.00"), null, null, null, null,
+                "APPROVED", 1, "owner-id", null, null, null, null, null, null)),
+            null)), null, null);
+    }
+
+    @Test
+    void tillsCopyOfAnOnlineShiftIsIgnored() {
+        service().ingest("cloud-biz", shiftOnly("cloud:shared", SalesConstants.SHIFT_STATUS_CLOSED));
+
+        verify(shiftRepository, never()).save(any());
+        verifyNoInteractions(drawoutMirrorWriter);
+    }
+
+    @Test
+    void shiftWithAnUnknownStatusIsIgnored() {
+        service().ingest("cloud-biz", shiftOnly("till-1", "open_remote"));
+        service().ingest("cloud-biz", shiftOnly("till-1", SalesConstants.SHIFT_STATUS_RECONCILED));
+
+        verify(shiftRepository, never()).save(any());
+        verifyNoInteractions(drawoutMirrorWriter);
+    }
+
+    @Test
+    void reconciledShiftStaysReconciledWhenTheTillReSendsIt() {
+        zelisline.ub.sales.domain.Shift cloud = new zelisline.ub.sales.domain.Shift();
+        cloud.setId("shift-1");
+        cloud.setBusinessId("cloud-biz");
+        cloud.setStatus(SalesConstants.SHIFT_STATUS_RECONCILED);
+        when(shiftRepository.findByIdAndBusinessId("shift-1", "cloud-biz")).thenReturn(Optional.of(cloud));
+
+        service().ingest("cloud-biz", shiftOnly("till-1", SalesConstants.SHIFT_STATUS_CLOSED));
+
+        assertEquals(SalesConstants.SHIFT_STATUS_RECONCILED, cloud.getStatus());
+        verify(shiftRepository).save(cloud);
+    }
+
+    @Test
+    void refundCarriesNoVoidTime() {
+        var known = existingSale(SalesConstants.SALE_STATUS_COMPLETED);
+        when(saleRepository.findByIdAndBusinessId("sale-1", "cloud-biz")).thenReturn(Optional.of(known));
+
+        service().ingest("cloud-biz", requestWithSale(
+            SalesConstants.SALE_STATUS_REFUNDED, Instant.parse("2026-08-20T11:00:00Z"), "odd",
+            new BigDecimal("1500.00"), null));
+
+        assertEquals(SalesConstants.SALE_STATUS_REFUNDED, known.getStatus());
+        assertNull(known.getVoidedAt());
+        assertNull(known.getVoidNotes());
+    }
+
+    @Test
+    void completedReSendWithAVoidTimeDoesNotStampIt() {
+        var known = existingSale(SalesConstants.SALE_STATUS_COMPLETED);
+        when(saleRepository.findByIdAndBusinessId("sale-1", "cloud-biz")).thenReturn(Optional.of(known));
+
+        service().ingest("cloud-biz", requestWithSale(
+            SalesConstants.SALE_STATUS_COMPLETED, Instant.parse("2026-08-20T11:00:00Z"), "odd", null, null));
+
+        assertNull(known.getVoidedAt());
+        verify(saleRepository, never()).save(any());
+    }
+
+    // ── Payment corrections from the till ─────────────────────────────────
+
+    private static ShiftSyncRequest requestWithPayments(
+            BigDecimal cashReceived, List<ShiftSyncRequest.SalePaymentData> payments) {
+        return new ShiftSyncRequest(List.of(new ShiftSyncRequest.ShiftData(
+            "shift-1", "branch-1", "till-1", SalesConstants.SHIFT_STATUS_OPEN,
+            "owner-id", new BigDecimal("5000.00"), new BigDecimal("5000.00"),
+            null, null, null, null, null, false, false,
+            Instant.parse("2026-08-20T08:00:00Z"), null, null,
+            List.of(new ShiftSyncRequest.SaleData(
+                "sale-1", "branch-1", SalesConstants.SALE_STATUS_COMPLETED, "idem-1",
+                new BigDecimal("1500.00"), cashReceived, "owner-id", null,
+                Instant.parse("2026-08-20T10:00:00Z"), null, null, null,
+                List.of(), payments)),
+            null, null)), null, null);
+    }
+
+    private static zelisline.ub.sales.domain.SalePayment storedPayment(
+            String id, String method, String amount, String reference) {
+        var p = new zelisline.ub.sales.domain.SalePayment();
+        p.setId(id);
+        p.setSaleId("sale-1");
+        p.setMethod(method);
+        p.setAmount(new BigDecimal(amount));
+        p.setReference(reference);
+        p.setSortOrder(0);
+        return p;
+    }
+
+    @Test
+    void tillCorrectionFromCashToMpesaReplacesThePayments() {
+        var known = existingSale(SalesConstants.SALE_STATUS_COMPLETED);
+        known.setCashReceived(new BigDecimal("1500.00"));
+        when(saleRepository.findByIdAndBusinessId("sale-1", "cloud-biz")).thenReturn(Optional.of(known));
+        when(salePaymentRepository.findBySaleIdOrderBySortOrderAsc("sale-1"))
+            .thenReturn(List.of(storedPayment("pay-1", "CASH", "1500.00", null)));
+
+        service().ingest("cloud-biz", requestWithPayments(null, List.of(
+            new ShiftSyncRequest.SalePaymentData("pay-2", "MPESA", new BigDecimal("1500"), "QKX1", 0))));
+
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(salePaymentRepository, saleRepository);
+        order.verify(salePaymentRepository).deleteBySaleId("sale-1");
+        order.verify(salePaymentRepository).flush();
+        order.verify(salePaymentRepository).save(argThat((zelisline.ub.sales.domain.SalePayment p) ->
+            "pay-2".equals(p.getId()) && "sale-1".equals(p.getSaleId()) && "MPESA".equals(p.getMethod())
+                && "QKX1".equals(p.getReference())
+                && new BigDecimal("1500").compareTo(p.getAmount()) == 0));
+        order.verify(saleRepository).save(known);
+        assertNull(known.getCashReceived());
+        assertEquals(SalesConstants.SALE_STATUS_COMPLETED, known.getStatus());
+        verify(eventPublisher, never()).publishEvent(any(RealtimeBridge.SaleCompletedEvent.class));
+    }
+
+    @Test
+    void identicalPaymentsAreLeftAlone() {
+        var known = existingSale(SalesConstants.SALE_STATUS_COMPLETED);
+        when(saleRepository.findByIdAndBusinessId("sale-1", "cloud-biz")).thenReturn(Optional.of(known));
+        // Same tender: amount differs only in scale, blank reference counts as none.
+        when(salePaymentRepository.findBySaleIdOrderBySortOrderAsc("sale-1"))
+            .thenReturn(List.of(storedPayment("pay-1", "CASH", "1500.00", "")));
+
+        service().ingest("cloud-biz", requestWithPayments(new BigDecimal("1500.00"), List.of(
+            new ShiftSyncRequest.SalePaymentData("pay-1", "CASH", new BigDecimal("1500"), null, 0))));
+
+        verify(salePaymentRepository, never()).deleteBySaleId(any());
+        verify(salePaymentRepository, never()).save(any());
+        verify(saleRepository, never()).save(any());
+    }
+
+    @Test
+    void absentPaymentsFromAnOlderBuildAreLeftAlone() {
+        var known = existingSale(SalesConstants.SALE_STATUS_COMPLETED);
+        when(saleRepository.findByIdAndBusinessId("sale-1", "cloud-biz")).thenReturn(Optional.of(known));
+
+        service().ingest("cloud-biz", requestWithPayments(null, null));
+
+        verify(salePaymentRepository, never()).findBySaleIdOrderBySortOrderAsc(any());
+        verify(salePaymentRepository, never()).deleteBySaleId(any());
+        verify(saleRepository, never()).save(any());
     }
 }

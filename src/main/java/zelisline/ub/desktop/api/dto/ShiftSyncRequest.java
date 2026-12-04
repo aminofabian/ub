@@ -59,7 +59,11 @@ public record ShiftSyncRequest(
         @NotNull Instant openedAt,
         Instant closedAt,
         BigDecimal cashTakenOut,
-        @Valid List<SaleData> sales
+        @Valid List<SaleData> sales,
+        /** The shift's cash drawouts (display copies on the receiving side; ADR 0072). Null from older builds. */
+        @Valid List<DrawoutSyncData> drawouts,
+        /** When the shift last changed (cloud → till paging); null from tills. */
+        Instant updatedAt
     ) {}
 
     public record SaleData(

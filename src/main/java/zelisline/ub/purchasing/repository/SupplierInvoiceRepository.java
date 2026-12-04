@@ -12,6 +12,34 @@ import zelisline.ub.purchasing.domain.SupplierInvoice;
 
 public interface SupplierInvoiceRepository extends JpaRepository<SupplierInvoice, String> {
 
+    /** Desktop: newest bills first, for the supplier-payments sync. */
+    @Query("""
+            select i.id from SupplierInvoice i
+             where i.businessId = :businessId
+               and i.invoiceDate >= :since
+             order by i.invoiceDate desc, i.id desc
+            """)
+    List<String> findRecentIdsForDesktopPaymentSync(
+            @Param("businessId") String businessId,
+            @Param("since") java.time.LocalDate since,
+            org.springframework.data.domain.Pageable pageable);
+
+    /** Desktop: adopt the online shop's paid total for a bill. */
+    @org.springframework.data.jpa.repository.Modifying
+    @Query("update SupplierInvoice i set i.cloudAmountPaid = :paid where i.id = :id and i.businessId = :businessId")
+    int updateCloudAmountPaid(
+            @Param("businessId") String businessId,
+            @Param("id") String id,
+            @Param("paid") java.math.BigDecimal paid);
+
+    /** Desktop: correct the creation time of a bill mirrored from the online shop (column is not updatable via the entity). */
+    @org.springframework.data.jpa.repository.Modifying
+    @Query("update SupplierInvoice i set i.createdAt = :createdAt where i.id = :id and i.businessId = :businessId")
+    int updateCreatedAt(
+            @Param("businessId") String businessId,
+            @Param("id") String id,
+            @Param("createdAt") java.time.Instant createdAt);
+
     /** Read-only supplier portal view: invoices for local suppliers linked to this marketplace supplier. */
     @Query("""
             SELECT si FROM SupplierInvoice si

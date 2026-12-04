@@ -34,6 +34,11 @@ public class NoOpDeviceBridge implements DeviceBridge {
     }
 
     @Override
+    public void openUrl(String url) {
+        log.debug("device bridge disabled — open url ignored");
+    }
+
+    @Override
     public BridgeHealth health() {
         return new BridgeHealth(false, null, null, "Device bridge disabled");
     }

@@ -137,6 +137,7 @@ public class GatewayStkPushService {
     private final InboundTillPaymentService inboundTillPaymentService;
     private final ObjectProvider<zelisline.ub.messaging.application.SmsCreditPurchaseService> smsCreditPurchaseService;
     private final ObjectProvider<zelisline.ub.billing.application.SubscriptionRenewalService> subscriptionRenewalService;
+    private final ObjectProvider<zelisline.ub.desktop.license.purchase.DesktopLicensePurchaseService> desktopLicensePurchaseService;
     private final ObjectProvider<zelisline.ub.domainoffer.application.DomainOfferService> domainOfferService;
     private final ObjectProvider<zelisline.ub.finance.application.ProfitPocketService> profitPocketService;
     private final ObjectProvider<zelisline.ub.restaurant.application.DineInService> dineInService;
@@ -911,12 +912,19 @@ public class GatewayStkPushService {
                         GatewayStkPushStatuses.PENDING,
                         StkPushContextType.DOMAIN_THEME_OFFER);
             }
+            if (push.isEmpty()) {
+                push = pushRepository.findFirstByMerchantReferenceAndStatusAndContextType(
+                        parsed.reference().trim(),
+                        GatewayStkPushStatuses.PENDING,
+                        StkPushContextType.DESKTOP_LICENSE_PURCHASE);
+            }
         }
         if (push.isEmpty()
                 || (push.get().getContextType() != StkPushContextType.DOMAIN_ORDER
                 && push.get().getContextType() != StkPushContextType.SMS_CREDIT_PURCHASE
                 && push.get().getContextType() != StkPushContextType.SUBSCRIPTION_RENEWAL
-                && push.get().getContextType() != StkPushContextType.DOMAIN_THEME_OFFER)) {
+                && push.get().getContextType() != StkPushContextType.DOMAIN_THEME_OFFER
+                && push.get().getContextType() != StkPushContextType.DESKTOP_LICENSE_PURCHASE)) {
             log.warn("KopoKopo platform webhook: no platform STK push checkout={} ref={}",
                     parsed.gatewayCheckoutId(), parsed.reference());
             return true;
@@ -1598,6 +1606,7 @@ public class GatewayStkPushService {
             case KIOSK_PAY_TOPUP -> confirmKioskPayTopUp(push);
             case SMS_CREDIT_PURCHASE -> confirmSmsCreditPurchase(push);
             case SUBSCRIPTION_RENEWAL -> confirmSubscriptionRenewal(push);
+            case DESKTOP_LICENSE_PURCHASE -> confirmDesktopLicensePurchase(push);
             case DOMAIN_THEME_OFFER -> confirmDomainThemeOffer(push);
             case PROFIT_POCKET -> confirmProfitPocket(push);
             case ROOM_BOOKING_DEPOSIT -> confirmRoomBookingDeposit(push);
@@ -1663,6 +1672,18 @@ public class GatewayStkPushService {
                 push.getGatewayCheckoutId(),
                 push.getGatewayTransactionId(),
                 push.getPhoneNumber());
+    }
+
+    private void confirmDesktopLicensePurchase(GatewayStkPush push) {
+        if (push.getContextId() == null) {
+            return;
+        }
+        var licences = desktopLicensePurchaseService.getIfAvailable();
+        if (licences == null) {
+            log.warn("Desktop licence order {} paid but the licence module is unavailable", push.getContextId());
+            return;
+        }
+        licences.markPaid(push.getContextId(), push.getId(), push.getGatewayTransactionId(), push.getAmount());
     }
 
     private void confirmSubscriptionRenewal(GatewayStkPush push) {
@@ -1795,6 +1816,16 @@ public class GatewayStkPushService {
                 }
             } catch (Exception e) {
                 log.warn("Failed to mark SMS credits purchase failed {}", push.getContextId(), e);
+            }
+        }
+        if (push.getContextType() == StkPushContextType.DESKTOP_LICENSE_PURCHASE && push.getContextId() != null) {
+            try {
+                var licences = desktopLicensePurchaseService.getIfAvailable();
+                if (licences != null) {
+                    licences.markFailed(push.getContextId(), push.getId(), reason);
+                }
+            } catch (Exception e) {
+                log.warn("Failed to mark desktop licence payment failed {}", push.getContextId(), e);
             }
         }
         if (push.getContextType() == StkPushContextType.SUBSCRIPTION_RENEWAL && push.getContextId() != null) {

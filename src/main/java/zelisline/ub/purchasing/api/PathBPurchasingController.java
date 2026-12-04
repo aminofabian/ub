@@ -42,6 +42,7 @@ public class PathBPurchasingController {
 
     private final PathBPurchaseService pathBPurchaseService;
     private final BranchResolutionService branchResolutionService;
+    private final zelisline.ub.catalog.application.DepartmentScopeService departmentScopeService;
 
     @PostMapping
     @PreAuthorize("hasPermission(null, 'purchasing.path_b.write')")
@@ -108,6 +109,7 @@ public class PathBPurchasingController {
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
+        scopeLine(request, body);
         return pathBPurchaseService.addLine(TenantRequestIds.resolveBusinessId(request), sessionId, body);
     }
 
@@ -120,6 +122,7 @@ public class PathBPurchasingController {
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
+        scopeLine(request, body);
         return pathBPurchaseService.patchLine(
                 TenantRequestIds.resolveBusinessId(request),
                 sessionId,
@@ -153,11 +156,22 @@ public class PathBPurchasingController {
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
+        // Only products of the caller's departments go on the shelf through here (ADR 0070).
+        departmentScopeService.assertItemsInScope(
+                TenantRequestIds.resolveBusinessId(request),
+                body.lines().stream().map(line -> line.itemId()).toList());
         return pathBPurchaseService.postSession(
                 TenantRequestIds.resolveBusinessId(request),
                 sessionId,
                 body,
                 idempotencyKey
         );
+    }
+
+    private void scopeLine(HttpServletRequest request, AddPathBLineRequest body) {
+        if (body.suggestedItemId() != null && !body.suggestedItemId().isBlank()) {
+            departmentScopeService.assertItemsInScope(
+                    TenantRequestIds.resolveBusinessId(request), java.util.List.of(body.suggestedItemId()));
+        }
     }
 }

@@ -98,6 +98,9 @@ public class SalePaymentAdjustService {
         applyCreditDebtDelta(businessId, sale, oldPayments, newPayments);
         replacePayments(businessId, saleId, newPayments);
         clearCashReceivedIfNeeded(sale, newPayments);
+        // Payments live in their own rows; mark the sale itself as changed so
+        // desktop sync carries the correction (ADR 0072).
+        sale.setUpdatedAt(java.time.Instant.now());
         saleRepository.save(sale);
 
         if (cashDelta.signum() != 0) {

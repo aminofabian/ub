@@ -4,6 +4,10 @@ public record SuppliersAccessPatchRequest(
         Boolean allowSupplierWriteForStockManager,
         Boolean allowSupplierWriteForCashier,
         Boolean allowLinkProductsForStockManager,
-        Boolean allowLinkProductsForCashier
+        Boolean allowLinkProductsForCashier,
+        Boolean allowLinkProductsForGroceryClerk,
+        Boolean allowCreateProductsForStockManager,
+        Boolean allowCreateProductsForCashier,
+        Boolean allowCreateProductsForGroceryClerk
 ) {
 }

@@ -56,4 +56,9 @@ public class DesktopDeviceService {
     public void openDataFolder() {
         deviceBridge.openDataFolder();
     }
+
+    /** Open a desktop-licence payment page in the system browser (ADR 0073). */
+    public void openUrl(String url) {
+        deviceBridge.openUrl(url);
+    }
 }

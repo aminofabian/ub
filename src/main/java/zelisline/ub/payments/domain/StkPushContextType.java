@@ -31,5 +31,7 @@ public enum StkPushContextType {
     /** Customer payment prompt sent from a WhatsApp conversation (M5). */
     WHATSAPP_CHAT,
     /** Online room-booking deposit paid by a public guest via M-Pesa STK (ADR 0031). */
-    ROOM_BOOKING_DEPOSIT
+    ROOM_BOOKING_DEPOSIT,
+    /** Desktop licence bought through a till's pay link, paid to Kiosk (ADR 0073). */
+    DESKTOP_LICENSE_PURCHASE
 }

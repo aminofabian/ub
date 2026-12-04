@@ -19,6 +19,12 @@ public interface DeviceBridge {
     void openDataFolder();
 
     /**
+     * Open a desktop-licence payment page in the system browser (ADR 0073).
+     * The shell only accepts https links to {@code /desktop-licence/pay}.
+     */
+    void openUrl(String url);
+
+    /**
      * Probe the sidecar for the Settings → Desktop "device bridge" status pill.
      * Never throws — an unreachable bridge is reported as {@code reachable=false}
      * so the caller can render the state instead of failing the request.

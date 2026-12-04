@@ -1,12 +1,15 @@
 package zelisline.ub.desktop.application;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
@@ -129,21 +132,69 @@ public class DesktopSyncPushService {
 
         // Sales not yet acknowledged by the cloud — includes sales made in the
         // still-open shift (realtime) and anything that piled up while offline.
-        List<Sale> pendingSales = saleRepository
-            .findByBusinessIdAndCloudSyncedAtIsNullOrderBySoldAtAsc(localId);
+        // Rows the online shop refused on their own are held back for a while
+        // so they cannot block everything behind them (see isolateRejected).
+        List<Sale> pendingSales = mergeById(
+            saleRepository.findByBusinessIdAndCloudSyncedAtIsNullOrderBySoldAtAsc(localId),
+            // Voided / refunded at the till after upload: send again (the
+            // cloud applies the status change only, never the lines).
+            saleRepository.findChangedSinceUploadForDesktop(
+                    localId, Instant.now().minus(CHANGED_SALES_WINDOW)),
+            Sale::getId)
+            .stream()
+            .filter(s -> !isHeldBack(s.getId()))
+            .sorted(Comparator.comparing(Sale::getSoldAt, Comparator.nullsLast(Comparator.naturalOrder())))
+            .toList();
         // Closed shifts whose final state was never uploaded (closing cash /
         // variance, or an empty shift) still need one last push at close.
         List<Shift> pendingClosedShifts = shiftRepository
             .findByBusinessIdAndStatusAndCloudSyncedAtIsNullOrderByClosedAtAsc(
                 localId,
                 SalesConstants.SHIFT_STATUS_CLOSED
-            );
+            )
+            .stream()
+            .filter(s -> !isHeldBack(s.getId()))
+            .toList();
+        // Open shifts never uploaded (opened, no sale yet) and shifts changed
+        // since their last upload (drawouts, paid-outs, refunds, close).
+        // Copies of online shifts are never sent back.
+        List<Shift> changedShifts = mergeById(
+                shiftRepository.findDesktopUploadCandidates(localId),
+                drawoutMirrorWriter == null
+                    ? List.of()
+                    : shiftRepository.findAllById(
+                        drawoutMirrorWriter.shiftIdsWithDrawoutChangesAfterUpload(localId)),
+                Shift::getId)
+            .stream()
+            .filter(s -> !isOnlineShiftCopy(s))
+            .filter(s -> !isHeldBack(s.getId()))
+            .toList();
+        // Never upload a sale that belongs to a copy of an online shift (a web
+        // sale pulled to this till and then touched here, e.g. a payment
+        // correction): it would carry the copy over the real online shift.
+        Set<String> copyShiftIds = shiftRepository
+            .findAllById(pendingSales.stream().map(Sale::getShiftId).distinct().toList())
+            .stream()
+            .filter(DesktopSyncPushService::isOnlineShiftCopy)
+            .map(Shift::getId)
+            .collect(Collectors.toSet());
+        if (!copyShiftIds.isEmpty()) {
+            pendingSales = pendingSales.stream()
+                .filter(s -> !copyShiftIds.contains(s.getShiftId()))
+                .toList();
+        }
         // Customers created or edited on the till since the last upload — pushed
         // in the SAME batch as the sales that reference them so the cloud's
         // sales.customer_id FK always resolves, whatever triggered the flush.
-        List<Customer> dirtyCustomers = customerRepository.findDirtyForDesktopSync(localId);
+        List<Customer> dirtyCustomers = customerRepository.findDirtyForDesktopSync(localId)
+            .stream()
+            .filter(c -> !isHeldBack(c.getId()))
+            .toList();
         // Same dirty-tracking pattern for the supplier directory.
-        List<Supplier> dirtySuppliers = supplierRepository.findDirtyForDesktopSync(localId);
+        List<Supplier> dirtySuppliers = supplierRepository.findDirtyForDesktopSync(localId)
+            .stream()
+            .filter(s -> !isHeldBack(s.getId()))
+            .toList();
 
         Set<String> shiftIds = new TreeSet<>();
         // Cap the batch so a long offline backlog is drained over several
@@ -151,6 +202,7 @@ public class DesktopSyncPushService {
         List<Sale> batchSales = firstPage(pendingSales, SALES_BATCH_MAX);
         batchSales.forEach(s -> shiftIds.add(s.getShiftId()));
         pendingClosedShifts.forEach(s -> shiftIds.add(s.getId()));
+        changedShifts.forEach(s -> shiftIds.add(s.getId()));
         if (shiftIds.isEmpty() && dirtyCustomers.isEmpty() && dirtySuppliers.isEmpty()) {
             int supplies = pushSupplies(localId, mapping);
             int confirmations = pushWebOrderConfirmations(localId, mapping);
@@ -169,19 +221,34 @@ public class DesktopSyncPushService {
         ShiftSyncRequest batch = buildBatch(batchSales, shiftsById, dirtyCustomers, dirtySuppliers, mapping);
 
         RestClient client = restClientBuilder.baseUrl(mapping.origin()).build();
-        ShiftSyncAck ack = postBatch(client, mapping, batch);
+        ShiftSyncAck ack;
+        try {
+            ack = postBatch(client, mapping, batch);
+        } catch (ResponseStatusException e) {
+            if (!isRejection(e)) {
+                throw e;
+            }
+            // The cloud ingests a batch all-or-nothing, so one bad row used to
+            // fail every retry and nothing newer ever reached the online shop.
+            log.warn("[DesktopSync] the online shop refused a batch of {} sale(s); "
+                + "sending them one at a time to find the bad row: {}", batchSales.size(), e.getReason());
+            int salesPushed = isolateRejected(client, mapping, batchSales, shiftsById,
+                mergeById(pendingClosedShifts, changedShifts, Shift::getId), dirtyCustomers, dirtySuppliers);
+            int suppliesPushed = pushSupplies(localId, mapping);
+            int confirmationsPushed = pushWebOrderConfirmations(localId, mapping);
+            return new SyncPushResult(0, salesPushed, suppliesPushed, confirmationsPushed, true);
+        }
 
         Instant syncedAt = Instant.now();
-        batchSales.forEach(s -> s.setCloudSyncedAt(syncedAt));
-        saleRepository.saveAll(batchSales);
+        batchSales.forEach(s -> markUploaded(s, syncedAt));
 
         // A closed shift is only fully uploaded once every one of its sales is
         // acknowledged; a shift with stragglers stays pending for the next run.
         List<Shift> closedToStamp = pendingClosedShifts.stream()
             .filter(s -> saleRepository.countByShiftIdAndCloudSyncedAtIsNull(s.getId()) == 0)
             .toList();
-        closedToStamp.forEach(s -> s.setCloudSyncedAt(syncedAt));
-        shiftRepository.saveAll(closedToStamp);
+        closedToStamp.forEach(s -> markUploaded(s, syncedAt));
+        stampChangedShifts(changedShifts, closedToStamp, syncedAt);
 
         dirtyCustomers.forEach(c -> c.setCloudSyncedAt(syncedAt));
         customerRepository.saveAll(dirtyCustomers);
@@ -271,6 +338,238 @@ public class DesktopSyncPushService {
 
     private static <T> List<T> firstPage(List<T> rows, int max) {
         return rows.size() <= max ? rows : rows.subList(0, max);
+    }
+
+    // ── Change tracking (ADR 0072) ────────────────────────────────────────
+
+    /** Voids / refunds on sales older than this are not re-sent. */
+    static final java.time.Duration CHANGED_SALES_WINDOW = java.time.Duration.ofDays(60);
+    /** Device-key prefix the till gives its copies of online shifts. */
+    public static final String ONLINE_SHIFT_KEY_PREFIX = "cloud:";
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DrawoutMirrorWriter drawoutMirrorWriter;
+
+    /**
+     * Stamp the upload marker with a version-checked bulk update, so
+     * updated_at does not move (any later write is then a real change) and a
+     * row changed during the upload is not marked (it goes again).
+     */
+    private void markUploaded(Sale sale, Instant at) {
+        if (saleRepository.markUploaded(sale.getId(), sale.getVersion(), at) == 0) {
+            log.debug("[DesktopSync] sale {} changed during upload; it goes again next flush", sale.getId());
+        }
+    }
+
+    private void markUploaded(Shift shift, Instant at) {
+        if (shiftRepository.markUploaded(shift.getId(), shift.getVersion(), at) == 0) {
+            log.debug("[DesktopSync] shift {} changed during upload; it goes again next flush", shift.getId());
+        }
+    }
+
+    /** Once per start: put rows stamped by older builds in step (see the repositories). */
+    public void tidyLegacyUploadMarkers() {
+        String localId = desktopBusinessId == null ? "" : desktopBusinessId.trim();
+        if (localId.isEmpty()) {
+            return;
+        }
+        int sales = saleRepository.tidyLegacyUploadMarkers(localId);
+        int shifts = shiftRepository.tidyLegacyUploadMarkers(localId);
+        if (sales + shifts > 0) {
+            log.info("[DesktopSync] put {} sale(s) and {} shift(s) stamped by an older build in step", sales, shifts);
+        }
+    }
+
+    /**
+     * A copy of a shift run online (another till or the web POS). Current
+     * copies carry the {@code cloud:} device key; copies made by older builds
+     * (placeholders created by the sales pull) are closed with no counted
+     * cash, which a real closed till shift always has.
+     */
+    public static boolean isOnlineShiftCopy(Shift s) {
+        String key = s.getTillDeviceKey();
+        if (key != null && key.startsWith(ONLINE_SHIFT_KEY_PREFIX)) {
+            return true;
+        }
+        return SalesConstants.SHIFT_STATUS_CLOSED.equals(s.getStatus())
+            && s.getCountedClosingCash() == null
+            && s.getCloudSyncedAt() != null;
+    }
+
+    private static <T> List<T> mergeById(List<T> a, List<T> b, java.util.function.Function<T, String> id) {
+        Map<String, T> out = new java.util.LinkedHashMap<>();
+        a.forEach(x -> out.put(id.apply(x), x));
+        b.forEach(x -> out.putIfAbsent(id.apply(x), x));
+        return new ArrayList<>(out.values());
+    }
+
+    /**
+     * Mark uploaded shifts as synced. An open shift is stamped right away (a
+     * later sale or drawout changes it again); a closed one only once all its
+     * sales are uploaded. A shift changed at the till during the upload fails
+     * its optimistic-lock check and simply goes again next time.
+     */
+    private void stampChangedShifts(List<Shift> changed, List<Shift> alreadyStamped, Instant syncedAt) {
+        Set<String> done = alreadyStamped.stream().map(Shift::getId).collect(Collectors.toSet());
+        for (Shift s : changed) {
+            if (done.contains(s.getId())) {
+                continue;
+            }
+            if (SalesConstants.SHIFT_STATUS_CLOSED.equals(s.getStatus())
+                    && saleRepository.countByShiftIdAndCloudSyncedAtIsNull(s.getId()) > 0) {
+                continue;
+            }
+            markUploaded(s, syncedAt);
+        }
+    }
+
+    // ── Rejected rows ─────────────────────────────────────────────────────
+
+    /** How long a refused row waits before it is tried again (master data may have caught up). */
+    static final Duration HELD_BACK_RETRY_AFTER = Duration.ofMinutes(30);
+    /** Rows sent one by one per flush once a batch is refused; the rest follow next flush. */
+    static final int ISOLATE_MAX = 50;
+
+    /** A sale, shift, customer or supplier the online shop refused on its own. */
+    public record HeldBack(String kind, String id, Instant soldAt, String reason, Instant heldAt) {}
+
+    private final Map<String, HeldBack> heldBack = new ConcurrentHashMap<>();
+
+    /** Rows currently held back, oldest sale first — shown on the sync pill. In memory; a restart retries them. */
+    public List<HeldBack> heldBack() {
+        return heldBack.values().stream()
+            .sorted(Comparator.comparing(HeldBack::heldAt))
+            .toList();
+    }
+
+    private boolean isHeldBack(String id) {
+        HeldBack h = heldBack.get(id);
+        if (h == null) {
+            return false;
+        }
+        if (h.heldAt().plus(HELD_BACK_RETRY_AFTER).isBefore(Instant.now())) {
+            heldBack.remove(id);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Send a refused batch again row by row: every row the online shop accepts
+     * is stamped as synced, and each row it refuses on its own is held back
+     * (with the shop's reason) so the rows behind it keep flowing. A network
+     * failure part-way stops the run; what was stamped stays stamped.
+     *
+     * @return number of sales the online shop accepted
+     */
+    private int isolateRejected(
+            RestClient client,
+            CloudSyncSession.Session mapping,
+            List<Sale> batchSales,
+            Map<String, Shift> shiftsById,
+            List<Shift> pendingClosedShifts,
+            List<Customer> dirtyCustomers,
+            List<Supplier> dirtySuppliers) {
+        int budget = ISOLATE_MAX;
+        // Directory rows first: sales may reference them.
+        for (Customer c : dirtyCustomers) {
+            if (budget-- <= 0) {
+                return 0;
+            }
+            String why = tryPost(client, mapping,
+                buildBatch(List.of(), Map.of(), List.of(c), List.of(), mapping));
+            if (why == null) {
+                c.setCloudSyncedAt(Instant.now());
+                customerRepository.save(c);
+            } else {
+                hold("customer", c.getId(), null, why);
+            }
+        }
+        for (Supplier s : dirtySuppliers) {
+            if (budget-- <= 0) {
+                return 0;
+            }
+            String why = tryPost(client, mapping,
+                buildBatch(List.of(), Map.of(), List.of(), List.of(s), mapping));
+            if (why == null) {
+                s.setCloudSyncedAt(Instant.now());
+                supplierRepository.save(s);
+            } else {
+                hold("supplier", s.getId(), null, why);
+            }
+        }
+        int accepted = 0;
+        for (Sale sale : batchSales) {
+            if (budget-- <= 0) {
+                return accepted;
+            }
+            Shift shift = shiftsById.get(sale.getShiftId());
+            Map<String, Shift> one = shift == null ? Map.of() : Map.of(shift.getId(), shift);
+            String why = tryPost(client, mapping,
+                buildBatch(List.of(sale), one, List.of(), List.of(), mapping));
+            if (why == null) {
+                markUploaded(sale, Instant.now());
+                accepted++;
+            } else {
+                hold("sale", sale.getId(), sale.getSoldAt(), why);
+            }
+        }
+        for (Shift shift : pendingClosedShifts) {
+            if (saleRepository.countByShiftIdAndCloudSyncedAtIsNull(shift.getId()) > 0) {
+                continue;
+            }
+            if (budget-- <= 0) {
+                return accepted;
+            }
+            String why = tryPost(client, mapping,
+                buildBatch(List.of(), Map.of(shift.getId(), shift), List.of(), List.of(), mapping));
+            if (why == null) {
+                markUploaded(shift, Instant.now());
+            } else {
+                hold("shift", shift.getId(), null, why);
+            }
+        }
+        return accepted;
+    }
+
+    /** Post one batch; null when accepted, the shop's reason when it refused it. Network errors propagate. */
+    private String tryPost(RestClient client, CloudSyncSession.Session mapping, ShiftSyncRequest batch) {
+        try {
+            postBatch(client, mapping, batch);
+            return null;
+        } catch (ResponseStatusException e) {
+            if (!isRejection(e)) {
+                throw e;
+            }
+            return e.getReason();
+        }
+    }
+
+    private void hold(String kind, String id, Instant soldAt, String reason) {
+        String why = reason == null ? "refused" : reason;
+        if (why.length() > 300) {
+            why = why.substring(0, 300) + "…";
+        }
+        heldBack.put(id, new HeldBack(kind, id, soldAt, why, Instant.now()));
+        log.warn("[DesktopSync] the online shop refused {} {} — held back for {} min: {}",
+            kind, id, HELD_BACK_RETRY_AFTER.toMinutes(), why);
+    }
+
+    /**
+     * True only when the online shop answered and refused the content: 400
+     * (validation), 409 (a missing reference or duplicate — how the shop
+     * reports constraint violations) or 422. Anything else — 404 or 5xx while
+     * the shop is being deployed, timeouts, an expired session — is the shop
+     * being unavailable, and holding good rows back would only delay them.
+     */
+    static boolean isRejection(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof org.springframework.web.client.RestClientResponseException r) {
+                int code = r.getStatusCode().value();
+                return code == 400 || code == 409 || code == 422;
+            }
+        }
+        return false;
     }
 
     /** Order + its lines (context for the cloud's fulfillment transition). */
@@ -411,7 +710,9 @@ public class DesktopSyncPushService {
                 shift.getOpenedAt(),
                 shift.getClosedAt(),
                 shift.getCashTakenOut(),
-                sales
+                sales,
+                drawoutMirrorWriter == null ? null : drawoutMirrorWriter.dataForShift(shift.getId()),
+                null
             ));
         }
         return new ShiftSyncRequest(data, customerData, supplierData);
@@ -664,7 +965,8 @@ public class DesktopSyncPushService {
                 invoice.getGrandTotal(),
                 invoice.getStatus(),
                 invoice.getNotes(),
-                invoiceLines
+                invoiceLines,
+                invoice.getCreatedAt()
             )
         );
     }
@@ -750,7 +1052,8 @@ public class DesktopSyncPushService {
             if (!isUnauthorized(e)) {
                 throw new ResponseStatusException(
                     HttpStatus.BAD_GATEWAY,
-                    "Could not upload sales to the online shop (" + e.getMessage() + ")"
+                    "Could not upload sales to the online shop (" + e.getMessage() + ")",
+                    e
                 );
             }
             CloudSyncSession.Session refreshed = cloudSyncSession
@@ -767,7 +1070,8 @@ public class DesktopSyncPushService {
             } catch (Exception e2) {
                 throw new ResponseStatusException(
                     HttpStatus.BAD_GATEWAY,
-                    "Could not upload sales to the online shop (" + e2.getMessage() + ")"
+                    "Could not upload sales to the online shop (" + e2.getMessage() + ")",
+                    e2
                 );
             }
         }

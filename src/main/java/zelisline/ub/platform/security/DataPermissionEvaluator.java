@@ -77,6 +77,11 @@ public class DataPermissionEvaluator implements PermissionEvaluator {
                     tenant.roleId()
             );
         }
+        if ("catalog.items.create".equals(perm)) {
+            // Anyone who may change the catalogue may add to it; floor roles by delegation (ADR 0070).
+            return permissions.hasPermission(tenant.roleId(), "catalog.items.write")
+                    || inventoryAccess.grantsDelegatedProductCreate(tenant.businessId(), tenant.roleId());
+        }
         if ("catalog.items.link_suppliers".equals(perm)) {
             return inventoryAccess.grantsDelegatedLinkSuppliers(
                     tenant.businessId(),

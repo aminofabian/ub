@@ -1,5 +1,7 @@
 package zelisline.ub.desktop.application;
 
+import java.util.List;
+
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,12 +42,22 @@ public class DesktopSyncScheduler {
     private final DesktopMessagePushService messagePushService;
     private final DesktopMessagePullService messagePullService;
     private final DesktopAuditPushService auditPushService;
+    private final org.springframework.context.ApplicationEventPublisher eventPublisher;
+    private final DesktopLicensePurchaseClient licensePurchaseClient;
+
+    @org.springframework.beans.factory.annotation.Value("${app.desktop.business-id:}")
+    private String desktopBusinessId;
 
     @EventListener(ApplicationReadyEvent.class)
     public void flushOnStartup() {
         if (cloudSyncSession.load().isEmpty()) {
             log.debug("[DesktopSync] startup: not connected to an online shop yet");
             return;
+        }
+        try {
+            syncPushService.tidyLegacyUploadMarkers();
+        } catch (Exception e) {
+            log.warn("[DesktopSync] could not tidy upload markers: {}", e.getMessage());
         }
         fullSyncService.refreshSessionQuietly();
         boolean started = fullSyncService.startFullSync(false);
@@ -61,6 +73,37 @@ public class DesktopSyncScheduler {
             initialDelayString = "${app.desktop.sync.retry-initial-delay-ms:15000}")
     public void scheduledFlush() {
         flush("scheduled");
+    }
+
+    /**
+     * Quick poll for sales made online, so they reach this till's dashboard
+     * within seconds instead of waiting for the 2-minute flush. A cheap call
+     * when there is nothing new (one small GET). Skips while the startup
+     * repair has not run yet, and whenever another sales pull is running.
+     */
+    @Scheduled(
+            fixedDelayString = "${app.desktop.sync.sales-poll-ms:20000}",
+            initialDelayString = "${app.desktop.sync.sales-poll-initial-delay-ms:30000}")
+    public void pollCloudSales() {
+        if (salesRepairPending || cloudSyncSession.load().isEmpty()) {
+            return;
+        }
+        try {
+            announce(syncPullService.pullCloudSales(), "sale");
+        } catch (Exception e) {
+            // Offline or refused: the regular flush reports it on the sync pill.
+            log.debug("[DesktopSync] quick sales poll failed: {}", e.getMessage());
+        }
+    }
+
+    /** Tell open dashboards that synced rows landed (screen refresh only; no SMS/push). */
+    private void announce(int count, String kind) {
+        String id = desktopBusinessId == null ? "" : desktopBusinessId.trim();
+        if (count <= 0 || id.isEmpty()) {
+            return;
+        }
+        eventPublisher.publishEvent(
+            new zelisline.ub.platform.realtime.RealtimeBridge.SyncedActivityEvent(id, kind));
     }
 
     /**
@@ -101,9 +144,13 @@ public class DesktopSyncScheduler {
         long lastFlushAt,
         long lastOkAt,
         boolean sessionExpired,
-        String lastError
+        String lastError,
+        /** Cashier-facing wording when the online shop refused records; null when none. */
+        String problem
     ) {}
 
+    private volatile boolean salesRepairPending = true;
+    private volatile boolean suppliesRepairPending = true;
     private volatile long lastFlushAt;
     private volatile long lastOkAt;
     private volatile boolean sessionExpired;
@@ -111,7 +158,8 @@ public class DesktopSyncScheduler {
 
     public SyncHealth health() {
         return new SyncHealth(
-            cloudSyncSession.load().isPresent(), lastFlushAt, lastOkAt, sessionExpired, lastError);
+            cloudSyncSession.load().isPresent(), lastFlushAt, lastOkAt, sessionExpired, lastError,
+            problem());
     }
 
     private void recordHealth(int failures, int streams, String firstError) {
@@ -137,6 +185,25 @@ public class DesktopSyncScheduler {
         }
     }
 
+    /**
+     * Rows the online shop refused are held back so the rest keep flowing,
+     * but they must not vanish silently: the cashier's pill shows this until
+     * they go through. Fixed wording only — the shop's reply (which can quote
+     * customer data) stays in the log.
+     */
+    private String problem() {
+        List<DesktopSyncPushService.HeldBack> held = syncPushService.heldBack();
+        if (held.isEmpty()) {
+            return null;
+        }
+        long sales = held.stream().filter(h -> "sale".equals(h.kind())).count();
+        String what = sales == held.size()
+            ? (sales == 1 ? "1 sale" : sales + " sales")
+            : held.size() + " record(s)";
+        return "The online shop would not accept " + what + " from this till. "
+            + "Other sales keep uploading. Ask your Kiosk contact to check the till's sync log.";
+    }
+
     private void flush(String reason) {
         if (cloudSyncSession.load().isEmpty()) {
             return;
@@ -145,7 +212,7 @@ public class DesktopSyncScheduler {
         // Each stream is isolated: one failure is logged and the rest still
         // run, so a wedged sales ingest can no longer block supplies, web-order
         // confirmations or message replies on every cycle (WP-6).
-        final int streams = 9;
+        final int streams = 15;
         int failures = 0;
         String firstError = null;
 
@@ -163,16 +230,55 @@ public class DesktopSyncScheduler {
             new DesktopMessagePushService.MessagePushResult(0, false);
 
         try {
-            pulled = syncPullService.pullCloudSales();
+            if (salesRepairPending) {
+                // Once per app start: re-pull recent days to fill lines older
+                // pulls dropped and pick up late-uploaded cloud sales.
+                pulled = syncPullService.repairRecentCloudSales();
+                salesRepairPending = false;
+            } else {
+                pulled = syncPullService.pullCloudSales();
+            }
         } catch (Exception e) {
             failures++;
             firstError = firstError == null ? "cloud sales: " + e.getMessage() : firstError;
         }
         try {
-            suppliesPulled = syncPullService.pullSupplies();
+            if (suppliesRepairPending) {
+                // Once per app start: fix bills older builds mirrored without
+                // their real date or later status changes.
+                suppliesPulled = syncPullService.repairRecentSupplies();
+                suppliesRepairPending = false;
+            } else {
+                suppliesPulled = syncPullService.pullSupplies();
+            }
         } catch (Exception e) {
             failures++;
             firstError = firstError == null ? "supplies: " + e.getMessage() : firstError;
+        }
+        int changedSales = 0;
+        try {
+            // Online payment corrections, voids and refunds on sales already here.
+            changedSales = syncPullService.pullChangedCloudSales();
+        } catch (Exception e) {
+            failures++;
+            firstError = firstError == null ? "changed sales: " + e.getMessage() : firstError;
+        }
+        int shiftsPulled = 0;
+        try {
+            // Shifts run online, with real figures and drawouts (ADR 0072).
+            shiftsPulled = syncPullService.pullCloudShifts();
+        } catch (Exception e) {
+            failures++;
+            firstError = firstError == null ? "shifts: " + e.getMessage() : firstError;
+        }
+        try {
+            // Paid totals of supplier bills, which are paid in the online shop (ADR 0071).
+            if (syncPullService.pullSupplierPayments() > 0) {
+                suppliesPulled = Math.max(suppliesPulled, 1);
+            }
+        } catch (Exception e) {
+            failures++;
+            firstError = firstError == null ? "supplier payments: " + e.getMessage() : firstError;
         }
         try {
             ordersPulled = syncPullService.pullWebOrders();
@@ -239,6 +345,10 @@ public class DesktopSyncScheduler {
         }
 
         recordHealth(failures, streams, firstError);
+        // A licence paid for while the popup was closed installs here (ADR 0073).
+        licensePurchaseClient.completePendingQuietly();
+        announce(pulled + shiftsPulled + changedSales, "sale");
+        announce(suppliesPulled, "supply");
 
         boolean anyWork = pulled > 0 || suppliesPulled > 0 || ordersPulled > 0 || movementsApplied > 0
             || customersPulled > 0 || auditsPushed > 0

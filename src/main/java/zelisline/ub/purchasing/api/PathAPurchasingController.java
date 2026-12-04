@@ -58,6 +58,8 @@ public class PathAPurchasingController {
     private final PurchaseOrderNotifyService purchaseOrderNotifyService;
     private final MarketplacePurchaseOrderService marketplacePurchaseOrderService;
     private final BranchResolutionService branchResolutionService;
+    private final zelisline.ub.catalog.application.DepartmentScopeService departmentScopeService;
+    private final zelisline.ub.purchasing.repository.PurchaseOrderLineRepository purchaseOrderLineRepository;
 
     @PostMapping("/purchase-orders")
     @PreAuthorize("hasPermission(null, 'purchasing.path_a.write')")
@@ -86,8 +88,26 @@ public class PathAPurchasingController {
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
-        return pathAPurchaseService.listPurchaseOrders(
-                TenantRequestIds.resolveBusinessId(request), supplierId, status);
+        String businessId = TenantRequestIds.resolveBusinessId(request);
+        List<PathAPurchaseOrderListRow> rows = pathAPurchaseService.listPurchaseOrders(businessId, supplierId, status);
+        java.util.Optional<java.util.Set<String>> scope = departmentScopeService.currentScope();
+        if (scope.isEmpty() || rows.isEmpty()) {
+            return rows;
+        }
+        // A person limited to departments sees the orders that carry their products, and empty drafts (ADR 0070).
+        List<zelisline.ub.purchasing.domain.PurchaseOrderLine> lines =
+                purchaseOrderLineRepository.findByPurchaseOrderIdIn(rows.stream().map(PathAPurchaseOrderListRow::id).toList());
+        java.util.Set<String> mine = departmentScopeService.itemsInScope(
+                businessId, scope.get(), lines.stream().map(line -> line.getItemId()).toList());
+        java.util.Set<String> withLines = new java.util.HashSet<>();
+        java.util.Set<String> visible = new java.util.HashSet<>();
+        for (zelisline.ub.purchasing.domain.PurchaseOrderLine line : lines) {
+            withLines.add(line.getPurchaseOrderId());
+            if (mine.contains(line.getItemId())) {
+                visible.add(line.getPurchaseOrderId());
+            }
+        }
+        return rows.stream().filter(row -> visible.contains(row.id()) || !withLines.contains(row.id())).toList();
     }
 
     @GetMapping("/purchase-orders/{purchaseOrderId}")
@@ -109,6 +129,7 @@ public class PathAPurchasingController {
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
+        departmentScopeService.assertItemsInScope(TenantRequestIds.resolveBusinessId(request), List.of(body.itemId()));
         return pathAPurchaseService.addPurchaseOrderLine(
                 TenantRequestIds.resolveBusinessId(request),
                 purchaseOrderId,
@@ -125,6 +146,9 @@ public class PathAPurchasingController {
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
+        departmentScopeService.assertItemsInScope(
+                TenantRequestIds.resolveBusinessId(request),
+                purchaseOrderLineRepository.findById(lineId).map(line -> List.of(line.getItemId())).orElse(List.of()));
         return pathAPurchaseService.updatePurchaseOrderLine(
                 TenantRequestIds.resolveBusinessId(request),
                 purchaseOrderId,
@@ -142,6 +166,9 @@ public class PathAPurchasingController {
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
+        departmentScopeService.assertItemsInScope(
+                TenantRequestIds.resolveBusinessId(request),
+                purchaseOrderLineRepository.findById(lineId).map(line -> List.of(line.getItemId())).orElse(List.of()));
         pathAPurchaseService.deletePurchaseOrderLine(
                 TenantRequestIds.resolveBusinessId(request),
                 purchaseOrderId,
@@ -236,6 +263,11 @@ public class PathAPurchasingController {
                 body.purchaseOrderId(), validatedBranch, body.receivedAt(), body.notes(), body.lines(),
                 body.overrideArrival());
         String businessId = TenantRequestIds.resolveBusinessId(request);
+        // Receiving puts stock on the shelf: only products of the caller's departments (ADR 0070).
+        java.util.Set<String> receiving = body.lines().stream().map(line -> line.purchaseOrderLineId()).collect(java.util.stream.Collectors.toSet());
+        departmentScopeService.assertItemsInScope(
+                businessId,
+                purchaseOrderLineRepository.findAllById(receiving).stream().map(line -> line.getItemId()).toList());
         java.util.Set<String> notOrderable = supplierContributionService == null
                 ? null
                 : supplierContributionService.notYetOrderableForPurchaseOrderLines(

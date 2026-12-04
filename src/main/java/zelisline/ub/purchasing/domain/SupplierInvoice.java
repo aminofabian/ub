@@ -61,6 +61,13 @@ public class SupplierInvoice {
     @Column(name = "notes", columnDefinition = "TEXT")
     private String notes;
 
+    /**
+     * Desktop till only: total paid on this bill in the online shop, refreshed
+     * by the supplier-payments sync. Null on the cloud and before the first sync.
+     */
+    @Column(name = "cloud_amount_paid", precision = 14, scale = 2)
+    private BigDecimal cloudAmountPaid;
+
     @Version
     @Column(name = "version", nullable = false)
     private long version;

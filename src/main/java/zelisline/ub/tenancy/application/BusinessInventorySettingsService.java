@@ -75,6 +75,14 @@ public class BusinessInventorySettingsService {
             "allowLinkProductsForStockManager";
     private static final String KEY_ALLOW_LINK_PRODUCTS_CASHIER =
             "allowLinkProductsForCashier";
+    private static final String KEY_ALLOW_LINK_PRODUCTS_GROCERY_CLERK =
+            "allowLinkProductsForGroceryClerk";
+    private static final String KEY_ALLOW_CREATE_PRODUCTS_STOCK_MANAGER =
+            "allowCreateProductsForStockManager";
+    private static final String KEY_ALLOW_CREATE_PRODUCTS_CASHIER =
+            "allowCreateProductsForCashier";
+    private static final String KEY_ALLOW_CREATE_PRODUCTS_GROCERY_CLERK =
+            "allowCreateProductsForGroceryClerk";
     private static final String KEY_ALLOW_RECEIVE_CASHIER = "allowReceiveForCashier";
     private static final String KEY_ALLOW_RECEIVE_STOCK_MANAGER =
             "allowReceiveForStockManager";
@@ -292,8 +300,13 @@ public class BusinessInventorySettingsService {
         return new SuppliersAccessSettingsResponse(
                 suppliers.path(KEY_ALLOW_SUPPLIER_WRITE_STOCK_MANAGER).asBoolean(false),
                 suppliers.path(KEY_ALLOW_SUPPLIER_WRITE_CASHIER).asBoolean(false),
-                suppliers.path(KEY_ALLOW_LINK_PRODUCTS_STOCK_MANAGER).asBoolean(false),
-                suppliers.path(KEY_ALLOW_LINK_PRODUCTS_CASHIER).asBoolean(false)
+                // Linking and adding products are floor jobs: on unless the owner switched them off (ADR 0070).
+                suppliers.path(KEY_ALLOW_LINK_PRODUCTS_STOCK_MANAGER).asBoolean(true),
+                suppliers.path(KEY_ALLOW_LINK_PRODUCTS_CASHIER).asBoolean(true),
+                suppliers.path(KEY_ALLOW_LINK_PRODUCTS_GROCERY_CLERK).asBoolean(true),
+                suppliers.path(KEY_ALLOW_CREATE_PRODUCTS_STOCK_MANAGER).asBoolean(true),
+                suppliers.path(KEY_ALLOW_CREATE_PRODUCTS_CASHIER).asBoolean(true),
+                suppliers.path(KEY_ALLOW_CREATE_PRODUCTS_GROCERY_CLERK).asBoolean(true)
         );
     }
 
@@ -446,6 +459,18 @@ public class BusinessInventorySettingsService {
                     KEY_ALLOW_LINK_PRODUCTS_CASHIER,
                     patch.allowLinkProductsForCashier()
             );
+        }
+        if (patch.allowLinkProductsForGroceryClerk() != null) {
+            suppliers.put(KEY_ALLOW_LINK_PRODUCTS_GROCERY_CLERK, patch.allowLinkProductsForGroceryClerk());
+        }
+        if (patch.allowCreateProductsForStockManager() != null) {
+            suppliers.put(KEY_ALLOW_CREATE_PRODUCTS_STOCK_MANAGER, patch.allowCreateProductsForStockManager());
+        }
+        if (patch.allowCreateProductsForCashier() != null) {
+            suppliers.put(KEY_ALLOW_CREATE_PRODUCTS_CASHIER, patch.allowCreateProductsForCashier());
+        }
+        if (patch.allowCreateProductsForGroceryClerk() != null) {
+            suppliers.put(KEY_ALLOW_CREATE_PRODUCTS_GROCERY_CLERK, patch.allowCreateProductsForGroceryClerk());
         }
     }
 

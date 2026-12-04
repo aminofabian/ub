@@ -53,7 +53,9 @@ public class DesktopLicenseReadOnlyFilter extends OncePerRequestFilter {
         "/api/v1/license",
         "/api/v1/desktop/setup",
         "/api/v1/desktop/connect",
-        "/api/v1/desktop/reconnect"
+        "/api/v1/desktop/reconnect",
+        // Buying a licence must work on an expired till (ADR 0073).
+        "/api/v1/desktop/license-purchase"
     );
 
     private final DesktopLicenseGuard licenseGuard;

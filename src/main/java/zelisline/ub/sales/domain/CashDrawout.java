@@ -87,6 +87,14 @@ public class CashDrawout {
     @Column(name = "applied_to_till", nullable = false)
     private boolean appliedToTill;
 
+    /**
+     * A display copy of a drawout from the other side of desktop sync (a till
+     * shift on the cloud, an online shift on a till). Read-only: approve,
+     * reject, void and expense actions refuse it (ADR 0072).
+     */
+    @Column(name = "mirrored", nullable = false)
+    private boolean mirrored;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 

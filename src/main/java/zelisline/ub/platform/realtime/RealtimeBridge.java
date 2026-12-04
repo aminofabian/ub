@@ -385,6 +385,30 @@ public class RealtimeBridge {
     }
 
     /**
+     * Desktop till: tell open dashboards (all branches) that synced sales or
+     * supplies landed, using the frame they already refresh on. One frame per
+     * sync batch, not per row.
+     */
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onSyncedActivity(SyncedActivityEvent event) {
+        boolean supply = "supply".equals(event.kind());
+        var dataMap = new LinkedHashMap<String, String>();
+        dataMap.put("branchId", "");
+        dataMap.put("synced", "true");
+        if (!supply) {
+            dataMap.put("saleId", "");
+            dataMap.put("amount", "0");
+        }
+        String payloadJson = toJson(dataMap);
+        if (payloadJson == null) return;
+        String eventId = UUID.randomUUID().toString();
+        String type = supply ? "supply.posted" : "sale.completed";
+        for (String sid : sessionRegistry.findSessionsByBranchOrBusinessWide(event.businessId(), null, "pos")) {
+            handler.sendFrame(sid, type, eventId, "MEDIUM", Instant.now(), payloadJson);
+        }
+    }
+
+    /**
      * Restaurant: a kitchen ticket was sent, changed stage or was voided. A nudge to re-read the
      * kitchen board or the ready list; it carries no order contents. Sent on the {@code pos}
      * channel, so a kitchen screen whose user cannot subscribe to it falls back to polling.
@@ -909,6 +933,14 @@ public class RealtimeBridge {
 
     public record SaleCompletedEvent(
             String businessId, String branchId, String saleId, BigDecimal amount) {}
+
+    /**
+     * Desktop till: sales or supplies arrived from the online shop through
+     * sync. A screen-refresh signal only — unlike {@link SaleCompletedEvent} it
+     * has no SMS, push or onboarding listeners, so mirrored sales never text a
+     * customer twice. {@code kind} is "sale" or "supply".
+     */
+    public record SyncedActivityEvent(String businessId, String kind) {}
 
     /** Once-per-supply-bill signal for dashboards (Path B receive / Path A invoice). */
     public record SupplyPostedEvent(

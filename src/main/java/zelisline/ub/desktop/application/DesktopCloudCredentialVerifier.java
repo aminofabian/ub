@@ -36,12 +36,23 @@ public class DesktopCloudCredentialVerifier {
     private final RestClient.Builder restClientBuilder;
 
     public boolean verify(String email, String password) {
+        return login(email, password).isPresent();
+    }
+
+    /**
+     * Sign in to the linked online shop and return the response, or empty when
+     * the online shop rejects the credentials or cannot be reached. Callers that
+     * need more than "is this a member of the shop" (for example, reset needs
+     * the owner) read {@code user().roleId()}; system role ids are the same on
+     * the cloud and on this PC.
+     */
+    public Optional<LoginResponse> login(String email, String password) {
         if (email == null || email.isBlank() || password == null || password.isEmpty()) {
-            return false;
+            return Optional.empty();
         }
         Optional<CloudSyncSession.Session> session = cloudSyncSession.load();
         if (session.isEmpty()) {
-            return false;
+            return Optional.empty();
         }
         CloudSyncSession.Session s = session.get();
         try {
@@ -56,10 +67,13 @@ public class DesktopCloudCredentialVerifier {
                 .body(new LoginRequest(email, password))
                 .retrieve()
                 .body(LoginResponse.class);
-            return resp != null && resp.accessToken() != null && !resp.accessToken().isBlank();
+            if (resp == null || resp.accessToken() == null || resp.accessToken().isBlank()) {
+                return Optional.empty();
+            }
+            return Optional.of(resp);
         } catch (Exception e) {
             log.debug("[DesktopAuth] online verification failed for a staff sign-in: {}", e.getMessage());
-            return false;
+            return Optional.empty();
         }
     }
 }

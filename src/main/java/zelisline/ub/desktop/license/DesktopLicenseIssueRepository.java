@@ -19,6 +19,23 @@ public interface DesktopLicenseIssueRepository extends JpaRepository<DesktopLice
             String machineFingerprint,
             Pageable pageable);
 
+    /**
+     * Licences for this machine and shop that are still valid, longest-lasting
+     * first (perpetual first) — a paid renewal extends from the end of the
+     * best one (ADR 0073).
+     */
+    @Query("""
+        select i from DesktopLicenseIssue i
+         where i.machineFingerprint = :fingerprint
+           and lower(i.businessName) = lower(:businessName)
+           and (i.expiresAt is null or i.expiresAt > :now)
+         order by case when i.expiresAt is null then 0 else 1 end, i.expiresAt desc
+        """)
+    List<DesktopLicenseIssue> findActiveForMachineAndBusiness(
+            @Param("fingerprint") String fingerprint,
+            @Param("businessName") String businessName,
+            @Param("now") Instant now);
+
     /** Tokens for a machine that are still valid (perpetual, or not yet expired). */
     @Query("""
         select count(i) from DesktopLicenseIssue i

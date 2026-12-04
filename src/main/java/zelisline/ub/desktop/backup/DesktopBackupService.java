@@ -46,6 +46,9 @@ public class DesktopBackupService {
     private final String dbPass;
     private final int retentionDays;
 
+    /** Backups taken before a reset; kept until someone deletes them by hand. */
+    static final String PRE_RESET_PREFIX = "ub-pre-reset-";
+
     public DesktopBackupService(
             @Value("${APP_DATA:${user.home}/.palmart}") String appDataDir,
             @Value("${APP_DESKTOP_DB_PORT:33306}") String dbPort,
@@ -88,9 +91,11 @@ public class DesktopBackupService {
         dirs.add("/opt/homebrew/opt/mariadb@10.11/bin/");
         dirs.add("/usr/local/opt/mariadb@10.11/bin/");
         dirs.add("/usr/bin/");
+        boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
         for (String name : names) {
+            String file = windows ? name + ".exe" : name;
             for (String dir : dirs) {
-                Path p = Path.of(dir, name);
+                Path p = Path.of(dir, file);
                 if (Files.isExecutable(p)) {
                     return p;
                 }
@@ -115,6 +120,17 @@ public class DesktopBackupService {
         String filename = runBackup();
         cleanupOldBackups();
         return filename;
+    }
+
+    /**
+     * Backup taken right before "Set up this till again" wipes the database.
+     * It gets its own timestamped name and is never pruned: it may hold the
+     * only copy of the previous shop's unsynced sales, and the new shop's
+     * backups on the same day must not overwrite it.
+     */
+    public String backupBeforeReset() throws IOException {
+        String stamp = java.time.LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd-HHmmss"));
+        return runBackup(PRE_RESET_PREFIX + stamp + ".sql.gz");
     }
 
     /** List existing backups with sizes and dates. */
@@ -174,8 +190,11 @@ public class DesktopBackupService {
     // ── internal ──────────────────────────────────────────────────────────
 
     private String runBackup() throws IOException {
+        return runBackup("ub-" + LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE) + ".sql.gz");
+    }
+
+    private String runBackup(String filename) throws IOException {
         ensureDir();
-        String filename = "ub-" + LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE) + ".sql.gz";
         Path dest = backupDir.resolve(filename);
         Path tmp = backupDir.resolve(filename + ".part");
         Path errFile = backupDir.resolve(filename + ".err");
@@ -237,8 +256,10 @@ public class DesktopBackupService {
         try (Stream<Path> files = Files.list(backupDir)) {
             files.filter(f -> {
                 try {
+                    String name = f.getFileName().toString();
                     return Files.getLastModifiedTime(f).toInstant().isBefore(cutoff)
-                        && f.getFileName().toString().endsWith(".sql.gz");
+                        && name.endsWith(".sql.gz")
+                        && !name.startsWith(PRE_RESET_PREFIX);
                 } catch (IOException e) { return false; }
             }).forEach(f -> {
                 try {

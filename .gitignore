@@ -43,3 +43,6 @@ out/
 !.env.*.example
 .envrc
 .direnv/
+
+# JVM heap dumps (large, may contain customer data)
+*.hprof

@@ -32,6 +32,7 @@ import zelisline.ub.tenancy.api.TenantRequestIds;
 public class ItemSupplierLinksController {
 
     private final ItemSupplierLinkService itemSupplierLinkService;
+    private final zelisline.ub.catalog.application.DepartmentScopeService departmentScopeService;
 
     @GetMapping
     @PreAuthorize("hasPermission(null, 'catalog.items.read')")
@@ -49,6 +50,7 @@ public class ItemSupplierLinksController {
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
+        departmentScopeService.assertItemsInScope(TenantRequestIds.resolveBusinessId(request), java.util.List.of(itemId));
         return itemSupplierLinkService.addLink(TenantRequestIds.resolveBusinessId(request), itemId, body);
     }
 
@@ -61,6 +63,7 @@ public class ItemSupplierLinksController {
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
+        departmentScopeService.assertItemsInScope(TenantRequestIds.resolveBusinessId(request), java.util.List.of(itemId));
         itemSupplierLinkService.removeLink(TenantRequestIds.resolveBusinessId(request), itemId, linkId);
     }
 
@@ -73,6 +76,7 @@ public class ItemSupplierLinksController {
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
+        departmentScopeService.assertItemsInScope(TenantRequestIds.resolveBusinessId(request), java.util.List.of(itemId));
         itemSupplierLinkService.setPrimaryLink(TenantRequestIds.resolveBusinessId(request), itemId, linkId);
     }
 
@@ -87,6 +91,7 @@ public class ItemSupplierLinksController {
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
+        departmentScopeService.assertItemsInScope(TenantRequestIds.resolveBusinessId(request), java.util.List.of(itemId));
         return itemSupplierLinkService.patchLink(TenantRequestIds.resolveBusinessId(request), itemId, linkId, body);
     }
 }

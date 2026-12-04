@@ -18,10 +18,12 @@ import org.springframework.web.server.ResponseStatusException;
 
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import zelisline.ub.desktop.api.dto.DesktopResetRequest;
 import zelisline.ub.desktop.api.dto.DesktopSetupRequest;
 import zelisline.ub.desktop.api.dto.DesktopSetupResponse;
 import zelisline.ub.desktop.api.dto.DesktopSetupStatusResponse;
 import zelisline.ub.desktop.application.CloudSyncSession;
+import zelisline.ub.desktop.application.DesktopResetAuthorizer;
 import zelisline.ub.desktop.application.DesktopSetupService;
 import zelisline.ub.tenancy.domain.Business;
 import zelisline.ub.tenancy.repository.BusinessRepository;
@@ -50,6 +52,7 @@ public class DesktopSetupController {
     private final CloudSyncSession cloudSyncSession;
     private final zelisline.ub.desktop.backup.DesktopBackupService backupService;
     private final zelisline.ub.desktop.device.DesktopDeviceService deviceService;
+    private final DesktopResetAuthorizer resetAuthorizer;
 
     @org.springframework.beans.factory.annotation.Value("${APP_DATA:${user.home}/.palmart}")
     private String appData;
@@ -112,6 +115,7 @@ public class DesktopSetupController {
      * Reset this PC so a different shop can be set up.
      *
      * <ol>
+     *   <li>Check the shop owner's email and password: reset wipes this PC.</li>
      *   <li>Back up the local database. If that fails, nothing is reset.</li>
      *   <li>Unlink the shop (soft delete + clear the cloud session and the
      *       init marker) so the wizard is available again.</li>
@@ -125,16 +129,24 @@ public class DesktopSetupController {
      * a soft delete, as before.
      */
     @PostMapping("/reset")
-    public ResponseEntity<DesktopSetupStatusResponse> reset() {
+    public ResponseEntity<DesktopSetupStatusResponse> reset(
+        @Valid @RequestBody DesktopResetRequest request
+    ) {
         if (desktopSetupService.isSetupRequired()) {
             throw new ResponseStatusException(
                 HttpStatus.CONFLICT,
                 "This till is not set up yet — open Setup to connect a shop"
             );
         }
+        // Reset drops the local database: only the shop owner may do it.
+        resetAuthorizer.assertOwner(
+            desktopSetupService.getDesktopBusinessId(),
+            request.email(),
+            request.password()
+        );
         String backupFile;
         try {
-            backupFile = backupService.backupNow();
+            backupFile = backupService.backupBeforeReset();
         } catch (Exception e) {
             log.error("[DesktopSetup] reset refused — backup failed: {}", e.getMessage());
             throw new ResponseStatusException(

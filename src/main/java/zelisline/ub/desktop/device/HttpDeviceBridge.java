@@ -62,6 +62,12 @@ public class HttpDeviceBridge implements DeviceBridge {
     }
 
     @Override
+    public void openUrl(String url) {
+        postBytes("/open-url", url.getBytes(java.nio.charset.StandardCharsets.UTF_8), "open url",
+            System.getenv().getOrDefault("APP_DESKTOP_BRIDGE_TOKEN", ""));
+    }
+
+    @Override
     public BridgeHealth health() {
         try {
             HttpRequest request = HttpRequest.newBuilder()
@@ -92,13 +98,21 @@ public class HttpDeviceBridge implements DeviceBridge {
     }
 
     private void postBytes(String path, byte[] body, String label) {
+        postBytes(path, body, label, null);
+    }
+
+    /** {@code bridgeToken}: the shell's per-launch secret, for routes web pages must not reach. */
+    private void postBytes(String path, byte[] body, String label, String bridgeToken) {
         try {
-            HttpRequest request = HttpRequest.newBuilder()
+            HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(sidecarUrl + path))
                 .timeout(Duration.ofSeconds(15))
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body))
-                .header("Content-Type", "application/octet-stream")
-                .build();
+                .header("Content-Type", "application/octet-stream");
+            if (bridgeToken != null && !bridgeToken.isBlank()) {
+                builder.header("X-Kiosk-Bridge-Token", bridgeToken);
+            }
+            HttpRequest request = builder.build();
             HttpResponse<String> response = client.send(
                 request,
                 HttpResponse.BodyHandlers.ofString()

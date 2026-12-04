@@ -100,6 +100,7 @@ public class ItemsController {
     private final UserItemTypeRepository userItemTypeRepository;
     private final BulkItemImageImportService bulkItemImageImportService;
     private final BulkPriceService bulkPriceService;
+    private final zelisline.ub.catalog.application.DepartmentScopeService departmentScopeService;
 
     @GetMapping
     @PreAuthorize("hasPermission(null, 'catalog.items.read')")
@@ -307,23 +308,16 @@ public class ItemsController {
      * from a forbidden department.</p>
      */
     private List<String> resolveCallerAllowedItemTypes(HttpServletRequest request, String requestedItemTypeId) {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        Object p = auth == null ? null : auth.getPrincipal();
-        if (!(p instanceof TenantPrincipal tp)) {
+        // Department heads, and stock managers with departments assigned, see only their departments (ADR 0070).
+        java.util.Optional<Set<String>> scope = departmentScopeService.currentScope();
+        if (scope.isEmpty()) {
             return null;
         }
-        if (!branchResolutionService.isGroceryClerkRole(tp.roleId())) {
-            return null;
-        }
-        List<String> assigned = userItemTypeRepository.findItemTypeIdsByUserId(tp.userId());
         String requested = requestedItemTypeId == null ? null : requestedItemTypeId.trim();
-        if (requested != null && !requested.isEmpty()) {
-            Set<String> allowed = Set.copyOf(assigned);
-            if (!allowed.contains(requested)) {
-                return List.of();
-            }
+        if (requested != null && !requested.isEmpty() && !scope.get().contains(requested)) {
+            return List.of();
         }
-        return assigned;
+        return List.copyOf(scope.get());
     }
 
     @PostMapping("/generate-description")
@@ -430,13 +424,14 @@ public class ItemsController {
     }
 
     @PostMapping
-    @PreAuthorize("hasPermission(null, 'catalog.items.write')")
+    @PreAuthorize("hasPermission(null, 'catalog.items.write') or hasPermission(null, 'catalog.items.create')")
     public ResponseEntity<ItemResponse> create(
             @Valid @RequestBody CreateItemRequest body,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
+        departmentScopeService.assertDepartmentInScope(body.itemTypeId());
         ItemCreateResult result = itemCatalogService.createItem(
                 TenantRequestIds.resolveBusinessId(request),
                 body,

@@ -27,7 +27,13 @@ public record ShiftListItemResponse(
         String shiftNumber,
         BigDecimal cashTakenOut,
         /** True for the hidden shift the system keeps for a till while the shop has shifts switched off. */
-        boolean autoManaged
+        boolean autoManaged,
+        /**
+         * True on the cloud for a shift a Kiosk Desktop till owns (ADR 0077 S4):
+         * closing it, editing its float, drawouts and voiding/refunding its sales
+         * are done on that till, and the API refuses them online.
+         */
+        boolean ownedByTill
 ) {
 
     /**

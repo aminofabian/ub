@@ -157,6 +157,8 @@ public class OpenShiftResolver {
         String shiftId = moves.get(0).getShiftId();
         return shiftRepository.findByIdAndBusinessId(shiftId, businessId)
                 .filter(s -> SalesConstants.SHIFT_STATUS_OPEN.equals(s.getStatus()))
+                // An old move record must not route a sale onto a till's shift (ADR 0077 S4).
+                .filter(s -> !s.isMirrored())
                 .filter(s -> branchId.equals(s.getBranchId()))
                 .filter(s -> !s.getOpenedAt().isAfter(soldAt))
                 .filter(s -> key.equals(tillAt(s, soldAt)));
@@ -165,7 +167,8 @@ public class OpenShiftResolver {
     /** Row-locked re-read of a shift found by {@link #findMovedAwayAt}; empty once it closed. */
     public Optional<Shift> lockIfStillOpen(String businessId, String shiftId) {
         return shiftRepository.findByIdAndBusinessIdForUpdate(shiftId, businessId)
-                .filter(s -> SalesConstants.SHIFT_STATUS_OPEN.equals(s.getStatus()));
+                .filter(s -> SalesConstants.SHIFT_STATUS_OPEN.equals(s.getStatus()))
+                .filter(s -> !s.isMirrored());
     }
 
     /** Which till a shift sat on at a moment, replaying its moves from the till it opened on. */

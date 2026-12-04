@@ -44,6 +44,7 @@ public class DesktopSyncScheduler {
     private final DesktopAuditPushService auditPushService;
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
     private final DesktopLicensePurchaseClient licensePurchaseClient;
+    private final DesktopCustomerMovementSyncService customerMovementSyncService;
 
     @org.springframework.beans.factory.annotation.Value("${app.desktop.business-id:}")
     private String desktopBusinessId;
@@ -58,6 +59,11 @@ public class DesktopSyncScheduler {
             syncPushService.tidyLegacyUploadMarkers();
         } catch (Exception e) {
             log.warn("[DesktopSync] could not tidy upload markers: {}", e.getMessage());
+        }
+        try {
+            syncPushService.requeueOpenShifts();
+        } catch (Exception e) {
+            log.warn("[DesktopSync] could not re-send open shifts: {}", e.getMessage());
         }
         fullSyncService.refreshSessionQuietly();
         boolean started = fullSyncService.startFullSync(false);
@@ -212,7 +218,7 @@ public class DesktopSyncScheduler {
         // Each stream is isolated: one failure is logged and the rest still
         // run, so a wedged sales ingest can no longer block supplies, web-order
         // confirmations or message replies on every cycle (WP-6).
-        final int streams = 15;
+        final int streams = 16;
         int failures = 0;
         String firstError = null;
 
@@ -337,6 +343,15 @@ public class DesktopSyncScheduler {
             failures++;
             firstError = firstError == null ? "push: " + e.getMessage() : firstError;
         }
+        DesktopCustomerMovementSyncService.Result customerMoney = new DesktopCustomerMovementSyncService.Result(0, 0);
+        try {
+            // Tabs, wallets and points as movements (ADR 0078), after this till's sales and customers
+            // went up and the online ones came down, so a row's sale and customer are there first.
+            customerMoney = customerMovementSyncService.sync();
+        } catch (Exception e) {
+            failures++;
+            firstError = firstError == null ? "customer balances: " + e.getMessage() : firstError;
+        }
         try {
             replies = messagePushService.pushPendingReplies();
         } catch (Exception e) {
@@ -357,6 +372,7 @@ public class DesktopSyncScheduler {
 
         boolean anyWork = pulled > 0 || suppliesPulled > 0 || ordersPulled > 0 || movementsApplied > 0
             || customersPulled > 0 || auditsPushed > 0
+            || customerMoney.pushed() > 0 || customerMoney.applied() > 0
             || messages.messages() > 0 || messages.replies() > 0
             || push.shiftsPushed() > 0 || push.salesPushed() > 0 || push.suppliesPushed() > 0
             || push.orderConfirmationsPushed() > 0 || replies.repliesPushed() > 0;

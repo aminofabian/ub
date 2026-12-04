@@ -108,6 +108,24 @@ public class DesktopSyncPushService {
     private String desktopBusinessId;
 
     /**
+     * Movement-sync state (ADR 0078). Optional so the hand-built service in unit tests need not pass it;
+     * null means no cut-over has begun.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private zelisline.ub.credits.repository.CustomerMovementSyncRepository movementSyncRepository;
+
+    void setMovementSyncRepository(zelisline.ub.credits.repository.CustomerMovementSyncRepository repo) {
+        this.movementSyncRepository = repo;
+    }
+
+    /** Once this till's snapshot is taken, its totals travel only as movements (ADR 0078 §2). */
+    private boolean movementMode(String businessId) {
+        return movementSyncRepository != null && businessId != null
+            && movementSyncRepository.findById(businessId)
+                .map(zelisline.ub.credits.domain.CustomerMovementSync::movementMode).orElse(false);
+    }
+
+    /**
      * Cap on rows per up-stream request. A till offline for weeks would
      * otherwise build one enormous body (gateway/body-size limits, memory);
      * the scheduler's next flush pushes the remainder (WP-10).
@@ -377,6 +395,23 @@ public class DesktopSyncPushService {
         int shifts = shiftRepository.tidyLegacyUploadMarkers(localId);
         if (sales + shifts > 0) {
             log.info("[DesktopSync] put {} sale(s) and {} shift(s) stamped by an older build in step", sales, shifts);
+        }
+    }
+
+    /**
+     * Once per start: send this till's open shifts up again, so the online
+     * shop marks each one as this till's and refuses to sell into, close or
+     * move it online (ADR 0077 S4). Cheap — a till has a handful of open
+     * shifts — and the online shop's ingest is idempotent.
+     */
+    public void requeueOpenShifts() {
+        String localId = desktopBusinessId == null ? "" : desktopBusinessId.trim();
+        if (localId.isEmpty()) {
+            return;
+        }
+        int shifts = shiftRepository.requeueOpenShiftsForUpload(localId, SalesConstants.SHIFT_STATUS_OPEN);
+        if (shifts > 0) {
+            log.info("[DesktopSync] re-sending {} open shift(s) so the online shop knows they are this till's", shifts);
         }
     }
 
@@ -673,8 +708,9 @@ public class DesktopSyncPushService {
         Set<String> cloudStaffIds = mapping.staffIds().stream().collect(Collectors.toSet());
         String ownerUserId = mapping.ownerUserId();
 
+        boolean movements = movementMode(desktopBusinessId == null ? null : desktopBusinessId.trim());
         List<ShiftSyncRequest.CustomerData> customerData = dirtyCustomers.stream()
-            .map(this::toCustomerData)
+            .map(c -> toCustomerData(c, movements))
             .toList();
 
         List<ShiftSyncRequest.SupplierData> supplierData = dirtySuppliers.stream()
@@ -715,7 +751,8 @@ public class DesktopSyncPushService {
                 null
             ));
         }
-        return new ShiftSyncRequest(data, customerData, supplierData);
+        return new ShiftSyncRequest(data, customerData, supplierData,
+            movements ? List.of(ShiftSyncRequest.CAPABILITY_CUSTOMER_MOVEMENTS) : null);
     }
 
     /**
@@ -780,7 +817,7 @@ public class DesktopSyncPushService {
     }
 
     /** Customer + phones + live credit state, as the till's authoritative copy. */
-    private ShiftSyncRequest.CustomerData toCustomerData(Customer customer) {
+    private ShiftSyncRequest.CustomerData toCustomerData(Customer customer, boolean movements) {
         List<ShiftSyncRequest.CustomerPhoneData> phones = customerPhoneRepository
             .findByCustomerIdOrderByCreatedAtAsc(customer.getId())
             .stream()
@@ -789,12 +826,17 @@ public class DesktopSyncPushService {
             .toList();
         ShiftSyncRequest.CreditAccountData credit = creditAccountRepository
             .findByCustomerIdAndBusinessId(customer.getId(), customer.getBusinessId())
-            .map(a -> new ShiftSyncRequest.CreditAccountData(
-                a.getBalanceOwed(),
-                a.getWalletBalance(),
-                a.getLoyaltyPoints(),
-                a.getCreditLimit(),
-                a.isCreditSuspended()))
+            .map(a -> movements
+                // Limit and suspension only: the money travels as movements.
+                ? new ShiftSyncRequest.CreditAccountData(
+                    null, null, null, a.getCreditLimit(), a.isCreditSuspended(), a.getCreditSettingsChangedAt())
+                : new ShiftSyncRequest.CreditAccountData(
+                    a.getBalanceOwed(),
+                    a.getWalletBalance(),
+                    a.getLoyaltyPoints(),
+                    a.getCreditLimit(),
+                    a.isCreditSuspended(),
+                    a.getCreditSettingsChangedAt()))
             .orElse(null);
         return new ShiftSyncRequest.CustomerData(
             customer.getId(),

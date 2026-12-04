@@ -29,6 +29,22 @@ public interface ShiftRepository extends JpaRepository<Shift, String> {
             @org.springframework.data.repository.query.Param("version") long version,
             @org.springframework.data.repository.query.Param("at") java.time.Instant at);
 
+    /**
+     * Desktop, once per start: the till's own open shifts go up again, so the
+     * online shop marks each as this till's (shifts.mirrored, ADR 0077 S4)
+     * even when nothing has been sold on it since the online shop learned to.
+     * Bulk update: updated_at and the version stay as they are. Copies of
+     * online shifts are open_remote, not open, so they are left alone.
+     */
+    @org.springframework.data.jpa.repository.Modifying(flushAutomatically = true)
+    @org.springframework.data.jpa.repository.Query(
+        "update Shift x set x.cloudSyncedAt = null where x.businessId = :businessId"
+            + " and x.status = :status and x.cloudSyncedAt is not null")
+    @org.springframework.transaction.annotation.Transactional
+    int requeueOpenShiftsForUpload(
+            @org.springframework.data.repository.query.Param("businessId") String businessId,
+            @org.springframework.data.repository.query.Param("status") String status);
+
     /** Desktop: a row copied from the online shop counts as in step as of its own last write. */
     @org.springframework.data.jpa.repository.Modifying(flushAutomatically = true)
     @org.springframework.data.jpa.repository.Query(
@@ -80,12 +96,16 @@ public interface ShiftRepository extends JpaRepository<Shift, String> {
             @Param("status") String status
     );
 
+    // The four open-shift lookups below skip a till's copy of its shift on the
+    // cloud (mirrored, ADR 0077 S4): nothing online sells into, closes or
+    // moves it, and an online shift may be open beside it.
     @Query("""
             select s from Shift s
              where s.businessId = :businessId
                and s.branchId = :branchId
                and s.tillDeviceKey = :tillDeviceKey
                and s.status = :status
+               and s.mirrored = false
             """)
     Optional<Shift> findByBusinessIdAndBranchIdAndTillDeviceKeyAndStatus(
             @Param("businessId") String businessId,
@@ -101,6 +121,7 @@ public interface ShiftRepository extends JpaRepository<Shift, String> {
                and s.branchId = :branchId
                and s.tillDeviceKey = :tillDeviceKey
                and s.status = :status
+               and s.mirrored = false
             """)
     Optional<Shift> findByBusinessIdAndBranchIdAndTillDeviceKeyAndStatusForUpdate(
             @Param("businessId") String businessId,
@@ -115,6 +136,7 @@ public interface ShiftRepository extends JpaRepository<Shift, String> {
                and s.branchId = :branchId
                and s.tillDeviceKey is null
                and s.status = :status
+               and s.mirrored = false
             """)
     Optional<Shift> findByBusinessIdAndBranchIdAndTillDeviceKeyIsNullAndStatus(
             @Param("businessId") String businessId,
@@ -129,6 +151,7 @@ public interface ShiftRepository extends JpaRepository<Shift, String> {
                and s.branchId = :branchId
                and s.tillDeviceKey is null
                and s.status = :status
+               and s.mirrored = false
             """)
     Optional<Shift> findByBusinessIdAndBranchIdAndTillDeviceKeyIsNullAndStatusForUpdate(
             @Param("businessId") String businessId,

@@ -265,6 +265,8 @@ public class ShiftHandoverService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "That shift is no longer open on this till.");
         }
+        // A handover asked for before the shift was known to be a till's (ADR 0077 S4).
+        TillShiftGuard.assertNotTillsShift(outgoing);
 
         String fromName = nameOf(businessId, h.getFromUserId());
         String toName = nameOf(businessId, userId);

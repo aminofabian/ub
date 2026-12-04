@@ -80,6 +80,10 @@ public class SalePaymentAdjustService {
         Sale sale = saleRepository.findByIdAndBusinessId(saleId, businessId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Sale not found"));
         assertSaleAdjustable(sale);
+        if (sale.getShiftId() != null) {
+            TillShiftGuard.assertNotTillsSale(
+                    shiftRepository.findByIdAndBusinessId(sale.getShiftId(), businessId).orElse(null));
+        }
 
         List<SalePayment> oldPayments = salePaymentRepository.findBySaleIdOrderBySortOrderAsc(saleId);
         List<NormalizedPayment> newPayments = normalizePayments(req.payments(), sale.amountDue());

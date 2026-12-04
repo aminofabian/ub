@@ -97,6 +97,16 @@ public class Shift {
     @Column(name = "auto_managed", nullable = false)
     private boolean autoManaged;
 
+    /**
+     * True on the cloud for a shift a Kiosk Desktop till uploaded: the till
+     * owns it and re-sends it, so the cloud never sells into it, closes it,
+     * moves it to a web till, hands it over or edits its float (ADR 0077 S4).
+     * Always false on a till, which marks its copies of online shifts with
+     * the {@code open_remote} status instead (ADR 0072).
+     */
+    @Column(name = "mirrored", nullable = false)
+    private boolean mirrored;
+
     /** When the desktop install uploaded this shift to the cloud (null = pending). */
     @Column(name = "cloud_synced_at")
     private Instant cloudSyncedAt;

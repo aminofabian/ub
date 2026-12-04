@@ -311,6 +311,11 @@ public class CustomerDirectoryService {
             if (patch.creditSuspended() != null) {
                 account.setCreditSuspended(patch.creditSuspended());
             }
+            if (!java.util.Objects.equals(oldCreditLimit, account.getCreditLimit())
+                    || oldSuspended != account.isCreditSuspended()) {
+                // Last writer wins between the till and the cloud (ADR 0078 D4).
+                account.setCreditSettingsChangedAt(java.time.Instant.now());
+            }
             creditAccountRepository.save(account);
         }
         if (patch.version() != null && patch.version() != customer.getVersion()) {

@@ -97,6 +97,7 @@ public class DrawoutService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Shift not found"));
 
         assertCashierMayInitiateDrawout(businessId, userId);
+        TillShiftGuard.assertNotTillsShift(shift);
 
         if (!SalesConstants.SHIFT_STATUS_OPEN.equals(shift.getStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Drawouts can only be created on an open shift");
@@ -583,6 +584,8 @@ public class DrawoutService {
         if (drawout.isAppliedToTill()) {
             return;
         }
+        // A till's shift: its drawer is counted on the till (ADR 0077 S4).
+        TillShiftGuard.assertNotTillsShift(shift);
         shift.setExpectedClosingCash(shift.getExpectedClosingCash()
                 .subtract(drawout.getAmount())
                 .setScale(2, RoundingMode.HALF_UP));
@@ -598,6 +601,7 @@ public class DrawoutService {
         if (!drawout.isAppliedToTill()) {
             return;
         }
+        TillShiftGuard.assertNotTillsShift(shift);
         shift.setExpectedClosingCash(shift.getExpectedClosingCash()
                 .add(drawout.getAmount())
                 .setScale(2, RoundingMode.HALF_UP));

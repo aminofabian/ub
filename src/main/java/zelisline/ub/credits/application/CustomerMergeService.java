@@ -17,6 +17,12 @@ import org.springframework.web.server.ResponseStatusException;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
+import zelisline.ub.credits.CreditTxnTypes;
+import zelisline.ub.credits.LoyaltyTxnTypes;
+import zelisline.ub.credits.MovementOrigins;
+import zelisline.ub.credits.WalletTxnTypes;
 import zelisline.ub.audit.AuditEventTypes;
 import zelisline.ub.audit.application.AuditEventBuilder;
 import zelisline.ub.audit.application.AuditEventPublisher;
@@ -47,6 +53,8 @@ public class CustomerMergeService {
     private final CustomerDirectoryService customerDirectoryService;
     private final AuditEventPublisher auditEventPublisher;
     private final AuditEventBuilder auditEventBuilder;
+    private final CustomerMovementWriter movementWriter;
+    private final Environment environment;
 
     @PersistenceContext
     private EntityManager entityManager;
@@ -58,6 +66,11 @@ public class CustomerMergeService {
             List<String> absorbIdsRaw,
             String actorUserId
     ) {
+        if (environment.acceptsProfiles(Profiles.of("desktop"))) {
+            // ADR 0078 D5: a till merge sums totals without movements, which can't sync.
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Merge customers in the online shop. This till receives the result with the next sync.");
+        }
         if (keepIdRaw == null || keepIdRaw.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "keepId is required");
         }
@@ -99,6 +112,9 @@ public class CustomerMergeService {
         CreditAccount keepAcc = creditAccountRepository
                 .findByCustomerIdAndBusinessIdForUpdate(keepId, businessId)
                 .orElseGet(() -> ensureCreditAccount(businessId, keepId));
+        BigDecimal keepOwedBefore = nz(keepAcc.getBalanceOwed());
+        BigDecimal keepWalletBefore = nz(keepAcc.getWalletBalance());
+        int keepPointsBefore = keepAcc.getLoyaltyPoints();
 
         for (Customer absorb : absorbs) {
             String absorbId = absorb.getId();
@@ -112,6 +128,15 @@ public class CustomerMergeService {
                 owedAdded = owedAdded.add(nz(absorbAcc.getBalanceOwed()));
                 walletAdded = walletAdded.add(nz(absorbAcc.getWalletBalance()));
                 loyaltyAdded += Math.max(0, absorbAcc.getLoyaltyPoints());
+                // Record the merge as movements so a till with movement sync follows it
+                // (ADR 0078 D5): each absorbed customer's totals leave it here...
+                movementWriter.credit(absorbAcc, absorbId, CreditTxnTypes.MERGE,
+                        nz(absorbAcc.getBalanceOwed()).negate(), MovementOrigins.LOCAL, null);
+                movementWriter.wallet(absorbAcc, absorbId, WalletTxnTypes.MERGE,
+                        nz(absorbAcc.getWalletBalance()).negate(), MovementOrigins.LOCAL, null);
+                movementWriter.loyalty(absorbAcc, absorbId, LoyaltyTxnTypes.MERGE,
+                        -absorbAcc.getLoyaltyPoints(), MovementOrigins.LOCAL, null);
+                entityManager.flush();
                 foldCreditAccount(keepAcc, absorbAcc);
             }
 
@@ -125,6 +150,13 @@ public class CustomerMergeService {
             customerRepository.save(absorb);
         }
 
+        // ...and arrive on the kept one, as the change merging made to it.
+        movementWriter.credit(keepAcc, keepId, CreditTxnTypes.MERGE,
+                nz(keepAcc.getBalanceOwed()).subtract(keepOwedBefore), MovementOrigins.LOCAL, null);
+        movementWriter.wallet(keepAcc, keepId, WalletTxnTypes.MERGE,
+                nz(keepAcc.getWalletBalance()).subtract(keepWalletBefore), MovementOrigins.LOCAL, null);
+        movementWriter.loyalty(keepAcc, keepId, LoyaltyTxnTypes.MERGE,
+                keepAcc.getLoyaltyPoints() - keepPointsBefore, MovementOrigins.LOCAL, null);
         creditAccountRepository.save(keepAcc);
         customerRepository.save(keep);
         entityManager.flush();
@@ -233,10 +265,12 @@ public class CustomerMergeService {
             if (keep.getCreditLimit() == null
                     || absorb.getCreditLimit().compareTo(keep.getCreditLimit()) > 0) {
                 keep.setCreditLimit(absorb.getCreditLimit());
+                keep.setCreditSettingsChangedAt(Instant.now());
             }
         }
-        if (absorb.isCreditSuspended()) {
+        if (absorb.isCreditSuspended() && !keep.isCreditSuspended()) {
             keep.setCreditSuspended(true);
+            keep.setCreditSettingsChangedAt(Instant.now());
         }
         if (absorb.isRemindersOptOut()) {
             keep.setRemindersOptOut(true);

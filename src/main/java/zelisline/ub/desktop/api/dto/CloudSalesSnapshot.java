@@ -97,6 +97,14 @@ public record CloudSalesSnapshot(
             BigDecimal walletBalance,
             int loyaltyPoints,
             BigDecimal creditLimit,
-            Boolean creditSuspended
-    ) {}
+            Boolean creditSuspended,
+            /** When the limit or suspension last changed online; last writer wins (ADR 0078 D4). */
+            java.time.Instant creditSettingsChangedAt
+    ) {
+        public CloudCreditAccountData(
+                BigDecimal balanceOwed, BigDecimal walletBalance, int loyaltyPoints,
+                BigDecimal creditLimit, Boolean creditSuspended) {
+            this(balanceOwed, walletBalance, loyaltyPoints, creditLimit, creditSuspended, null);
+        }
+    }
 }

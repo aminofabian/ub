@@ -768,7 +768,8 @@ public class DesktopSyncController {
                 creditAccount.getWalletBalance(),
                 creditAccount.getLoyaltyPoints(),
                 creditAccount.getCreditLimit(),
-                creditAccount.isCreditSuspended());
+                creditAccount.isCreditSuspended(),
+                creditAccount.getCreditSettingsChangedAt());
         return new CloudSalesSnapshot.CloudCustomerData(
             customer.getId(),
             customer.getName(),

@@ -82,8 +82,10 @@ public class CreditCustomerStatementService {
 
     private static StatementLineDto mapCreditTxn(CreditTransaction t) {
         BigDecimal amt = t.getAmount().setScale(MONEY_SCALE, RoundingMode.HALF_UP);
-        BigDecimal dr = CreditTxnTypes.DEBT.equals(t.getTxnType()) ? amt : BigDecimal.ZERO.setScale(MONEY_SCALE, RoundingMode.HALF_UP);
-        BigDecimal cr = CreditTxnTypes.DEBT.equals(t.getTxnType()) ? BigDecimal.ZERO.setScale(MONEY_SCALE, RoundingMode.HALF_UP) : amt;
+        boolean charge = CreditTxnTypes.DEBT.equals(t.getTxnType())
+                || (isSignedByDelta(t.getTxnType()) && t.getDelta() != null && t.getDelta().signum() > 0);
+        BigDecimal dr = charge ? amt : BigDecimal.ZERO.setScale(MONEY_SCALE, RoundingMode.HALF_UP);
+        BigDecimal cr = charge ? BigDecimal.ZERO.setScale(MONEY_SCALE, RoundingMode.HALF_UP) : amt;
         return new StatementLineDto(
                 t.getCreatedAt(),
                 "credit_" + t.getTxnType(),
@@ -96,7 +98,16 @@ public class CreditCustomerStatementService {
         BigDecimal amt = w.getAmount().setScale(MONEY_SCALE, RoundingMode.HALF_UP);
         BigDecimal debit = debitWalletExposure(w.getTxnType(), amt);
         BigDecimal credit = creditWalletExposure(w.getTxnType(), amt);
+        if (isSignedByDelta(w.getTxnType()) && w.getDelta() != null) {
+            debit = w.getDelta().signum() < 0 ? amt : zeroMoney();
+            credit = w.getDelta().signum() > 0 ? amt : zeroMoney();
+        }
         return new StatementLineDto(w.getCreatedAt(), "wallet_" + w.getTxnType(), debit, credit, w.getTxnType());
+    }
+
+    /** Merge and cut-over rows go either way; their delta says which (ADR 0078). */
+    private static boolean isSignedByDelta(String type) {
+        return CreditTxnTypes.MERGE.equals(type) || CreditTxnTypes.CUTOVER.equals(type);
     }
 
     private static BigDecimal debitWalletExposure(String type, BigDecimal amt) {

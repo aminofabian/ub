@@ -13,6 +13,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import lombok.RequiredArgsConstructor;
 import zelisline.ub.credits.CreditTxnTypes;
+import zelisline.ub.credits.MovementOrigins;
 import zelisline.ub.credits.WalletTxnTypes;
 import zelisline.ub.credits.domain.CreditAccount;
 import zelisline.ub.credits.domain.CreditTransaction;
@@ -72,7 +73,7 @@ public class WalletLedgerService {
                 towardAr = op.min(owed);
                 BigDecimal nextOwed = owed.subtract(towardAr).setScale(MONEY_SCALE, RoundingMode.HALF_UP);
                 acc.setBalanceOwed(nextOwed);
-                insertCreditPayment(businessId, acc.getId(), saleId, towardAr);
+                insertCreditTxn(businessId, acc, saleId, CreditTxnTypes.PAYMENT, towardAr, towardAr.negate());
             }
             towardWallet = op.subtract(towardAr).setScale(MONEY_SCALE, RoundingMode.HALF_UP);
         }
@@ -85,11 +86,11 @@ public class WalletLedgerService {
         acc.setLastActivityAt(Instant.now());
         creditAccountRepository.save(acc);
         if (spend.signum() > 0) {
-            walletTransactionRepository.save(row(businessId, acc.getId(), saleId, WalletTxnTypes.DEBIT_SALE, spend));
+            walletTransactionRepository.save(row(businessId, acc, saleId, WalletTxnTypes.DEBIT_SALE, spend, spend.negate()));
         }
         if (towardWallet.signum() > 0) {
             walletTransactionRepository.save(
-                    row(businessId, acc.getId(), saleId, WalletTxnTypes.CREDIT_OVERPAY_CHANGE, towardWallet));
+                    row(businessId, acc, saleId, WalletTxnTypes.CREDIT_OVERPAY_CHANGE, towardWallet, towardWallet));
         }
         return new OverpayAllocation(towardAr, towardWallet);
     }
@@ -163,17 +164,17 @@ public class WalletLedgerService {
         if (restoreAr.signum() > 0) {
             acc.setBalanceOwed(
                     acc.getBalanceOwed().add(restoreAr).setScale(MONEY_SCALE, RoundingMode.HALF_UP));
-            insertCreditTxn(businessId, acc.getId(), saleId, CreditTxnTypes.ADJUSTMENT, restoreAr);
+            insertCreditTxn(businessId, acc, saleId, CreditTxnTypes.ADJUSTMENT, restoreAr, restoreAr);
         }
         acc.setLastActivityAt(Instant.now());
         creditAccountRepository.save(acc);
         if (restoreSpend.signum() > 0) {
             walletTransactionRepository.save(
-                    row(businessId, acc.getId(), saleId, WalletTxnTypes.REVERSAL_VOID_SPEND_RESTORE, restoreSpend));
+                    row(businessId, acc, saleId, WalletTxnTypes.REVERSAL_VOID_SPEND_RESTORE, restoreSpend, restoreSpend));
         }
         if (removeOverpay.signum() > 0) {
             walletTransactionRepository.save(
-                    row(businessId, acc.getId(), saleId, WalletTxnTypes.REVERSAL_VOID_OVERPAY_CLAW, removeOverpay));
+                    row(businessId, acc, saleId, WalletTxnTypes.REVERSAL_VOID_OVERPAY_CLAW, removeOverpay, removeOverpay.negate()));
         }
         return restoreAr;
     }
@@ -217,7 +218,7 @@ public class WalletLedgerService {
         acc.setWalletBalance(acc.getWalletBalance().add(amt).setScale(MONEY_SCALE, RoundingMode.HALF_UP));
         acc.setLastActivityAt(Instant.now());
         creditAccountRepository.save(acc);
-        WalletTransaction w = row(businessId, acc.getId(), saleId, type, amt);
+        WalletTransaction w = row(businessId, acc, saleId, type, amt, amt);
         if (!blank(preferredTxnId)) {
             w.setId(preferredTxnId);
         }
@@ -238,20 +239,20 @@ public class WalletLedgerService {
                 });
     }
 
-    private void insertCreditPayment(String businessId, String creditAccountId, String saleId, BigDecimal amount) {
-        insertCreditTxn(businessId, creditAccountId, saleId, CreditTxnTypes.PAYMENT, amount);
-    }
-
     private void insertCreditTxn(
             String businessId,
-            String creditAccountId,
+            CreditAccount acc,
             String saleId,
             String type,
-            BigDecimal amount
+            BigDecimal amount,
+            BigDecimal delta
     ) {
         CreditTransaction txn = new CreditTransaction();
         txn.setBusinessId(businessId);
-        txn.setCreditAccountId(creditAccountId);
+        txn.setCreditAccountId(acc.getId());
+        txn.setCustomerId(acc.getCustomerId());
+        txn.setOrigin(MovementOrigins.LOCAL);
+        txn.setDelta(delta.setScale(MONEY_SCALE, RoundingMode.HALF_UP));
         txn.setSaleId(saleId);
         txn.setTxnType(type);
         txn.setAmount(amount.setScale(MONEY_SCALE, RoundingMode.HALF_UP));
@@ -260,14 +261,18 @@ public class WalletLedgerService {
 
     private static WalletTransaction row(
             String businessId,
-            String creditAccountId,
+            CreditAccount acc,
             String saleId,
             String type,
-            BigDecimal positiveAmountOrSignedReversalRemoval
+            BigDecimal positiveAmountOrSignedReversalRemoval,
+            BigDecimal delta
     ) {
         WalletTransaction row = new WalletTransaction();
         row.setBusinessId(businessId);
-        row.setCreditAccountId(creditAccountId);
+        row.setCreditAccountId(acc.getId());
+        row.setCustomerId(acc.getCustomerId());
+        row.setOrigin(MovementOrigins.LOCAL);
+        row.setDelta(delta.setScale(MONEY_SCALE, RoundingMode.HALF_UP));
         row.setSaleId(saleId);
         row.setTxnType(type);
         row.setAmount(positiveAmountOrSignedReversalRemoval.setScale(MONEY_SCALE, RoundingMode.HALF_UP));

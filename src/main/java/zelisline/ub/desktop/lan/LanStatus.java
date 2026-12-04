@@ -25,9 +25,25 @@ public record LanStatus(
          * the port (other devices will be blocked). Contains the admin one-liner
          * to open it. Null when the rule exists or can't be verified.
          */
-        String firewallNote
+        String firewallNote,
+        /**
+         * Non-null when this PC's LAN address moved since the tablets were given
+         * it (DHCP handed out a new one): the old URL, e.g.
+         * {@code http://192.168.1.5:5050}. Devices saved on it can no longer
+         * reach the till until they open {@link #lanUrl()}. Cleared by
+         * {@code POST /api/v1/desktop/lan/acknowledge-address}.
+         */
+        String previousLanUrl,
+        /**
+         * Name-based URL the desktop shell advertises over mDNS, e.g.
+         * {@code http://palmart.local:5050}, or null when it isn't advertising
+         * (LAN off, not restarted yet, or mDNS failed). Survives IP changes;
+         * {@link #lanUrl()} stays the fallback for devices that can't resolve
+         * {@code .local}.
+         */
+        String hostUrl
 ) {
     public LanStatus(boolean enabled, String lanUrl, List<String> addresses, int port) {
-        this(enabled, lanUrl, addresses, port, false, null);
+        this(enabled, lanUrl, addresses, port, false, null, null, null);
     }
 }

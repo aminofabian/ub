@@ -108,12 +108,28 @@ public class DesktopSyncIngestService {
     private final AuditEventRepository auditEventRepository;
     private final DrawoutMirrorWriter drawoutMirrorWriter;
 
+    /**
+     * Movement-sync state (ADR 0078). Optional so the hand-built services in unit tests need not pass it;
+     * null means no cut-over has begun.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private zelisline.ub.credits.repository.CustomerMovementSyncRepository movementSyncRepository;
+
+    void setMovementSyncRepository(zelisline.ub.credits.repository.CustomerMovementSyncRepository repo) {
+        this.movementSyncRepository = repo;
+    }
+
     @Transactional
     public ShiftSyncAck ingest(String businessId, ShiftSyncRequest request) {
         int customersIngested = 0;
+        // Once a cut-over has begun, tab, wallet and points totals travel only as movements: a till's
+        // absolute totals are ignored, whether it says so itself or not (ADR 0078 §2).
+        boolean movementMode = request.has(ShiftSyncRequest.CAPABILITY_CUSTOMER_MOVEMENTS)
+            || (movementSyncRepository != null && movementSyncRepository.findById(businessId)
+                .map(zelisline.ub.credits.domain.CustomerMovementSync::movementMode).orElse(false));
         if (request.customers() != null) {
             for (ShiftSyncRequest.CustomerData data : request.customers()) {
-                upsertCustomer(businessId, data);
+                upsertCustomer(businessId, data, movementMode);
                 customersIngested++;
             }
         }
@@ -238,7 +254,7 @@ public class DesktopSyncIngestService {
         return changed;
     }
 
-    private void upsertCustomer(String businessId, ShiftSyncRequest.CustomerData data) {
+    private void upsertCustomer(String businessId, ShiftSyncRequest.CustomerData data, boolean movementMode) {
         Customer customer = customerRepository
             .findByIdAndBusinessIdAndDeletedAtIsNull(data.id(), businessId)
             .orElseGet(() -> {
@@ -289,17 +305,39 @@ public class DesktopSyncIngestService {
                     created.setCustomerId(customer.getId());
                     return created;
                 });
-            acc.setBalanceOwed(data.creditAccount().balanceOwed());
-            if (data.creditAccount().walletBalance() != null) {
-                acc.setWalletBalance(data.creditAccount().walletBalance());
+            ShiftSyncRequest.CreditAccountData in = data.creditAccount();
+            if (!movementMode && in.balanceOwed() != null) {
+                acc.setBalanceOwed(in.balanceOwed());
+                if (in.walletBalance() != null) {
+                    acc.setWalletBalance(in.walletBalance());
+                }
+                if (in.loyaltyPoints() != null) {
+                    acc.setLoyaltyPoints(in.loyaltyPoints());
+                }
+                acc.setLastActivityAt(java.time.Instant.now());
             }
-            acc.setLoyaltyPoints(data.creditAccount().loyaltyPoints());
-            acc.setCreditLimit(data.creditAccount().creditLimit());
-            if (data.creditAccount().creditSuspended() != null) {
-                acc.setCreditSuspended(data.creditAccount().creditSuspended());
-            }
-            acc.setLastActivityAt(java.time.Instant.now());
+            adoptCreditSettings(acc, in.creditLimit(), in.creditSuspended(), in.creditSettingsChangedAt());
             creditAccountRepository.save(acc);
+        }
+    }
+
+    /**
+     * Credit limit and suspension: last writer wins by time (ADR 0078 D4). A till that sends no time
+     * (older build) is adopted as before.
+     */
+    static void adoptCreditSettings(
+            CreditAccount acc, java.math.BigDecimal limit, Boolean suspended, java.time.Instant changedAt) {
+        java.time.Instant local = acc.getCreditSettingsChangedAt();
+        if (local != null && (changedAt == null || !changedAt.isAfter(local))) {
+            // A dated change here beats an older one, and one with no time at all.
+            return;
+        }
+        acc.setCreditLimit(limit);
+        if (suspended != null) {
+            acc.setCreditSuspended(suspended);
+        }
+        if (changedAt != null) {
+            acc.setCreditSettingsChangedAt(changedAt);
         }
     }
 
@@ -829,6 +867,8 @@ public class DesktopSyncIngestService {
             });
 
         shift.setBranchId(data.branchId());
+        // The till owns this shift; online it is a read-only copy (ADR 0077 S4).
+        shift.setMirrored(true);
         // Blank → null: a legacy shift (no X-Till-Device-Id) is the shared
         // branch drawer, never an empty-string key.
         shift.setTillDeviceKey(blankToNull(data.tillDeviceKey()));

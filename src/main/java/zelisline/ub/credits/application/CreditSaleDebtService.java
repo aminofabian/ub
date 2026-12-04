@@ -12,6 +12,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import lombok.RequiredArgsConstructor;
 import zelisline.ub.credits.CreditTxnTypes;
+import zelisline.ub.credits.MovementOrigins;
 import zelisline.ub.credits.domain.CreditAccount;
 import zelisline.ub.credits.domain.CreditTransaction;
 import zelisline.ub.credits.repository.CreditAccountRepository;
@@ -43,7 +44,7 @@ public class CreditSaleDebtService {
         acc.setBalanceOwed(next);
         acc.setLastActivityAt(Instant.now());
         creditAccountRepository.save(acc);
-        insertTxn(businessId, acc.getId(), saleId, CreditTxnTypes.DEBT, scaled);
+        insertTxn(businessId, acc, saleId, CreditTxnTypes.DEBT, scaled, scaled);
     }
 
     @Transactional
@@ -64,7 +65,7 @@ public class CreditSaleDebtService {
         acc.setBalanceOwed(next);
         acc.setLastActivityAt(Instant.now());
         creditAccountRepository.save(acc);
-        insertTxn(businessId, acc.getId(), sale.getId(), CreditTxnTypes.ADJUSTMENT, credit);
+        insertTxn(businessId, acc, sale.getId(), CreditTxnTypes.ADJUSTMENT, credit, credit.negate());
     }
 
     @Transactional
@@ -84,7 +85,7 @@ public class CreditSaleDebtService {
         acc.setBalanceOwed(next);
         acc.setLastActivityAt(Instant.now());
         creditAccountRepository.save(acc);
-        insertTxn(businessId, acc.getId(), saleId, CreditTxnTypes.ADJUSTMENT, scaled);
+        insertTxn(businessId, acc, saleId, CreditTxnTypes.ADJUSTMENT, scaled, scaled.negate());
     }
 
     public void assertCustomerExists(String businessId, String customerId) {
@@ -169,7 +170,7 @@ public class CreditSaleDebtService {
         acc.setBalanceOwed(next);
         acc.setLastActivityAt(Instant.now());
         creditAccountRepository.save(acc);
-        insertTxn(businessId, acc.getId(), blankToNull(sourceId), CreditTxnTypes.PAYMENT, scaled);
+        insertTxn(businessId, acc, blankToNull(sourceId), CreditTxnTypes.PAYMENT, scaled, scaled.negate());
     }
 
     /**
@@ -198,7 +199,7 @@ public class CreditSaleDebtService {
         acc.setBalanceOwed(next);
         acc.setLastActivityAt(Instant.now());
         creditAccountRepository.save(acc);
-        insertTxn(businessId, acc.getId(), payment.getId(), CreditTxnTypes.PAYMENT_REVERSAL, scaled);
+        insertTxn(businessId, acc, payment.getId(), CreditTxnTypes.PAYMENT_REVERSAL, scaled, scaled);
     }
 
     private CreditAccount loadAccountForUpdate(String customerId, String businessId) {
@@ -216,10 +217,14 @@ public class CreditSaleDebtService {
         }
     }
 
-    private void insertTxn(String businessId, String creditAccountId, String saleId, String type, BigDecimal amount) {
+    private void insertTxn(
+            String businessId, CreditAccount acc, String saleId, String type, BigDecimal amount, BigDecimal delta) {
         CreditTransaction row = new CreditTransaction();
         row.setBusinessId(businessId);
-        row.setCreditAccountId(creditAccountId);
+        row.setCreditAccountId(acc.getId());
+        row.setCustomerId(acc.getCustomerId());
+        row.setOrigin(MovementOrigins.LOCAL);
+        row.setDelta(delta);
         row.setSaleId(saleId);
         row.setTxnType(type);
         row.setAmount(amount);

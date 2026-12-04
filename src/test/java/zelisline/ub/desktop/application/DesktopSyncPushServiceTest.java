@@ -289,6 +289,50 @@ class DesktopSyncPushServiceTest {
     }
 
     @Test
+    void withMovementSyncACustomerGoesUpWithoutItsTotals() {
+        // ADR 0078: once this till's cut-over snapshot is taken, the money travels as movements; the
+        // customer push carries only the limit and suspension, and says so.
+        zelisline.ub.credits.repository.CustomerMovementSyncRepository repo =
+            org.mockito.Mockito.mock(zelisline.ub.credits.repository.CustomerMovementSyncRepository.class);
+        zelisline.ub.credits.domain.CustomerMovementSync state = new zelisline.ub.credits.domain.CustomerMovementSync();
+        state.setStatus(zelisline.ub.credits.domain.CustomerMovementSync.COMPARED);
+        when(repo.findById(LOCAL_BUSINESS)).thenReturn(Optional.of(state));
+        service.setMovementSyncRepository(repo);
+
+        Customer jane = new Customer();
+        jane.setId("c-1");
+        jane.setBusinessId(LOCAL_BUSINESS);
+        jane.setName("Jane Doe");
+        when(customerRepository.findDirtyForDesktopSync(LOCAL_BUSINESS)).thenReturn(List.of(jane));
+        when(customerPhoneRepository.findByCustomerIdOrderByCreatedAtAsc("c-1")).thenReturn(List.of());
+        CreditAccount acc = new CreditAccount();
+        acc.setBalanceOwed(new BigDecimal("500.00"));
+        acc.setCreditLimit(new BigDecimal("1000.00"));
+        acc.setCreditSettingsChangedAt(java.time.Instant.parse("2026-12-01T08:00:00Z"));
+        when(creditAccountRepository.findByCustomerIdAndBusinessId("c-1", LOCAL_BUSINESS)).thenReturn(Optional.of(acc));
+        when(saleRepository.findByBusinessIdAndCloudSyncedAtIsNullOrderBySoldAtAsc(LOCAL_BUSINESS))
+            .thenReturn(List.of());
+        when(shiftRepository.findByBusinessIdAndStatusAndCloudSyncedAtIsNullOrderByClosedAtAsc(
+                LOCAL_BUSINESS, SalesConstants.SHIFT_STATUS_CLOSED))
+            .thenReturn(List.of());
+
+        server.expect(requestTo(CLOUD_ORIGIN + "/api/v1/desktop/sync/shifts"))
+            .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers
+                .jsonPath("$.capabilities[0]").value("customer-movements"))
+            .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers
+                .jsonPath("$.customers[0].creditAccount.balanceOwed").doesNotExist())
+            .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers
+                .jsonPath("$.customers[0].creditAccount.creditLimit").value(1000.0))
+            .andRespond(withSuccess(
+                "{\"shiftsIngested\":0,\"salesIngested\":0,\"salesSkipped\":0,\"suppliersIngested\":0}",
+                MediaType.APPLICATION_JSON));
+
+        service.pushPending();
+
+        server.verify();
+    }
+
+    @Test
     void nothingPendingIsAnEmptySuccess() {
         when(saleRepository.findByBusinessIdAndCloudSyncedAtIsNullOrderBySoldAtAsc(LOCAL_BUSINESS))
             .thenReturn(List.of());

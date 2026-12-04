@@ -18,6 +18,9 @@ public interface CustomerRepository extends JpaRepository<Customer, String> {
 
     Optional<Customer> findByIdAndBusinessIdAndDeletedAtIsNull(String id, String businessId);
 
+    /** Including soft-deleted (merged) customers: received movements still belong to them (ADR 0078). */
+    Optional<Customer> findByIdAndBusinessId(String id, String businessId);
+
     List<Customer> findByIdInAndBusinessIdAndDeletedAtIsNull(
             java.util.Collection<String> ids, String businessId);
 

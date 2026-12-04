@@ -276,6 +276,26 @@ class DesktopSyncIngestServiceTest {
     }
 
     @Test
+    void anUploadedTillShiftIsMarkedAsTheTillsCopy() {
+        // ADR 0077 S4: the cloud must not sell into, close or move a till's shift.
+        ShiftSyncRequest request = new ShiftSyncRequest(
+            List.of(new ShiftSyncRequest.ShiftData(
+                "shift-1", "branch-1", "till-1", SalesConstants.SHIFT_STATUS_OPEN,
+                "owner-id", BigDecimal.ZERO, BigDecimal.ZERO,
+                null, null, null, null, null, false, false,
+                Instant.parse("2026-08-20T08:00:00Z"), null, null, List.of(), null, null)),
+            null,
+            null);
+        when(shiftRepository.findByIdAndBusinessId("shift-1", "cloud-biz"))
+            .thenReturn(Optional.empty());
+
+        service().ingest("cloud-biz", request);
+
+        verify(shiftRepository).save(org.mockito.ArgumentMatchers.argThat(shift ->
+            ((zelisline.ub.sales.domain.Shift) shift).isMirrored()));
+    }
+
+    @Test
     void upsertsTillSuppliersIdPreservingly() {
         ShiftSyncRequest request = new ShiftSyncRequest(
             List.of(),

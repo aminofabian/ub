@@ -173,6 +173,17 @@ public class DesktopSyncPullService {
     @Value("${app.desktop.business-id:}")
     private String desktopBusinessId;
 
+    /**
+     * Movement-sync state (ADR 0078). Optional so the hand-built service in unit tests need not pass it;
+     * null means no cut-over has begun.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private zelisline.ub.credits.repository.CustomerMovementSyncRepository movementSyncRepository;
+
+    void setMovementSyncRepository(zelisline.ub.credits.repository.CustomerMovementSyncRepository repo) {
+        this.movementSyncRepository = repo;
+    }
+
     /** APP_DATA; holds the one-time sale-time repair marker. */
     @Value("${APP_DATA:${user.home}/.palmart}")
     private String appDataDir;
@@ -1468,7 +1479,12 @@ public class DesktopSyncPullService {
         return java.time.Duration.between(local, cloud).abs().compareTo(SALE_TIME_TOLERANCE) >= 0;
     }
 
-    /** Upsert a cloud customer (phones replaced wholesale; balance adopted as-is). */
+    /**
+     * Upsert a cloud customer (phones replaced wholesale; balance adopted
+     * as-is) — except a credit account the till changed and has not pushed
+     * yet: that one is left alone so the next push carries it up instead of
+     * this pull erasing it (ADR 0078 stop-gap; the full fix syncs movements).
+     */
     private void upsertCloudCustomer(String localId, CloudSalesSnapshot.CloudCustomerData data) {
         // Mirror is change-aware: an unchanged copy is left untouched (no
         // updated_at / cloud_synced_at bump, no phone delete+reinsert), so the
@@ -1482,6 +1498,22 @@ public class DesktopSyncPullService {
             c.setBusinessId(localId);
             return c;
         });
+        java.util.Optional<CreditAccount> localAccount = existing.isEmpty()
+            ? java.util.Optional.empty()
+            : creditAccountRepository.findByCustomerIdAndBusinessId(customer.getId(), localId);
+        // Once this till's cut-over snapshot is taken, tab, wallet and points arrive only as
+        // movements (ADR 0078 §2): the online totals are never adopted, and nothing is held back.
+        boolean movementMode = movementSyncRepository != null
+            && movementSyncRepository.findById(localId)
+                .map(zelisline.ub.credits.domain.CustomerMovementSync::movementMode).orElse(false);
+        // The credit-account part of the push's dirty query
+        // (CustomerRepository.findDirtyForDesktopSync): changed here after the
+        // last push, or never pushed.
+        boolean unpushedMoney = !movementMode && localAccount
+            .map(acc -> customer.getCloudSyncedAt() == null
+                || (acc.getUpdatedAt() != null && acc.getUpdatedAt().isAfter(customer.getCloudSyncedAt())))
+            .orElse(false);
+
         boolean changed = existing.isEmpty()
             || !java.util.Objects.equals(customer.getName(), data.name())
             || !java.util.Objects.equals(customer.getEmail(), data.email())
@@ -1492,8 +1524,12 @@ public class DesktopSyncPullService {
             customer.setNotes(data.notes());
             // Flush BEFORE any child row (phones / credit account) is queued —
             // Hibernate does not order unassociated inserts, and the FK on
-            // credit_accounts.customer_id would otherwise fire first.
-            customer.setCloudSyncedAt(java.time.Instant.now());
+            // credit_accounts.customer_id would otherwise fire first. The sync
+            // stamp is set again at the end, after the account is flushed;
+            // with unpushed money it must not move at all.
+            if (!unpushedMoney) {
+                customer.setCloudSyncedAt(java.time.Instant.now());
+            }
             customerRepository.saveAndFlush(customer);
         }
 
@@ -1515,48 +1551,96 @@ public class DesktopSyncPullService {
             }
         }
 
-        boolean balanceChanged = false;
+        boolean accountChanged = false;
+        CreditAccount savedAccount = null;
         if (data.creditAccount() != null) {
-            CreditAccount acc = creditAccountRepository
-                .findByCustomerIdAndBusinessId(customer.getId(), localId)
+            boolean[] created = {false};
+            CreditAccount acc = localAccount
+                .or(() -> creditAccountRepository.findByCustomerIdAndBusinessId(customer.getId(), localId))
                 .orElseGet(() -> {
+                    created[0] = true;
                     CreditAccount createdAcc = new CreditAccount();
                     createdAcc.setId(java.util.UUID.randomUUID().toString());
                     createdAcc.setBusinessId(localId);
                     createdAcc.setCustomerId(customer.getId());
                     return createdAcc;
                 });
-            // BigDecimal equality keeps an unchanged balance from dirtying the
-            // row; only touch last_activity_at when the balance actually moved.
+            java.time.Instant updatedBefore = acc.getUpdatedAt();
             BigDecimal incoming = data.creditAccount().balanceOwed() == null
                 ? java.math.BigDecimal.ZERO
                 : data.creditAccount().balanceOwed();
-            if (incoming.compareTo(acc.getBalanceOwed()) != 0) {
-                balanceChanged = true;
-                acc.setBalanceOwed(incoming);
-                acc.setLastActivityAt(java.time.Instant.now());
+            if (movementMode) {
+                // Money arrives as movements only.
+            } else if (unpushedMoney) {
+                // Keep the till's tab, wallet and points for the next push.
+                // Logged at warn: while the account stays unpushed (push
+                // failing or held back) the cloud's payments don't reach the
+                // till, and the till's next push overwrites them online.
+                if (incoming.compareTo(acc.getBalanceOwed()) != 0
+                        || data.creditAccount().loyaltyPoints() != acc.getLoyaltyPoints()
+                        || (data.creditAccount().walletBalance() != null
+                            && data.creditAccount().walletBalance().compareTo(acc.getWalletBalance()) != 0)) {
+                    log.warn("[desktop-sync] customer {}: the till has an unpushed tab/wallet/points change, "
+                        + "so the online figures were not adopted; the next push sends the till's", customer.getId());
+                }
+            } else {
+                // BigDecimal equality keeps an unchanged balance from dirtying
+                // the row; only touch last_activity_at when it actually moved.
+                if (incoming.compareTo(acc.getBalanceOwed()) != 0) {
+                    acc.setBalanceOwed(incoming);
+                    acc.setLastActivityAt(java.time.Instant.now());
+                }
+                if (data.creditAccount().walletBalance() != null) {
+                    acc.setWalletBalance(data.creditAccount().walletBalance());
+                }
+                acc.setLoyaltyPoints(data.creditAccount().loyaltyPoints());
             }
-            if (data.creditAccount().walletBalance() != null) {
-                acc.setWalletBalance(data.creditAccount().walletBalance());
-            }
-            acc.setLoyaltyPoints(data.creditAccount().loyaltyPoints());
-            acc.setCreditLimit(data.creditAccount().creditLimit());
-            if (data.creditAccount().creditSuspended() != null) {
-                acc.setCreditSuspended(data.creditAccount().creditSuspended());
-            }
-            creditAccountRepository.save(acc);
+            // Credit limit and suspension are settings, not money: the online
+            // value is adopted even while the till's money is unpushed, or the
+            // till's push would silently undo a suspension made online.
+            // Last writer wins by time when the online shop sends it (ADR 0078 D4).
+            DesktopSyncIngestService.adoptCreditSettings(acc, data.creditAccount().creditLimit(),
+                data.creditAccount().creditSuspended(), data.creditAccount().creditSettingsChangedAt());
+            // Flushed now so @PreUpdate has stamped updated_at before the sync
+            // stamp below is chosen to cover it. Hibernate issues no UPDATE
+            // when nothing changed, so updated_at then stays as it was.
+            savedAccount = creditAccountRepository.saveAndFlush(acc);
+            accountChanged = created[0]
+                || !java.util.Objects.equals(updatedBefore, savedAccount.getUpdatedAt());
         }
 
-        // Advance the sync stamp whenever ANY part of the customer changed —
-        // including balance/phones — so the dirty query below sees nothing to
-        // re-push (a balance the till merely adopted from the cloud must not
-        // bounce back, while a balance it changed itself stays dirty). The row
-        // already exists (created/flushed above or in an earlier cycle), so a
-        // plain save is enough here.
-        if (!changed && (phonesChanged || balanceChanged)) {
-            customer.setCloudSyncedAt(java.time.Instant.now());
+        // Advance the sync stamp only when something was written, so the dirty
+        // query sees nothing to re-push (a balance the till merely adopted
+        // from the cloud must not bounce back) and an unchanged mirror isn't
+        // rewritten on every pull. Never while the till holds unpushed money:
+        // that stays dirty so the next push carries it. Flushed at once so
+        // Customer @PreUpdate's updated_at lands inside the stamp's second.
+        if (!unpushedMoney && (changed || phonesChanged || accountChanged)) {
+            customer.setCloudSyncedAt(syncStampCovering(savedAccount));
             customerRepository.save(customer);
+            customerRepository.flush();
         }
+    }
+
+    /**
+     * A sync stamp no earlier than the account's {@code updated_at} as stored.
+     * That column is a whole-second TIMESTAMP — MariaDB (the desktop's
+     * database) truncates the fraction, MySQL rounds it — while
+     * {@code cloud_synced_at} keeps milliseconds; stamping "now" could leave
+     * the stored updated_at a fraction of a second later, so the account
+     * looked unpushed and bounced back to the cloud. Rounded up to the next
+     * whole second. Known gap until movements sync (ADR 0078): a till change
+     * to the same account committed within about two seconds of the pull
+     * stores an updated_at no later than this stamp, so it isn't seen as
+     * unpushed and a later pull can overwrite it.
+     */
+    static java.time.Instant syncStampCovering(CreditAccount account) {
+        java.time.Instant latest = java.time.Instant.now();
+        if (account != null && account.getUpdatedAt() != null && account.getUpdatedAt().isAfter(latest)) {
+            latest = account.getUpdatedAt();
+        }
+        java.time.Instant whole = latest.truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        return whole.equals(latest) ? whole : whole.plusSeconds(1);
     }
 
     private boolean phonesDiffer(
@@ -3105,7 +3189,7 @@ public class DesktopSyncPullService {
             return false;
         }
         if (SalesConstants.STOCK_REFERENCE_TYPE_SALE.equals(m.referenceType())) {
-            return saleRepository.findByIdAndBusinessId(refId, localId).isPresent();
+            return isSaleMadeOnThisTill(localId, refId);
         }
         if (PurchasingConstants.STOCK_REF_RAW_LINE.equals(m.referenceType())) {
             return rawPurchaseLineRepository.existsById(refId);
@@ -3115,6 +3199,28 @@ public class DesktopSyncPullService {
             return true;
         }
         return false;
+    }
+
+    /**
+     * True when the sale was rung up on this till, which already deducted its
+     * stock locally. A sale merely present here is not enough: the sales pull
+     * mirrors web-till and other-till sales first, with no stock change, so
+     * their cloud movement is the only deduction they get. Copies of online
+     * sales sit in a copy of an online shift (ADR 0072) — the same rule
+     * {@link #updateOnlineSaleCopy} uses. A sale not here yet was not made
+     * here either: the till only uploads sales it has stored.
+     */
+    private boolean isSaleMadeOnThisTill(String localId, String saleId) {
+        Sale sale = saleRepository.findByIdAndBusinessId(saleId, localId).orElse(null);
+        if (sale == null) {
+            return false;
+        }
+        Shift shift = sale.getShiftId() == null
+            ? null
+            : shiftRepository.findByIdAndBusinessId(sale.getShiftId(), localId).orElse(null);
+        // No shift to tell by (the FK makes this unexpected): keep the old,
+        // never-double-count answer.
+        return shift == null || !DesktopSyncPushService.isOnlineShiftCopy(shift);
     }
 
     /** True once the till's authoritative stock has been adopted by the cloud. */

@@ -341,6 +341,7 @@ public class ShiftService {
      */
     private static boolean isTransferable(Shift s) {
         return !s.isAutoManaged()
+                && !s.isMirrored()
                 && s.getTillDeviceKey() != null
                 && !s.getTillDeviceKey().isBlank();
     }
@@ -439,6 +440,7 @@ public class ShiftService {
         if (!SalesConstants.SHIFT_STATUS_OPEN.equals(s.getStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Shift is not open");
         }
+        TillShiftGuard.assertNotTillsShift(s);
         assertCanCloseShift(s, userId, roleId, tillDeviceHeader);
         assertRemoteBillsSettled(s);
         return finishClose(s, req, userId, true);
@@ -566,6 +568,8 @@ public class ShiftService {
                 businessId, SalesConstants.SHIFT_STATUS_OPEN)) {
             Shift s = shiftRepository.findByIdAndBusinessIdForUpdate(candidate.getId(), businessId)
                     .filter(found -> SalesConstants.SHIFT_STATUS_OPEN.equals(found.getStatus()))
+                    // A till's hidden shift is closed by the till itself.
+                    .filter(found -> !found.isMirrored())
                     .orElse(null);
             if (s == null) {
                 continue;
@@ -639,6 +643,7 @@ public class ShiftService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Only open shifts can have their opening float edited.");
         }
+        TillShiftGuard.assertNotTillsShift(s);
 
         BigDecimal oldOpening = s.getOpeningCash().setScale(2, RoundingMode.HALF_UP);
         BigDecimal oldExpected = s.getExpectedClosingCash().setScale(2, RoundingMode.HALF_UP);
@@ -875,7 +880,8 @@ public class ShiftService {
                 expenses, auditLog,
                 s.getCashTakenOut(),
                 saleCount(takings),
-                takingsTotal(takings)
+                takingsTotal(takings),
+                s.isMirrored()
         );
     }
 
@@ -1089,7 +1095,8 @@ public class ShiftService {
                 s.getTillDeviceKey(),
                 resolveTillLabel(s),
                 openingDenoms, closingDenoms,
-                s.getCashTakenOut()
+                s.getCashTakenOut(),
+                s.isMirrored()
         );
     }
 
@@ -1132,7 +1139,8 @@ public class ShiftService {
                 saleCount(takings), takingsTotal(takings),
                 resolveTillLabel(s), null,
                 s.getCashTakenOut(),
-                s.isAutoManaged()
+                s.isAutoManaged(),
+                s.isMirrored()
         );
     }
 

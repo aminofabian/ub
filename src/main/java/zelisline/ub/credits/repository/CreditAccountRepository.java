@@ -102,4 +102,24 @@ public interface CreditAccountRepository extends JpaRepository<CreditAccount, St
               and c.balanceOwed > 0
             """)
     long countOutstandingByBusinessId(@Param("businessId") String businessId);
+
+    /** Cut-over (ADR 0078 §3): every account of the business, locked, so the compared totals are a clean cut. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select c from CreditAccount c where c.businessId = :businessId order by c.id")
+    List<CreditAccount> findByBusinessIdForUpdate(@Param("businessId") String businessId);
+
+    /** D2/D6: negative wallet or points, or a tab over its limit — possible only from received movements. */
+    @Query("""
+            select c from CreditAccount c
+            where c.businessId = :businessId
+              and (c.walletBalance < 0 or c.loyaltyPoints < 0
+                   or (c.creditLimit is not null and c.balanceOwed > c.creditLimit)
+                   or ((c.balanceOwed <> 0 or c.walletBalance <> 0 or c.loyaltyPoints <> 0)
+                       and exists (select 1 from Customer x
+                                   where x.id = c.customerId and x.deletedAt is not null)))
+            order by c.updatedAt desc
+            """)
+    List<CreditAccount> findFlaggedForMovementSync(
+            @Param("businessId") String businessId,
+            org.springframework.data.domain.Pageable pageable);
 }

@@ -37,7 +37,13 @@ public record ShiftDetailResponse(
         /** Sales rung up in this shift that were not voided, fully refunded ones included. */
         int transactionCount,
         /** What those sales came to, less refunds on them, tips left out. */
-        BigDecimal totalSales
+        BigDecimal totalSales,
+        /**
+         * True on the cloud for a shift a Kiosk Desktop till owns (ADR 0077 S4):
+         * closing it, editing its float, drawouts and voiding/refunding its sales
+         * are done on that till, and the API refuses them online.
+         */
+        boolean ownedByTill
 ) {
 
     /**
@@ -53,7 +59,8 @@ public record ShiftDetailResponse(
                 totalSales,
                 null, null,
                 cashTakenOut,
-                false
+                false,
+                ownedByTill
         );
     }
 }

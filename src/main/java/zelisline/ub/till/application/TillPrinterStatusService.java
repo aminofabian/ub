@@ -119,6 +119,7 @@ public class TillPrinterStatusService {
             row.setLastOutcome(outcome);
             row.setConnectionType(request.connection());
             row.setPrinterName("none".equals(request.connection()) ? null : blankToNull(request.printerName()));
+            row.setPrinterPort("network".equals(request.connection()) ? request.printerPort() : null);
             row.setLastFailure("failed".equals(outcome) ? truncate(blankToNull(request.failure())) : null);
             row.setLastUserId(userId);
             if (branch != null) {

@@ -16,6 +16,11 @@ public final class WalletTxnTypes {
     public static final String CREDIT_PACKAGE_SESSION = "credit_package_session";
     public static final String CREDIT_REFUND = "credit_refund_sale";
 
+    /** Customer merge on the cloud: one row out of each absorbed customer, one into the kept one; signed by delta. */
+    public static final String MERGE = "merge";
+    /** Movement-sync cut-over: brings this side to the figure the owner chose; signed by delta (ADR 0078 §3). */
+    public static final String CUTOVER = "cutover";
+
     private WalletTxnTypes() {
     }
 }

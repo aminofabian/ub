@@ -37,6 +37,25 @@ public class CreditTransaction {
     @Column(name = "amount", nullable = false, precision = 14, scale = 2)
     private BigDecimal amount;
 
+    /** The customer this row belongs to; the same id on the till and the cloud (ADR 0078). */
+    @Column(name = "customer_id", length = 36)
+    private String customerId;
+
+    /**
+     * {@code local} written here (travels to the other side), {@code remote} received from it,
+     * {@code cutover} this side's cut-over adjustment; null for rows written before ADR 0078.
+     */
+    @Column(name = "origin", length = 8)
+    private String origin;
+
+    /** Signed change this row made to its stored total; null for rows written before ADR 0078. */
+    @Column(name = "delta", precision = 14, scale = 2)
+    private BigDecimal delta;
+
+    /** Till only: when the cloud confirmed it has this row. */
+    @Column(name = "synced_at")
+    private Instant syncedAt;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 

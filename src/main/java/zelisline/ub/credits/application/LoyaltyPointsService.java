@@ -11,6 +11,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import lombok.RequiredArgsConstructor;
 import zelisline.ub.credits.LoyaltyTxnTypes;
+import zelisline.ub.credits.MovementOrigins;
 import zelisline.ub.credits.domain.BusinessCreditSettings;
 import zelisline.ub.credits.domain.CreditAccount;
 import zelisline.ub.credits.domain.LoyaltyTransaction;
@@ -80,13 +81,13 @@ public class LoyaltyPointsService {
             }
             acc.setLoyaltyPoints(acc.getLoyaltyPoints() - spendPts);
             acc.setLastActivityAt(Instant.now());
-            loyaltyTransactionRepository.save(tx(businessId, acc.getId(), saleId, LoyaltyTxnTypes.REDEEM, spendPts));
+            loyaltyTransactionRepository.save(tx(businessId, acc, saleId, LoyaltyTxnTypes.REDEEM, spendPts, -spendPts));
         }
         int earnPts = calculateEarnPoints(grandTotal, settings);
         if (earnPts > 0) {
             acc.setLoyaltyPoints(acc.getLoyaltyPoints() + earnPts);
             acc.setLastActivityAt(Instant.now());
-            loyaltyTransactionRepository.save(tx(businessId, acc.getId(), saleId, LoyaltyTxnTypes.EARN, earnPts));
+            loyaltyTransactionRepository.save(tx(businessId, acc, saleId, LoyaltyTxnTypes.EARN, earnPts, earnPts));
             creditsJournalService.postLoyaltyEarnAccrual(
                     businessId,
                     pointsToKes(earnPts, settings),
@@ -121,7 +122,7 @@ public class LoyaltyPointsService {
         acc.setLoyaltyPoints(acc.getLoyaltyPoints() - earn + redeemed);
         acc.setLastActivityAt(Instant.now());
         creditAccountRepository.save(acc);
-        loyaltyTransactionRepository.save(tx(businessId, acc.getId(), saleId, LoyaltyTxnTypes.ADJUST_CLAW_VOID, redeemed - earn));
+        loyaltyTransactionRepository.save(tx(businessId, acc, saleId, LoyaltyTxnTypes.ADJUST_CLAW_VOID, redeemed - earn, redeemed - earn));
         if (earn > 0) {
             creditsJournalService.postLoyaltyEarnReversal(
                     businessId,
@@ -162,7 +163,7 @@ public class LoyaltyPointsService {
         acc.setLoyaltyPoints(acc.getLoyaltyPoints() + netRestore);
         acc.setLastActivityAt(Instant.now());
         creditAccountRepository.save(acc);
-        loyaltyTransactionRepository.save(tx(businessId, acc.getId(), saleId, LoyaltyTxnTypes.ADJUST_REFUND, netRestore));
+        loyaltyTransactionRepository.save(tx(businessId, acc, saleId, LoyaltyTxnTypes.ADJUST_REFUND, netRestore, netRestore));
         if (clawEarn > 0) {
             creditsJournalService.postLoyaltyEarnReversal(
                     businessId,
@@ -225,10 +226,14 @@ public class LoyaltyPointsService {
                 .setScale(MONEY_SCALE, RoundingMode.HALF_UP);
     }
 
-    private static LoyaltyTransaction tx(String businessId, String accountId, String saleId, String type, int pts) {
+    private static LoyaltyTransaction tx(
+            String businessId, CreditAccount acc, String saleId, String type, int pts, int delta) {
         LoyaltyTransaction row = new LoyaltyTransaction();
         row.setBusinessId(businessId);
-        row.setCreditAccountId(accountId);
+        row.setCreditAccountId(acc.getId());
+        row.setCustomerId(acc.getCustomerId());
+        row.setOrigin(MovementOrigins.LOCAL);
+        row.setDelta(delta);
         row.setSaleId(saleId);
         row.setTxnType(type);
         row.setPoints(pts);

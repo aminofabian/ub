@@ -27,6 +27,12 @@ public record ShiftResponse(
         String tillLabel,
         List<DenominationResponse> openingDenominations,
         List<DenominationResponse> closingDenominations,
-        BigDecimal cashTakenOut
+        BigDecimal cashTakenOut,
+        /**
+         * True on the cloud for a shift a Kiosk Desktop till owns (ADR 0077 S4):
+         * closing it, editing its float, drawouts and voiding/refunding its sales
+         * are done on that till, and the API refuses them online.
+         */
+        boolean ownedByTill
 ) {
 }

@@ -261,6 +261,62 @@ class TillPrinterStatusIT {
     }
 
     @Test
+    void networkPrinterKeepsPortButNeverHost() throws Exception {
+        report(businessA, userA, TILL_A, withPort(body(branchA, "network", null, "printed", now()), 9101))
+                .andExpect(status().isNoContent());
+        TillPrinterStatus row = statusRepository.findByBusinessIdAndDeviceKey(businessA, TILL_A).orElseThrow();
+        assertThat(row.getConnectionType()).isEqualTo("network");
+        assertThat(row.getPrinterPort()).isEqualTo(9101);
+        assertThat(row.getPrinterName()).isNull();
+    }
+
+    @Test
+    void portIsDroppedForOtherConnectionsAndWhenTheTillMovesOffNetwork() throws Exception {
+        Instant first = Instant.now().minus(2, ChronoUnit.MINUTES);
+        report(businessA, userA, TILL_A, withPort(body(branchA, "network", null, "printed", first), 9100))
+                .andExpect(status().isNoContent());
+        report(businessA, userA, TILL_A, withPort(body(branchA, "system", "XP-80", "printed", now()), 9100))
+                .andExpect(status().isNoContent());
+        TillPrinterStatus row = statusRepository.findByBusinessIdAndDeviceKey(businessA, TILL_A).orElseThrow();
+        assertThat(row.getConnectionType()).isEqualTo("system");
+        assertThat(row.getPrinterPort()).isNull();
+
+        report(businessB, userB, TILL_A, withPort(body(branchB, "none", null, "no_printer", now()), 9100))
+                .andExpect(status().isNoContent());
+        assertThat(statusRepository.findByBusinessIdAndDeviceKey(businessB, TILL_A).orElseThrow().getPrinterPort())
+                .isNull();
+    }
+
+    @Test
+    void lateReportDoesNotReplaceNewerPort() throws Exception {
+        Instant newer = Instant.now().minus(1, ChronoUnit.MINUTES);
+        report(businessA, userA, TILL_A, withPort(body(branchA, "network", null, "printed", newer), 9100))
+                .andExpect(status().isNoContent());
+        report(businessA, userA, TILL_A,
+                        withPort(body(branchA, "network", null, "printed", newer.minus(1, ChronoUnit.HOURS)), 6001))
+                .andExpect(status().isNoContent());
+        assertThat(statusRepository.findByBusinessIdAndDeviceKey(businessA, TILL_A).orElseThrow().getPrinterPort())
+                .isEqualTo(9100);
+    }
+
+    @Test
+    void portOutOfRangeIs400() throws Exception {
+        report(businessA, userA, TILL_A, withPort(body(branchA, "network", null, "printed", now()), 0))
+                .andExpect(status().isBadRequest());
+        report(businessA, userA, TILL_A, withPort(body(branchA, "network", null, "printed", now()), 65536))
+                .andExpect(status().isBadRequest());
+        assertThat(statusRepository.findAll()).isEmpty();
+    }
+
+    @Test
+    void reportWithoutPortFromOlderTillsStillWorks() throws Exception {
+        report(businessA, userA, TILL_A, body(branchA, "network", null, "printed", now()))
+                .andExpect(status().isNoContent());
+        assertThat(statusRepository.findByBusinessIdAndDeviceKey(businessA, TILL_A).orElseThrow().getPrinterPort())
+                .isNull();
+    }
+
+    @Test
     void desktopCheckInCountsTowardsItsTenant() throws Exception {
         mockMvc.perform(post("/api/v1/platform/desktop-installs")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -339,6 +395,11 @@ class TillPrinterStatusIT {
                 printerName == null ? "null" : "\"" + printerName + "\"",
                 outcome,
                 at.toString());
+    }
+
+    /** Adds {@code printerPort} to a report body. */
+    private static String withPort(String json, int port) {
+        return json.replaceFirst("\\{", "{\"printerPort\":" + port + ",");
     }
 
     private String business(String name, String slug) {

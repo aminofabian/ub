@@ -44,6 +44,7 @@ import zelisline.ub.catalog.repository.ItemTypeRepository;
 import zelisline.ub.desktop.api.dto.InventoryMovementSyncSnapshot;
 import zelisline.ub.desktop.api.dto.CloudCustomerSyncSnapshot;
 import zelisline.ub.purchasing.domain.StockMovement;
+import zelisline.ub.credits.domain.CreditAccount;
 import zelisline.ub.credits.domain.Customer;
 import zelisline.ub.credits.repository.CreditAccountRepository;
 import zelisline.ub.credits.repository.CustomerPhoneRepository;
@@ -1191,8 +1192,9 @@ class DesktopSyncPullServiceTest {
                 && c.getCloudSyncedAt() != null));
         verify(customerPhoneRepository).save(org.mockito.ArgumentMatchers.argThat(p ->
             "254700111222".equals(p.getPhone()) && p.isPrimary()));
-        // The cloud's balance is adopted as-is on the till's copy.
-        verify(creditAccountRepository).save(org.mockito.ArgumentMatchers.argThat(a ->
+        // The cloud's balance is adopted as-is on the till's copy (flushed so
+        // the sync stamp can cover its updated_at).
+        verify(creditAccountRepository).saveAndFlush(org.mockito.ArgumentMatchers.argThat(a ->
             new BigDecimal("500.00").compareTo(a.getBalanceOwed()) == 0));
         // The pulled sale keeps its customer reference (FK resolves after mirror).
         verify(saleRepository).save(org.mockito.ArgumentMatchers.argThat(sale ->
@@ -1238,6 +1240,123 @@ class DesktopSyncPullServiceTest {
         assertFalse(applied);
         verify(stockMovementRepository, never()).save(any());
         verify(itemRepository, never()).save(any());
+    }
+
+    /**
+     * In-memory sales, shifts and mirrored movement ids, so a sales pull and a
+     * later movements pull see each other's writes the way the real tables do.
+     */
+    private Item stubLocalStore(
+            java.util.Map<String, Sale> sales,
+            java.util.Map<String, Shift> shifts,
+            java.util.Set<String> movementIds,
+            String startingStock) {
+        when(saleRepository.findByIdAndBusinessId(anyString(), org.mockito.ArgumentMatchers.eq(LOCAL_BUSINESS)))
+            .thenAnswer(inv -> Optional.ofNullable(sales.get(inv.getArgument(0, String.class))));
+        when(saleRepository.save(any(Sale.class))).thenAnswer(inv -> {
+            Sale s = inv.getArgument(0);
+            sales.put(s.getId(), s);
+            return s;
+        });
+        when(shiftRepository.findByIdAndBusinessId(anyString(), org.mockito.ArgumentMatchers.eq(LOCAL_BUSINESS)))
+            .thenAnswer(inv -> Optional.ofNullable(shifts.get(inv.getArgument(0, String.class))));
+        when(shiftRepository.save(any(Shift.class))).thenAnswer(inv -> {
+            Shift s = inv.getArgument(0);
+            shifts.put(s.getId(), s);
+            return s;
+        });
+        when(stockMovementRepository.existsById(anyString()))
+            .thenAnswer(inv -> movementIds.contains(inv.getArgument(0, String.class)));
+        when(stockMovementRepository.save(any(StockMovement.class))).thenAnswer(inv -> {
+            StockMovement sm = inv.getArgument(0);
+            movementIds.add(sm.getId());
+            return sm;
+        });
+        Item item = new Item();
+        item.setId("item-1");
+        item.setBusinessId(LOCAL_BUSINESS);
+        item.setCurrentStock(new BigDecimal(startingStock));
+        when(itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull("item-1", LOCAL_BUSINESS))
+            .thenReturn(Optional.of(item));
+        return item;
+    }
+
+    @Test
+    void cloudPosSaleIsDeductedOnceAfterTheSalesPullStoredIt() throws Exception {
+        java.util.Map<String, Sale> sales = new java.util.HashMap<>();
+        java.util.Map<String, Shift> shifts = new java.util.HashMap<>();
+        java.util.Set<String> movementIds = new java.util.HashSet<>();
+        Item item = stubLocalStore(sales, shifts, movementIds, "10");
+
+        // The sales pull (every 20 s, and first in each flush) stores the web
+        // till's sale with no stock change...
+        expectSalesRequest("1970-01-01T00:00:00Z", snapshotJson(List.of(cloudSale("sale-1", 1L))));
+        assertEquals(1, service.pullCloudSales());
+        server.verify();
+        assertTrue(sales.containsKey("sale-1"), "the sale is mirrored before its movement arrives");
+        assertEquals(0, item.getCurrentStock().compareTo(new BigDecimal("10")));
+
+        // ...so the cloud's sale movement must land on the count: it was sold
+        // online, not on this till.
+        assertTrue(service.applyCloudMovement(
+            LOCAL_BUSINESS, movement("mv-s1", "item-1", "-1", "sale", "sale-1")));
+        assertEquals(0, item.getCurrentStock().compareTo(new BigDecimal("9")));
+
+        // A replay of the same movement (cursor retry, second page) is a no-op.
+        assertFalse(service.applyCloudMovement(
+            LOCAL_BUSINESS, movement("mv-s1", "item-1", "-1", "sale", "sale-1")));
+        assertEquals(0, item.getCurrentStock().compareTo(new BigDecimal("9")));
+    }
+
+    @Test
+    void cloudPosSaleIsDeductedWhenItsShiftWasPulledAsAnOpenOnlineShift() {
+        java.util.Map<String, Sale> sales = new java.util.HashMap<>();
+        java.util.Map<String, Shift> shifts = new java.util.HashMap<>();
+        Item item = stubLocalStore(sales, shifts, new java.util.HashSet<>(), "10");
+
+        // The shifts pull stored the web till's open shift first (ADR 0072).
+        Shift online = new Shift();
+        online.setId("web-shift");
+        online.setTillDeviceKey(DesktopSyncPushService.ONLINE_SHIFT_KEY_PREFIX + "browser-1");
+        online.setStatus(DesktopSyncPullService.SHIFT_STATUS_OPEN_ONLINE);
+        online.setCloudSyncedAt(Instant.now());
+        shifts.put("web-shift", online);
+        Sale sale = new Sale();
+        sale.setId("sale-w");
+        sale.setShiftId("web-shift");
+        sale.setCloudSyncedAt(Instant.now());
+        sales.put("sale-w", sale);
+
+        assertTrue(service.applyCloudMovement(
+            LOCAL_BUSINESS, movement("mv-w", "item-1", "-3", "sale", "sale-w")));
+        assertEquals(0, item.getCurrentStock().compareTo(new BigDecimal("7")));
+    }
+
+    @Test
+    void tillsOwnUploadedSaleIsNotDeductedTwice() {
+        java.util.Map<String, Sale> sales = new java.util.HashMap<>();
+        java.util.Map<String, Shift> shifts = new java.util.HashMap<>();
+        Item item = stubLocalStore(sales, shifts, new java.util.HashSet<>(), "10");
+
+        // Sold on this till (stock already deducted locally), then uploaded:
+        // the sale and its shift both carry cloud_synced_at.
+        Shift own = new Shift();
+        own.setId("own-shift");
+        own.setTillDeviceKey("till-abc");
+        own.setStatus(zelisline.ub.sales.SalesConstants.SHIFT_STATUS_CLOSED);
+        own.setCountedClosingCash(new BigDecimal("1500.00"));
+        own.setCloudSyncedAt(Instant.now());
+        shifts.put("own-shift", own);
+        Sale sale = new Sale();
+        sale.setId("sale-own");
+        sale.setShiftId("own-shift");
+        sale.setCloudSyncedAt(Instant.now());
+        sales.put("sale-own", sale);
+
+        assertFalse(service.applyCloudMovement(
+            LOCAL_BUSINESS, movement("mv-own", "item-1", "-2", "sale", "sale-own")));
+        assertEquals(0, item.getCurrentStock().compareTo(new BigDecimal("10")));
+        verify(stockMovementRepository, never()).save(any());
     }
 
     @Test
@@ -1297,5 +1416,249 @@ class DesktopSyncPullServiceTest {
         // ...and the cursor advances to the page's newest activity.
         verify(cloudSyncSession).persistLastCustomersPullAt(
             org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(next));
+    }
+
+    // --- Customer money: stop-gap of ADR 0078 ---------------------------------
+
+    private static final Instant SYNCED_AT = Instant.parse("2026-08-20T10:00:00.250Z");
+
+    /** A till customer last pushed at {@link #SYNCED_AT}, with a credit account. */
+    private CreditAccount tillCustomer(String name, String balance, Instant accountUpdatedAt) {
+        Customer customer = new Customer();
+        customer.setId("cust-1");
+        customer.setBusinessId(LOCAL_BUSINESS);
+        customer.setName(name);
+        customer.setCloudSyncedAt(SYNCED_AT);
+        when(customerRepository.findByIdAndBusinessIdAndDeletedAtIsNull("cust-1", LOCAL_BUSINESS))
+            .thenReturn(Optional.of(customer));
+        CreditAccount acc = new CreditAccount();
+        acc.setId("acc-local");
+        acc.setBusinessId(LOCAL_BUSINESS);
+        acc.setCustomerId("cust-1");
+        acc.setBalanceOwed(new BigDecimal(balance));
+        acc.setWalletBalance(BigDecimal.ZERO);
+        acc.setUpdatedAt(accountUpdatedAt);
+        when(creditAccountRepository.findByCustomerIdAndBusinessId("cust-1", LOCAL_BUSINESS))
+            .thenReturn(Optional.of(acc));
+        when(customerPhoneRepository.findByCustomerIdOrderByCreatedAtAsc("cust-1")).thenReturn(List.of());
+        // Stands in for @PreUpdate: the flush stamps the account's updated_at.
+        when(creditAccountRepository.saveAndFlush(org.mockito.ArgumentMatchers.any(CreditAccount.class)))
+            .thenAnswer(inv -> {
+                CreditAccount saved = inv.getArgument(0);
+                saved.setUpdatedAt(Instant.now());
+                return saved;
+            });
+        return acc;
+    }
+
+    private void expectCloudCustomer(String name, String balanceOwed) throws Exception {
+        expectCloudCustomer(name, balanceOwed, null);
+    }
+
+    private void expectCloudCustomer(String name, String balanceOwed, Boolean suspended) throws Exception {
+        CloudSalesSnapshot.CloudCustomerData data = new CloudSalesSnapshot.CloudCustomerData(
+            "cust-1", name, null, null, List.of(),
+            new CloudSalesSnapshot.CloudCreditAccountData(
+                new BigDecimal(balanceOwed), BigDecimal.ZERO, 0, null, suspended));
+        String json = objectMapper.writeValueAsString(
+            new CloudCustomerSyncSnapshot(List.of(data), Instant.parse("2026-08-20T11:00:00Z")));
+        server.expect(requestTo(CLOUD_ORIGIN
+                + "/api/v1/desktop/sync/customers?since=1970-01-01T00:00:00Z&limit=500"))
+            .andRespond(withSuccess(json, MediaType.APPLICATION_JSON));
+    }
+
+    private Customer pulledCustomer() {
+        return customerRepository.findByIdAndBusinessIdAndDeletedAtIsNull("cust-1", LOCAL_BUSINESS).orElseThrow();
+    }
+
+    @Test
+    void aTabSaleNotYetPushedSurvivesAPull() throws Exception {
+        // Offline tab sale on the till after the last push: 500 -> 800.
+        CreditAccount acc = tillCustomer("Jane", "800.00", SYNCED_AT.plusSeconds(60));
+        expectCloudCustomer("Jane", "500.00");
+
+        service.pullCustomers();
+
+        assertEquals(0, new BigDecimal("800.00").compareTo(acc.getBalanceOwed()),
+            "the till's unpushed balance must not be overwritten");
+        // Still dirty, so the next push sends it up.
+        assertEquals(SYNCED_AT, pulledCustomer().getCloudSyncedAt());
+    }
+
+    @Test
+    void aRenameFromTheCloudDoesNotHideAnUnpushedBalance() throws Exception {
+        CreditAccount acc = tillCustomer("Jane", "800.00", SYNCED_AT.plusSeconds(60));
+        expectCloudCustomer("Jane W.", "500.00");
+
+        service.pullCustomers();
+
+        assertEquals("Jane W.", pulledCustomer().getName());
+        assertEquals(0, new BigDecimal("800.00").compareTo(acc.getBalanceOwed()));
+        // The sync stamp must not move past the account's unpushed change.
+        assertEquals(SYNCED_AT, pulledCustomer().getCloudSyncedAt());
+    }
+
+    @Test
+    void aCloudBalanceIsAdoptedWhenTheTillHasNothingUnpushed() throws Exception {
+        CreditAccount acc = tillCustomer("Jane", "800.00", SYNCED_AT.minusSeconds(60));
+        expectCloudCustomer("Jane", "500.00");
+
+        service.pullCustomers();
+
+        assertEquals(0, new BigDecimal("500.00").compareTo(acc.getBalanceOwed()));
+    }
+
+    @Test
+    void anAdoptedCloudBalanceDoesNotLookUnpushedAfterwards() throws Exception {
+        CreditAccount acc = tillCustomer("Jane", "800.00", SYNCED_AT.minusSeconds(60));
+        // Rename too: this path used to stamp the customer before the account was saved.
+        expectCloudCustomer("Jane W.", "500.00");
+
+        service.pullCustomers();
+
+        Instant stamp = pulledCustomer().getCloudSyncedAt();
+        // updated_at is a whole-second column that MySQL rounds, so the stamp
+        // must cover the account's flush time rounded up.
+        assertTrue(!stamp.isBefore(acc.getUpdatedAt()), "stamp " + stamp + " before account " + acc.getUpdatedAt());
+        assertEquals(0, stamp.getNano(), "stamp is a whole second");
+    }
+
+    @Test
+    void aSuspensionMadeOnlineIsAdoptedEvenWhileTheTillHasUnpushedMoney() throws Exception {
+        CreditAccount acc = tillCustomer("Jane", "800.00", SYNCED_AT.plusSeconds(60));
+        expectCloudCustomer("Jane", "500.00", Boolean.TRUE);
+
+        service.pullCustomers();
+
+        assertTrue(acc.isCreditSuspended(), "the online suspension must not be undone by the till's push");
+        assertEquals(0, new BigDecimal("800.00").compareTo(acc.getBalanceOwed()));
+        assertEquals(SYNCED_AT, pulledCustomer().getCloudSyncedAt());
+    }
+
+    @Test
+    void aCustomerNeverPushedKeepsTheTillsMoney() throws Exception {
+        CreditAccount acc = tillCustomer("Jane", "800.00", SYNCED_AT.minusSeconds(60));
+        pulledCustomer().setCloudSyncedAt(null);
+        expectCloudCustomer("Jane", "500.00");
+
+        service.pullCustomers();
+
+        assertEquals(0, new BigDecimal("800.00").compareTo(acc.getBalanceOwed()));
+        assertNull(pulledCustomer().getCloudSyncedAt());
+    }
+
+    @Test
+    void anUnchangedCloudCopyIsNotRewritten() throws Exception {
+        tillCustomer("Jane", "800.00", SYNCED_AT.minusSeconds(60));
+        // Like Hibernate with nothing to write: no UPDATE, updated_at untouched.
+        when(creditAccountRepository.saveAndFlush(org.mockito.ArgumentMatchers.any(CreditAccount.class)))
+            .thenAnswer(inv -> inv.getArgument(0));
+        expectCloudCustomer("Jane", "800.00");
+
+        service.pullCustomers();
+
+        verify(customerRepository, org.mockito.Mockito.never()).save(org.mockito.ArgumentMatchers.any(Customer.class));
+        verify(customerRepository, org.mockito.Mockito.never()).saveAndFlush(org.mockito.ArgumentMatchers.any(Customer.class));
+        assertEquals(SYNCED_AT, pulledCustomer().getCloudSyncedAt());
+    }
+
+    // --- Customer money: movement sync of ADR 0078 ----------------------------
+
+    private void inMovementMode() {
+        zelisline.ub.credits.repository.CustomerMovementSyncRepository repo =
+            mock(zelisline.ub.credits.repository.CustomerMovementSyncRepository.class);
+        zelisline.ub.credits.domain.CustomerMovementSync state = new zelisline.ub.credits.domain.CustomerMovementSync();
+        state.setBusinessId(LOCAL_BUSINESS);
+        state.setStatus(zelisline.ub.credits.domain.CustomerMovementSync.ACTIVE);
+        when(repo.findById(LOCAL_BUSINESS)).thenReturn(Optional.of(state));
+        service.setMovementSyncRepository(repo);
+    }
+
+    private void expectCloudSettings(BigDecimal limit, Boolean suspended, Instant changedAt) throws Exception {
+        CloudSalesSnapshot.CloudCustomerData data = new CloudSalesSnapshot.CloudCustomerData(
+            "cust-1", "Jane", null, null, List.of(),
+            new CloudSalesSnapshot.CloudCreditAccountData(
+                new BigDecimal("500.00"), new BigDecimal("70.00"), 9, limit, suspended, changedAt));
+        String json = objectMapper.writeValueAsString(
+            new CloudCustomerSyncSnapshot(List.of(data), Instant.parse("2026-08-20T11:00:00Z")));
+        server.expect(requestTo(CLOUD_ORIGIN
+                + "/api/v1/desktop/sync/customers?since=1970-01-01T00:00:00Z&limit=500"))
+            .andRespond(withSuccess(json, MediaType.APPLICATION_JSON));
+    }
+
+    @Test
+    void withMovementSyncTheTillNeverAdoptsOnlineTotals() throws Exception {
+        inMovementMode();
+        // Nothing unpushed by the stop-gap's rule; the online totals still are not adopted.
+        CreditAccount acc = tillCustomer("Jane W.", "800.00", SYNCED_AT.minusSeconds(60));
+        expectCloudSettings(null, null, null);
+
+        service.pullCustomers();
+
+        assertEquals(0, new BigDecimal("800.00").compareTo(acc.getBalanceOwed()));
+        assertEquals(0, BigDecimal.ZERO.compareTo(acc.getWalletBalance()));
+        assertEquals(0, acc.getLoyaltyPoints());
+    }
+
+    @Test
+    void withMovementSyncAChangedAccountIsNotHeldBackFromTheStamp() throws Exception {
+        inMovementMode();
+        // A till sale since the last push: under the stop-gap this held the stamp; with movements the
+        // money travels on its own, so a rename can be stamped as usual.
+        tillCustomer("Jane", "800.00", SYNCED_AT.plusSeconds(60));
+        expectCloudSettings(null, null, null);
+        server.reset();
+        CloudSalesSnapshot.CloudCustomerData renamed = new CloudSalesSnapshot.CloudCustomerData(
+            "cust-1", "Jane W.", null, null, List.of(),
+            new CloudSalesSnapshot.CloudCreditAccountData(new BigDecimal("500.00"), BigDecimal.ZERO, 0, null, null, null));
+        server.expect(requestTo(CLOUD_ORIGIN
+                + "/api/v1/desktop/sync/customers?since=1970-01-01T00:00:00Z&limit=500"))
+            .andRespond(withSuccess(objectMapper.writeValueAsString(
+                new CloudCustomerSyncSnapshot(List.of(renamed), Instant.parse("2026-08-20T11:00:00Z"))),
+                MediaType.APPLICATION_JSON));
+
+        service.pullCustomers();
+
+        assertTrue(pulledCustomer().getCloudSyncedAt().isAfter(SYNCED_AT));
+    }
+
+    @Test
+    void aNewerLimitOnTheTillBeatsAnOlderOneOnline() throws Exception {
+        CreditAccount acc = tillCustomer("Jane", "800.00", SYNCED_AT.minusSeconds(60));
+        acc.setCreditLimit(new BigDecimal("2000"));
+        acc.setCreditSettingsChangedAt(Instant.parse("2026-08-20T12:00:00Z"));
+        expectCloudSettings(new BigDecimal("1000"), Boolean.TRUE, Instant.parse("2026-08-20T09:00:00Z"));
+
+        service.pullCustomers();
+
+        assertEquals(0, new BigDecimal("2000").compareTo(acc.getCreditLimit()));
+        assertTrue(!acc.isCreditSuspended());
+    }
+
+    @Test
+    void aNewerSuspensionOnlineBeatsAnOlderLimitOnTheTill() throws Exception {
+        CreditAccount acc = tillCustomer("Jane", "800.00", SYNCED_AT.minusSeconds(60));
+        acc.setCreditLimit(new BigDecimal("2000"));
+        acc.setCreditSettingsChangedAt(Instant.parse("2026-08-20T09:00:00Z"));
+        Instant online = Instant.parse("2026-08-20T12:00:00Z");
+        expectCloudSettings(new BigDecimal("1000"), Boolean.TRUE, online);
+
+        service.pullCustomers();
+
+        assertEquals(0, new BigDecimal("1000").compareTo(acc.getCreditLimit()));
+        assertTrue(acc.isCreditSuspended());
+        assertEquals(online, acc.getCreditSettingsChangedAt());
+    }
+
+    @Test
+    void anUndatedOnlineValueDoesNotUndoADatedChangeOnTheTill() throws Exception {
+        CreditAccount acc = tillCustomer("Jane", "800.00", SYNCED_AT.minusSeconds(60));
+        acc.setCreditSuspended(true);
+        acc.setCreditSettingsChangedAt(Instant.parse("2026-08-20T12:00:00Z"));
+        expectCloudSettings(null, Boolean.FALSE, null);
+
+        service.pullCustomers();
+
+        assertTrue(acc.isCreditSuspended());
     }
 }

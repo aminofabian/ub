@@ -57,6 +57,10 @@ public class CreditAccount {
     @Column(name = "credit_suspended", nullable = false)
     private boolean creditSuspended;
 
+    /** When the credit limit or suspension last changed; last writer wins between till and cloud (ADR 0078 D4). */
+    @Column(name = "credit_settings_changed_at")
+    private Instant creditSettingsChangedAt;
+
     @Column(name = "last_activity_at")
     private Instant lastActivityAt;
 

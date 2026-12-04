@@ -123,6 +123,7 @@ public class SaleVoidService {
         Shift shift = shiftRepository
                 .findByIdAndBusinessIdForUpdate(sale.getShiftId(), businessId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Sale shift not found"));
+        TillShiftGuard.assertNotTillsSale(shift);
         if (!SalesConstants.SHIFT_STATUS_OPEN.equals(shift.getStatus())) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT,

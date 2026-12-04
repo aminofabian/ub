@@ -49,6 +49,10 @@ public class TillPrinterStatus {
     @Column(name = "printer_name", length = 191)
     private String printerName;
 
+    /** Network printers only (ADR 0075); the host is never stored. */
+    @Column(name = "printer_port")
+    private Integer printerPort;
+
     @Column(name = "bridge_version", length = 32)
     private String bridgeVersion;
 

@@ -27,8 +27,23 @@ public record ShiftSyncRequest(
         /** Customers created/edited on the till since the last upload. */
         @Valid List<CustomerData> customers,
         /** Suppliers created/edited on the till since the last upload. */
-        @Valid List<SupplierData> suppliers
+        @Valid List<SupplierData> suppliers,
+        /**
+         * What this till can do. {@code customer-movements}: its tabs, wallets and points travel as
+         * movements, so the cloud must not take absolute totals from it (ADR 0078 §2).
+         */
+        List<String> capabilities
 ) {
+
+    public static final String CAPABILITY_CUSTOMER_MOVEMENTS = "customer-movements";
+
+    public ShiftSyncRequest(List<ShiftData> shifts, List<CustomerData> customers, List<SupplierData> suppliers) {
+        this(shifts, customers, suppliers, null);
+    }
+
+    public boolean has(String capability) {
+        return capabilities != null && capabilities.contains(capability);
+    }
 
     public record ShiftData(
         @NotBlank String id,
@@ -140,14 +155,25 @@ public record ShiftSyncRequest(
         boolean primary
     ) {}
 
-    /** Live credit-account state; the till's balance is authoritative for its own edits. */
+    /**
+     * Live credit-account state; the till's balance is authoritative for its own edits. A till with
+     * movement sync sends no totals (null) — only the limit and suspension, with when they changed
+     * (last writer wins, ADR 0078 D4).
+     */
     public record CreditAccountData(
-        @NotNull BigDecimal balanceOwed,
+        BigDecimal balanceOwed,
         BigDecimal walletBalance,
-        int loyaltyPoints,
+        Integer loyaltyPoints,
         BigDecimal creditLimit,
-        Boolean creditSuspended
-    ) {}
+        Boolean creditSuspended,
+        java.time.Instant creditSettingsChangedAt
+    ) {
+        public CreditAccountData(
+                BigDecimal balanceOwed, BigDecimal walletBalance, int loyaltyPoints,
+                BigDecimal creditLimit, Boolean creditSuspended) {
+            this(balanceOwed, walletBalance, Integer.valueOf(loyaltyPoints), creditLimit, creditSuspended, null);
+        }
+    }
 
     public record SaleItemData(
         @NotBlank String id,

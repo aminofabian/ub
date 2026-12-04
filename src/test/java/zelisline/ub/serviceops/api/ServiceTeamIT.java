@@ -19,6 +19,7 @@ import org.springframework.test.web.servlet.MvcResult;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import zelisline.ub.identity.domain.User;
+import zelisline.ub.tenancy.domain.Business;
 import zelisline.ub.payroll.domain.StaffProfile;
 import zelisline.ub.till.domain.TillDevice;
 import zelisline.ub.till.repository.TillAccessRequestRepository;
@@ -215,11 +216,28 @@ class ServiceTeamIT extends ServiceSaleTestSupport {
         // The wrong PIN is still the wrong PIN.
         pinLogin("mary@salon.test", "0000", "marys-own-phone-0001", 401);
 
-        // A cashier can sell, so the rule holds: refused on a phone, let in on the till.
+        // A cashier can sell. Since ba2985be (2026-11-26) the trusted-till lock is opt-in
+        // (`till.require_trusted`), so by default a registered till does not shut other devices out.
         cashier.setPinHash(passwordEncoder.encode(TENANT + ":2468"));
         userRepository.save(cashier);
+        pinLogin(cashier.getEmail(), "2468", "some-other-phone-0001", 200);
+
+        // With the lock on, the rule holds for the cashier: refused on a phone, let in on the till.
+        // Mary, who does no till work, is still let in on her own phone.
+        Business business = businessRepository.findById(TENANT).orElseThrow();
+        // H2's JSON column can hand the settings back as a quoted JSON string; unwrap it.
+        JsonNode stored = objectMapper.readTree(business.getSettings());
+        if (stored.isTextual()) {
+            stored = objectMapper.readTree(stored.asText());
+        }
+        com.fasterxml.jackson.databind.node.ObjectNode settings =
+                (com.fasterxml.jackson.databind.node.ObjectNode) stored;
+        settings.withObject("/featureFlags").put("till.require_trusted", true);
+        business.setSettings(objectMapper.writeValueAsString(settings));
+        businessRepository.save(business);
         pinLogin(cashier.getEmail(), "2468", "some-other-phone-0001", 403);
         pinLogin(cashier.getEmail(), "2468", "counter-till-device-01", 200);
+        pinLogin("mary@salon.test", "4821", "marys-own-phone-0001", 200);
     }
 
     @Test

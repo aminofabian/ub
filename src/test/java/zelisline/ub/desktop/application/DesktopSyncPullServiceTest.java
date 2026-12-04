@@ -249,6 +249,23 @@ class DesktopSyncPullServiceTest {
     }
 
     @Test
+    void storeCloudPrimaryDomainRoundTripsAndClears() {
+        String stored = DesktopSyncPullService.storeCloudPrimaryDomain(
+            "{\"theme\":\"dark\",\"desktop\":{\"licenseKey\":\"k\"}}", " MamaShop.co.ke ");
+        assertEquals("mamashop.co.ke", DesktopSyncPullService.readCloudPrimaryDomain(stored));
+        assertTrue(stored.contains("\"licenseKey\":\"k\""));
+        assertTrue(stored.contains("\"theme\":\"dark\""));
+
+        // Domain removed on the cloud (or an older cloud): the stale one must go.
+        String cleared = DesktopSyncPullService.storeCloudPrimaryDomain(stored, null);
+        assertNull(DesktopSyncPullService.readCloudPrimaryDomain(cleared));
+        assertTrue(cleared.contains("\"licenseKey\":\"k\""));
+
+        assertNull(DesktopSyncPullService.readCloudPrimaryDomain(null));
+        assertNull(DesktopSyncPullService.readCloudPrimaryDomain("not json"));
+    }
+
+    @Test
     void mirrorsCloudSalesIntoLocalDatabase() throws Exception {
         String json = snapshotJson(List.of(cloudSale("sale-1", 1L)));
         expectSalesRequest("1970-01-01T00:00:00Z", json);

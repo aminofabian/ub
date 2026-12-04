@@ -68,6 +68,7 @@ public class DesktopSetupController {
         boolean setupRequired = desktopSetupService.isSetupRequired();
         String shopName = null;
         String shopHost = null;
+        String customDomain = null;
         String cloudOrigin = null;
         if (!setupRequired && businessId != null && !businessId.isBlank()) {
             Business business = businessRepository
@@ -81,7 +82,12 @@ public class DesktopSetupController {
                 String slug = business.getSlug() == null
                     ? null
                     : business.getSlug().trim().toLowerCase(Locale.ROOT);
-                if (slug != null && !slug.isEmpty() && !"desktop".equals(slug)) {
+                String primary = zelisline.ub.desktop.application.DesktopSyncPullService
+                    .readCloudPrimaryDomain(business.getSettings());
+                if (primary != null) {
+                    shopHost = primary;
+                    customDomain = isPlatformHost(primary) ? null : primary;
+                } else if (slug != null && !slug.isEmpty() && !"desktop".equals(slug)) {
                     shopHost = slug + "." + PLATFORM_DOMAIN;
                 }
             }
@@ -97,8 +103,15 @@ public class DesktopSetupController {
             businessId,
             shopName,
             shopHost,
-            cloudOrigin
+            cloudOrigin,
+            customDomain
         );
+    }
+
+    /** {@code kiosk.ke} or any {@code *.kiosk.ke} host: not a custom domain. */
+    static boolean isPlatformHost(String host) {
+        String h = host.trim().toLowerCase(Locale.ROOT);
+        return h.equals(PLATFORM_DOMAIN) || h.endsWith("." + PLATFORM_DOMAIN);
     }
 
     @PostMapping

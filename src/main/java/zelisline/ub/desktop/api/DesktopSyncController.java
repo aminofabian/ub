@@ -135,6 +135,7 @@ public class DesktopSyncController {
 
     private final org.springframework.security.access.PermissionEvaluator permissionEvaluator;
     private final BusinessRepository businessRepository;
+    private final zelisline.ub.tenancy.repository.DomainMappingRepository domainMappingRepository;
     private final BranchRepository branchRepository;
     private final CategoryRepository categoryRepository;
     private final ItemRepository itemRepository;
@@ -230,7 +231,14 @@ public class DesktopSyncController {
                 business.getSubscriptionBillingStatus() == null
                     ? null
                     : business.getSubscriptionBillingStatus().name(),
-                business.getCurrentPeriodEnd()
+                business.getCurrentPeriodEnd(),
+                domainMappingRepository
+                    .findByBusinessIdAndDeletedAtIsNull(businessId)
+                    .stream()
+                    .filter(d -> d.isPrimary() && d.isActive())
+                    .map(zelisline.ub.tenancy.domain.DomainMapping::getDomain)
+                    .findFirst()
+                    .orElse(null)
             ),
             branchRepository
                 .findByBusinessIdAndDeletedAtIsNullOrderByNameAsc(businessId)

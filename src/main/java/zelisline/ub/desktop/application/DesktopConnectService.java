@@ -504,11 +504,14 @@ public class DesktopConnectService {
         String seedSettings = cloud.settings() == null || cloud.settings().isBlank()
             ? "{}"
             : cloud.settings();
-        business.setSettings(DesktopSyncPullService.storeCloudPlan(
-            seedSettings,
-            cloud.subscriptionTier(),
-            cloud.subscriptionStatus(),
-            cloud.currentPeriodEnd()
+        business.setSettings(DesktopSyncPullService.storeCloudPrimaryDomain(
+            DesktopSyncPullService.storeCloudPlan(
+                seedSettings,
+                cloud.subscriptionTier(),
+                cloud.subscriptionStatus(),
+                cloud.currentPeriodEnd()
+            ),
+            cloud.primaryDomain()
         ));
         business.setSettings(mediaSyncService.restoreLocalBrandingUrls(business.getSettings()));
         businessRepository.save(business);

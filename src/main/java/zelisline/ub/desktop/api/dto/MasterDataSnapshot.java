@@ -45,7 +45,13 @@ public record MasterDataSnapshot(
              * Cloud billing period end ({@code businesses.current_period_end}).
              * Null-tolerant for older clouds / free plans without a period.
              */
-            java.time.Instant currentPeriodEnd
+            java.time.Instant currentPeriodEnd,
+            /**
+             * The shop's active primary storefront host on the cloud (a custom
+             * domain such as {@code mamashop.co.ke}, or {@code <slug>.kiosk.ke}).
+             * Null when it has none, or from older clouds.
+             */
+            String primaryDomain
     ) {}
 
     public record BranchData(

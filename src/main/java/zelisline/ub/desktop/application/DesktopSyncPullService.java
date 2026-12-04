@@ -2853,11 +2853,14 @@ public class DesktopSyncPullService {
         // key, synced-key state) — replacing it wholesale would silently drop the
         // till's license on every master-data pull. Merge instead.
         String merged = mergeBusinessSettings(b.getSettings(), d.settings());
-        b.setSettings(storeCloudPlan(
-            merged,
-            d.subscriptionTier(),
-            d.subscriptionStatus(),
-            d.currentPeriodEnd()
+        b.setSettings(storeCloudPrimaryDomain(
+            storeCloudPlan(
+                merged,
+                d.subscriptionTier(),
+                d.subscriptionStatus(),
+                d.currentPeriodEnd()
+            ),
+            d.primaryDomain()
         ));
     }
 
@@ -2908,6 +2911,51 @@ public class DesktopSyncPullService {
         } catch (Exception e) {
             log.warn("[DesktopSync] could not store cloud plan: {}", e.getMessage());
             return settings;
+        }
+    }
+
+    static final String CLOUD_PRIMARY_DOMAIN_KEY = "cloudPrimaryDomain";
+
+    /**
+     * Stamp the shop's cloud primary host into the local desktop node so the
+     * till shows (and advertises on the LAN) the shop's custom domain instead
+     * of {@code <slug>.kiosk.ke}. A null/blank host removes the stored one.
+     */
+    public static String storeCloudPrimaryDomain(String settings, String primaryDomain) {
+        try {
+            ObjectNode root = settings == null || settings.isBlank()
+                ? JSON.createObjectNode()
+                : (ObjectNode) JSON.readTree(settings);
+            ObjectNode desktop = root.withObject("/desktop");
+            String host = primaryDomain == null
+                ? ""
+                : primaryDomain.trim().toLowerCase(Locale.ROOT);
+            if (host.isEmpty()) {
+                desktop.remove(CLOUD_PRIMARY_DOMAIN_KEY);
+            } else {
+                desktop.put(CLOUD_PRIMARY_DOMAIN_KEY, host);
+            }
+            return JSON.writeValueAsString(root);
+        } catch (Exception e) {
+            log.warn("[DesktopSync] could not store cloud primary domain: {}", e.getMessage());
+            return settings;
+        }
+    }
+
+    /** The host stored by {@link #storeCloudPrimaryDomain}, or null. */
+    public static String readCloudPrimaryDomain(String settings) {
+        if (settings == null || settings.isBlank()) {
+            return null;
+        }
+        try {
+            String host = JSON.readTree(settings)
+                .path("desktop")
+                .path(CLOUD_PRIMARY_DOMAIN_KEY)
+                .asText("")
+                .trim();
+            return host.isEmpty() ? null : host;
+        } catch (Exception e) {
+            return null;
         }
     }
 

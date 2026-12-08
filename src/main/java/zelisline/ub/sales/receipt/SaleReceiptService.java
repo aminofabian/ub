@@ -37,6 +37,7 @@ import zelisline.ub.tenancy.domain.Branch;
 import zelisline.ub.tenancy.domain.Business;
 import zelisline.ub.sales.application.SaleActorNameService;
 import zelisline.ub.tenancy.api.dto.BranchReceiptSettingsResponse;
+import zelisline.ub.tenancy.api.dto.ReceiptPaybillLine;
 import zelisline.ub.tenancy.application.BranchReceiptSettingsService;
 import zelisline.ub.tenancy.application.StorefrontSettingsService;
 import zelisline.ub.tenancy.repository.BranchRepository;
@@ -156,11 +157,12 @@ public class SaleReceiptService {
         String footer = footerNote(sale);
         // A restaurant sale: the number the kitchen and the counter know the order by.
         Long orderNumber = restaurantSaleSupport.orderNumberForSale(businessId, sale.getId()).orElse(null);
-        if (orderNumber != null) {
-            footer = "Order " + orderNumber + (footer == null || footer.isBlank() ? "" : "\n" + footer);
-        }
         BranchReceiptSettingsResponse receiptSettings =
                 branchReceiptSettingsService.read(branch.getReceiptSettings());
+        // The slip prints Order No. on its own line. The standard receipt keeps it in the footer.
+        if (orderNumber != null && !receiptSettings.slipTemplate()) {
+            footer = "Order " + orderNumber + (footer == null || footer.isBlank() ? "" : "\n" + footer);
+        }
         String logoUrl = storefrontSettingsService
                 .readTenantConfig(business.getSettings(), business.getName())
                 .branding()
@@ -182,7 +184,7 @@ public class SaleReceiptService {
                 ? money(sale.getTaxTotal())
                 : null;
 
-        return new ReceiptSnapshot(
+        ReceiptSnapshot snapshot = new ReceiptSnapshot(
                 business.getName(),
                 blankToNull(logoUrl),
                 branch.getName(),
@@ -211,6 +213,50 @@ public class SaleReceiptService {
                 hasTips ? money(sale.getTipTotal()) : null,
                 hasTips ? money(sale.amountDue()) : null
         );
+        if (!receiptSettings.slipTemplate()) {
+            return snapshot;
+        }
+        return snapshot.withSlip(new ReceiptSlip(
+                receiptSettings.tagline(),
+                receiptSettings.returnsNote(),
+                receiptSettings.receiptPrefix(),
+                receiptSettings.headerQr(),
+                paybills(receiptSettings),
+                orderNumber,
+                ReceiptSlip.formatSoldAt(sale.getSoldAt(), zone),
+                singleTaxRateLabel(items)
+        ));
+    }
+
+    private static List<ReceiptPaybill> paybills(BranchReceiptSettingsResponse settings) {
+        if (settings.paybills() == null || settings.paybills().isEmpty()) {
+            return List.of();
+        }
+        List<ReceiptPaybill> out = new ArrayList<>();
+        for (ReceiptPaybillLine line : settings.paybills()) {
+            if (line == null) {
+                continue;
+            }
+            out.add(new ReceiptPaybill(line.number(), line.account()));
+        }
+        return out;
+    }
+
+    /** One rate when every taxed line shares it, so the slip can print {@code Tax 16%}. */
+    private static String singleTaxRateLabel(List<SaleItem> items) {
+        String rate = null;
+        for (SaleItem item : items) {
+            if (item.getTaxRatePercent() == null || item.getTaxRatePercent().signum() <= 0) {
+                continue;
+            }
+            String text = item.getTaxRatePercent().stripTrailingZeros().toPlainString();
+            if (rate == null) {
+                rate = text;
+            } else if (!rate.equals(text)) {
+                return null;
+            }
+        }
+        return rate;
     }
 
     /**

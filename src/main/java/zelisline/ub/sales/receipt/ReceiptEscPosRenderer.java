@@ -59,6 +59,9 @@ public final class ReceiptEscPosRenderer {
     }
 
     public static byte[] render(ReceiptSnapshot s, int widthMm) {
+        if (ReceiptLayout.isSlip(s)) {
+            return renderSlip(s, widthMm);
+        }
         int w = charWidth(widthMm);
         List<String> out = new ArrayList<>();
         out.add(center(strip(s.businessName()), w));
@@ -140,6 +143,186 @@ public final class ReceiptEscPosRenderer {
         }
     }
 
+    private static byte[] renderSlip(ReceiptSnapshot s, int widthMm) {
+        int w = charWidth(widthMm);
+        List<String> out = new ArrayList<>();
+        addCenteredIfPresent(out, s.businessName(), w);
+        String place = s.branchAddress() != null && !s.branchAddress().isBlank()
+                ? s.branchAddress()
+                : s.branchName();
+        addCenteredIfPresent(out, place, w);
+        addCenteredIfPresent(out, s.branchPhone(), w);
+        addCenteredIfPresent(out, s.branchEmail(), w);
+        addCenteredIfPresent(out, s.branchWebsite(), w);
+        out.add(repeat('-', w));
+        out.add("Receipt No.: " + ReceiptLayout.receiptNumber(s));
+        String when = s.slip().soldAtDisplay();
+        if (when == null || when.isBlank()) {
+            when = s.soldAtDisplay();
+        }
+        if (when != null && !when.isBlank()) {
+            out.add(strip(when));
+        }
+        if (s.servedByName() != null && !s.servedByName().isBlank()) {
+            out.add("User: " + strip(s.servedByName()));
+        }
+        if (s.slip().orderNumber() != null) {
+            out.add("Order No.: " + s.slip().orderNumber());
+        }
+        if (s.customerName() != null && !s.customerName().isBlank()) {
+            out.add("Customer: " + strip(s.customerName()));
+        }
+        out.add(repeat('-', w));
+        for (ReceiptLineRow line : s.lines()) {
+            for (String row : wrap(strip(line.description()), w)) {
+                out.add(row);
+            }
+            String qty = strip(line.quantity());
+            String unit = strip(line.unitType());
+            if (!unit.isEmpty() && !"each".equalsIgnoreCase(unit)) {
+                qty = qty + " " + unit;
+            }
+            addPair(out, qty + " x " + ReceiptLayout.grouped(line.unitPrice()), ReceiptLayout.grouped(line.lineTotal()), w);
+        }
+        out.add(repeat('-', w));
+        addPair(out, "Items count", Integer.toString(ReceiptLayout.itemCount(s)), w);
+        addPair(out, "Subtotal", ReceiptLayout.subtotal(s), w);
+        if (s.taxTotalDisplay() != null && !s.taxTotalDisplay().isBlank()) {
+            addPair(out, ReceiptLayout.taxLabel(s), ReceiptLayout.grouped(s.taxTotalDisplay()), w);
+        }
+        addPair(out, "TOTAL", ReceiptLayout.grouped(s.grandTotalDisplay()), w);
+        if (s.tipTotalDisplay() != null && !s.tipTotalDisplay().isBlank()) {
+            addPair(out, "Tip", ReceiptLayout.grouped(s.tipTotalDisplay()), w);
+            addPair(out, "TO PAY", ReceiptLayout.grouped(s.amountDueDisplay()), w);
+        }
+        for (ReceiptPaymentRow p : s.payments()) {
+            addPair(out, ReceiptLayout.paymentLabel(p.method()), ReceiptLayout.grouped(p.amount()), w);
+            if (p.reference() != null && !p.reference().isBlank()) {
+                out.add("Ref: " + strip(p.reference()));
+            }
+        }
+        String paid = s.amountDueDisplay() != null && !s.amountDueDisplay().isBlank()
+                ? s.amountDueDisplay()
+                : s.grandTotalDisplay();
+        addPair(out, "Paid amount", ReceiptLayout.grouped(paid), w);
+        if (s.cashReceivedDisplay() != null && !s.cashReceivedDisplay().isBlank()) {
+            addPair(out, "Received", ReceiptLayout.grouped(s.cashReceivedDisplay()), w);
+            addPair(out, "Change", ReceiptLayout.grouped(
+                    s.changeGivenDisplay() != null ? s.changeGivenDisplay() : "0.00"), w);
+        }
+        if (s.footerNote() != null && !s.footerNote().isBlank()) {
+            out.add(repeat('-', w));
+            for (String row : wrapWords(strip(s.footerNote()), w)) {
+                out.add(center(row, w));
+            }
+        }
+        String tagline = s.slip().tagline();
+        String footer = s.branchReceiptMessage();
+        if (tagline != null && !tagline.isBlank()) {
+            out.add(repeat('-', w));
+            for (String row : wrapWords(strip(tagline), w)) {
+                out.add(center(row, w));
+            }
+        } else if (footer != null && !footer.isBlank()) {
+            out.add(repeat('-', w));
+            for (String row : wrapWords(strip(footer), w)) {
+                out.add(center(row, w));
+            }
+        }
+        if (tagline != null && !tagline.isBlank()
+                && footer != null && !footer.isBlank()
+                && !footer.trim().equals(tagline.trim())) {
+            out.add(repeat('-', w));
+            for (String row : wrapWords(strip(footer), w)) {
+                out.add(center(row, w));
+            }
+        }
+        if (s.slip().returnsNote() != null && !s.slip().returnsNote().isBlank()) {
+            out.add(repeat('-', w));
+            for (String row : wrapWords(strip(s.slip().returnsNote()), w)) {
+                out.add(center(row, w));
+            }
+        }
+        boolean printedTill = false;
+        if (s.slip().paybills() != null && !s.slip().paybills().isEmpty()) {
+            out.add(repeat('-', w));
+            for (ReceiptPaybill bill : s.slip().paybills()) {
+                if (bill == null || bill.number() == null || bill.number().isBlank()) {
+                    continue;
+                }
+                String account = bill.account() == null ? "" : bill.account().trim();
+                String line = account.isEmpty()
+                        ? "Paybill: " + bill.number().trim()
+                        : "Paybill: " + bill.number().trim() + " A/C: " + account;
+                for (String row : wrap(line, w)) {
+                    out.add(row);
+                }
+            }
+            printedTill = true;
+        }
+        if (s.tillNumber() != null && !s.tillNumber().isBlank()) {
+            if (!printedTill) {
+                out.add(repeat('-', w));
+            }
+            out.add("M-Pesa Till: " + strip(s.tillNumber()));
+        }
+
+        try {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            baos.write(INIT);
+            String qr = ReceiptLayout.qrPayload(s);
+            if (qr != null && !qr.isBlank()) {
+                writeQr(baos, qr);
+            }
+            for (String line : out) {
+                baos.write((line + "\n").getBytes(StandardCharsets.US_ASCII));
+            }
+            baos.write(FEED_LINES);
+            baos.write(CUT);
+            return baos.toByteArray();
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to render ESC/POS receipt", e);
+        }
+    }
+
+    private static void addPair(List<String> out, String left, String right, int w) {
+        String l = strip(left);
+        String r = strip(right);
+        if (l.length() + r.length() + 1 <= w) {
+            out.add(l + " ".repeat(w - l.length() - r.length()) + r);
+            return;
+        }
+        for (String row : wrap(l, w)) {
+            out.add(row);
+        }
+        out.add(padLeft(r, w));
+    }
+
+    /** Epson QR: model 2, size 6, error correction M, then print. */
+    private static void writeQr(ByteArrayOutputStream baos, String data) throws IOException {
+        byte[] bytes = data.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > 180) {
+            byte[] cut = new byte[180];
+            System.arraycopy(bytes, 0, cut, 0, 180);
+            bytes = cut;
+        }
+        int storeLen = bytes.length + 3;
+        baos.write(new byte[]{0x1B, 0x61, 0x01});
+        baos.write(new byte[]{0x1D, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00});
+        baos.write(new byte[]{0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, 0x06});
+        baos.write(new byte[]{0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x45, 0x31});
+        baos.write(new byte[]{
+                0x1D, 0x28, 0x6B,
+                (byte) (storeLen & 0xFF),
+                (byte) ((storeLen >> 8) & 0xFF),
+                0x31, 0x50, 0x30
+        });
+        baos.write(bytes);
+        baos.write(new byte[]{0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30});
+        baos.write(new byte[]{0x1B, 0x61, 0x00});
+        baos.write('\n');
+    }
+
     static int charWidth(int widthMm) {
         if (widthMm <= 50) {
             return 28;
@@ -183,6 +366,41 @@ public final class ReceiptEscPosRenderer {
 
     private static String repeat(char c, int n) {
         return String.valueOf(c).repeat(n);
+    }
+
+    /** Wrap on spaces so a returns note does not split a word. */
+    private static List<String> wrapWords(String text, int w) {
+        List<String> rows = new ArrayList<>();
+        StringBuilder line = new StringBuilder();
+        for (String word : text.split(" ")) {
+            if (word.isEmpty()) {
+                continue;
+            }
+            if (word.length() > w) {
+                if (line.length() > 0) {
+                    rows.add(line.toString());
+                    line.setLength(0);
+                }
+                rows.addAll(wrap(word, w));
+                continue;
+            }
+            if (line.length() == 0) {
+                line.append(word);
+            } else if (line.length() + 1 + word.length() <= w) {
+                line.append(' ').append(word);
+            } else {
+                rows.add(line.toString());
+                line.setLength(0);
+                line.append(word);
+            }
+        }
+        if (line.length() > 0) {
+            rows.add(line.toString());
+        }
+        if (rows.isEmpty()) {
+            rows.add("");
+        }
+        return rows;
     }
 
     private static List<String> wrap(String text, int w) {

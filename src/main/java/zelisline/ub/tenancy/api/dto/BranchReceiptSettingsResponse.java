@@ -1,5 +1,7 @@
 package zelisline.ub.tenancy.api.dto;
 
+import java.util.List;
+
 public record BranchReceiptSettingsResponse(
         String phone,
         String email,
@@ -17,10 +19,22 @@ public record BranchReceiptSettingsResponse(
          * When true, cash / M-Pesa checkout keeps the optional customer-name
          * field visible so the name can print on the receipt.
          */
-        boolean customerNameOnReceipt
+        boolean customerNameOnReceipt,
+        /** {@code slip} or null. Null means the standard receipt. */
+        String template,
+        String tagline,
+        String returnsNote,
+        String receiptPrefix,
+        String headerQr,
+        List<ReceiptPaybillLine> paybills
 ) {
     public static BranchReceiptSettingsResponse empty() {
         return new BranchReceiptSettingsResponse(
-                null, null, null, null, null, null, false, false);
+                null, null, null, null, null, null, false, false,
+                null, null, null, null, null, List.of());
+    }
+
+    public boolean slipTemplate() {
+        return "slip".equals(template);
     }
 }

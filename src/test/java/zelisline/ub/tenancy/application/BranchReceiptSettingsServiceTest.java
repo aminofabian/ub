@@ -2,12 +2,15 @@ package zelisline.ub.tenancy.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import zelisline.ub.tenancy.api.dto.BranchReceiptSettingsPatch;
 import zelisline.ub.tenancy.api.dto.BranchReceiptSettingsResponse;
+import zelisline.ub.tenancy.api.dto.ReceiptPaybillLine;
 
 class BranchReceiptSettingsServiceTest {
 
@@ -68,5 +71,87 @@ class BranchReceiptSettingsServiceTest {
                 new BranchReceiptSettingsPatch(null, null, null, null, null, null, null, false)
         );
         assertThat(service.read(disabled).customerNameOnReceipt()).isFalse();
+    }
+
+    @Test
+    void merge_slipTemplate_roundTripsPaybillsAndCopy() {
+        String json = service.merge(
+                null,
+                new BranchReceiptSettingsPatch(
+                        "0115381729/0701953249/0735759383",
+                        "joyanelectronic@gmail.com",
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        "slip",
+                        "YOU ARE POWER. OUR PROFESSIONAL TOUCH",
+                        "GOODS ONCE SOLD ARE NOT RETURNABLE!",
+                        "26-200-",
+                        "https://shop.example/pay",
+                        List.of(
+                                new ReceiptPaybillLine("522533", "7517534"),
+                                new ReceiptPaybillLine("247247", "0766503070"),
+                                new ReceiptPaybillLine("  ", " ")
+                        )
+                )
+        );
+        BranchReceiptSettingsResponse read = service.read(json);
+        assertThat(read.slipTemplate()).isTrue();
+        assertThat(read.phone()).isEqualTo("0115381729/0701953249/0735759383");
+        assertThat(read.tagline()).isEqualTo("YOU ARE POWER. OUR PROFESSIONAL TOUCH");
+        assertThat(read.returnsNote()).isEqualTo("GOODS ONCE SOLD ARE NOT RETURNABLE!");
+        assertThat(read.receiptPrefix()).isEqualTo("26-200-");
+        assertThat(read.headerQr()).isEqualTo("https://shop.example/pay");
+        assertThat(read.paybills()).containsExactly(
+                new ReceiptPaybillLine("522533", "7517534"),
+                new ReceiptPaybillLine("247247", "0766503070")
+        );
+    }
+
+    @Test
+    void merge_printerOnly_keepsSlipChoice() {
+        String saved = service.merge(
+                null,
+                new BranchReceiptSettingsPatch(
+                        null, null, null, null, null, null, null, null,
+                        "slip", "Power", null, null, null, null
+                )
+        );
+        String printer = service.merge(
+                saved,
+                new BranchReceiptSettingsPatch(null, null, null, null, null, "Caysn", null, null)
+        );
+        BranchReceiptSettingsResponse read = service.read(printer);
+        assertThat(read.slipTemplate()).isTrue();
+        assertThat(read.tagline()).isEqualTo("Power");
+        assertThat(read.printerCupsName()).isEqualTo("Caysn");
+    }
+
+    @Test
+    void merge_standard_clearsSlipChoiceAndEmptyCopy() {
+        String saved = service.merge(
+                null,
+                new BranchReceiptSettingsPatch(
+                        null, null, null, null, null, null, null, null,
+                        "slip", "Power", "No returns", "26-200-", null,
+                        List.of(new ReceiptPaybillLine("522533", "1"))
+                )
+        );
+        String cleared = service.merge(
+                saved,
+                new BranchReceiptSettingsPatch(
+                        null, null, null, null, null, null, null, null,
+                        "standard", "", "", "", "", List.of()
+                )
+        );
+        BranchReceiptSettingsResponse read = service.read(cleared);
+        assertThat(read.template()).isNull();
+        assertThat(read.slipTemplate()).isFalse();
+        assertThat(read.tagline()).isNull();
+        assertThat(read.returnsNote()).isNull();
+        assertThat(read.paybills()).isEmpty();
     }
 }

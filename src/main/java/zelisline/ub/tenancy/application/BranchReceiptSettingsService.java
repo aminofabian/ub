@@ -1,5 +1,8 @@
 package zelisline.ub.tenancy.application;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import org.springframework.stereotype.Service;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -9,6 +12,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.RequiredArgsConstructor;
 import zelisline.ub.tenancy.api.dto.BranchReceiptSettingsPatch;
 import zelisline.ub.tenancy.api.dto.BranchReceiptSettingsResponse;
+import zelisline.ub.tenancy.api.dto.ReceiptPaybillLine;
 
 @Service
 @RequiredArgsConstructor
@@ -22,6 +26,13 @@ public class BranchReceiptSettingsService {
     private static final String KEY_PRINTER_CUPS_NAME = "printerCupsName";
     private static final String KEY_WHATSAPP_RECEIPT_ENABLED = "whatsappReceiptEnabled";
     private static final String KEY_CUSTOMER_NAME_ON_RECEIPT = "customerNameOnReceipt";
+    private static final String KEY_TEMPLATE = "template";
+    private static final String KEY_TAGLINE = "tagline";
+    private static final String KEY_RETURNS_NOTE = "returnsNote";
+    private static final String KEY_RECEIPT_PREFIX = "receiptPrefix";
+    private static final String KEY_HEADER_QR = "headerQr";
+    private static final String KEY_PAYBILLS = "paybills";
+    private static final String SLIP = "slip";
 
     private final ObjectMapper objectMapper;
 
@@ -42,7 +53,13 @@ public class BranchReceiptSettingsService {
                     textOrNull(root.get(KEY_FOOTER_NOTE)),
                     textOrNull(root.get(KEY_PRINTER_CUPS_NAME)),
                     booleanOrFalse(root.get(KEY_WHATSAPP_RECEIPT_ENABLED)),
-                    booleanOrFalse(root.get(KEY_CUSTOMER_NAME_ON_RECEIPT))
+                    booleanOrFalse(root.get(KEY_CUSTOMER_NAME_ON_RECEIPT)),
+                    slipOrNull(root.get(KEY_TEMPLATE)),
+                    textOrNull(root.get(KEY_TAGLINE)),
+                    textOrNull(root.get(KEY_RETURNS_NOTE)),
+                    textOrNull(root.get(KEY_RECEIPT_PREFIX)),
+                    textOrNull(root.get(KEY_HEADER_QR)),
+                    paybillsOrEmpty(root.get(KEY_PAYBILLS))
             );
         } catch (Exception e) {
             return BranchReceiptSettingsResponse.empty();
@@ -86,6 +103,33 @@ public class BranchReceiptSettingsService {
                 root.remove(KEY_CUSTOMER_NAME_ON_RECEIPT);
             }
         }
+        if (patch.template() != null) {
+            if (SLIP.equalsIgnoreCase(patch.template().trim())) {
+                root.put(KEY_TEMPLATE, SLIP);
+            } else {
+                root.remove(KEY_TEMPLATE);
+            }
+        }
+        if (patch.tagline() != null) {
+            putOrRemove(root, KEY_TAGLINE, patch.tagline());
+        }
+        if (patch.returnsNote() != null) {
+            putOrRemove(root, KEY_RETURNS_NOTE, patch.returnsNote());
+        }
+        if (patch.receiptPrefix() != null) {
+            putOrRemove(root, KEY_RECEIPT_PREFIX, patch.receiptPrefix());
+        }
+        if (patch.headerQr() != null) {
+            putOrRemove(root, KEY_HEADER_QR, patch.headerQr());
+        }
+        if (patch.paybills() != null) {
+            List<ReceiptPaybillLine> clean = cleanPaybills(patch.paybills());
+            if (clean.isEmpty()) {
+                root.remove(KEY_PAYBILLS);
+            } else {
+                root.set(KEY_PAYBILLS, objectMapper.valueToTree(clean));
+            }
+        }
         if (root.isEmpty()) {
             return null;
         }
@@ -125,6 +169,47 @@ public class BranchReceiptSettingsService {
         }
         String t = node.asText().trim();
         return t.isEmpty() ? null : t;
+    }
+
+    private static List<ReceiptPaybillLine> cleanPaybills(List<ReceiptPaybillLine> raw) {
+        List<ReceiptPaybillLine> out = new ArrayList<>();
+        for (ReceiptPaybillLine row : raw) {
+            if (row == null || out.size() >= 4) {
+                continue;
+            }
+            String number = row.number() == null ? "" : row.number().trim();
+            String account = row.account() == null ? "" : row.account().trim();
+            if (number.isEmpty() && account.isEmpty()) {
+                continue;
+            }
+            out.add(new ReceiptPaybillLine(number, account));
+        }
+        return out;
+    }
+
+    private static List<ReceiptPaybillLine> paybillsOrEmpty(JsonNode node) {
+        if (node == null || !node.isArray()) {
+            return List.of();
+        }
+        List<ReceiptPaybillLine> raw = new ArrayList<>();
+        for (JsonNode row : node) {
+            if (row == null || !row.isObject()) {
+                continue;
+            }
+            raw.add(new ReceiptPaybillLine(
+                    textOrNull(row.get("number")),
+                    textOrNull(row.get("account"))
+            ));
+        }
+        return cleanPaybills(raw);
+    }
+
+    private static String slipOrNull(JsonNode node) {
+        String text = textOrNull(node);
+        if (text != null && SLIP.equalsIgnoreCase(text)) {
+            return SLIP;
+        }
+        return null;
     }
 
     private static boolean booleanOrFalse(JsonNode node) {

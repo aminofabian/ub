@@ -34,6 +34,7 @@ public final class ReceiptPdfRenderer {
     private static final Map<String, String> PAYMENT_LABELS = Map.of(
             "cash", "Cash",
             "mpesa_manual", "M-Pesa",
+            "mpesa_stk", "M-Pesa",
             "card", "Card",
             "customer_credit", "Customer tab",
             "customer_wallet", "Wallet",
@@ -44,6 +45,9 @@ public final class ReceiptPdfRenderer {
     }
 
     public static byte[] render(ReceiptSnapshot s) {
+        if (ReceiptLayout.isSlip(s)) {
+            return renderSlip(s);
+        }
         try {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             Rectangle page = new Rectangle(PAGE_WIDTH_PT, estimatePageHeight(s));
@@ -140,6 +144,150 @@ public final class ReceiptPdfRenderer {
             addSpacer(doc, 6f);
             addCentered(doc, closingMessage(s), closing);
 
+            doc.close();
+            return baos.toByteArray();
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to render receipt PDF", e);
+        }
+    }
+
+    private static byte[] renderSlip(ReceiptSnapshot s) {
+        try {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            int lines = s.lines() == null ? 0 : s.lines().size();
+            int bills = s.slip().paybills() == null ? 0 : s.slip().paybills().size();
+            float height = 260f + lines * 28f + bills * 14f;
+            Rectangle page = new Rectangle(PAGE_WIDTH_PT, Math.max(280f, Math.min(height, 297f * 72f / 25.4f)));
+            Document doc = new Document(page, MARGIN_LR, MARGIN_LR, MARGIN_TB, MARGIN_TB);
+            PdfWriter.getInstance(doc, baos);
+            doc.open();
+
+            Font shop = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 11);
+            Font body = FontFactory.getFont(FontFactory.HELVETICA, 8);
+            Font money = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 8.5f);
+            Font total = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 11);
+            Font contact = FontFactory.getFont(FontFactory.HELVETICA, 8);
+
+            if (isVoided(s)) {
+                addCentered(doc, "VOIDED", FontFactory.getFont(FontFactory.HELVETICA_BOLD, 10));
+            }
+            String qr = ReceiptLayout.qrPayload(s);
+            if (qr != null && !qr.isBlank() && s.slip().headerQr() != null && !s.slip().headerQr().isBlank()) {
+                addCentered(doc, qr, FontFactory.getFont(FontFactory.HELVETICA, 6.5f));
+            }
+            addCenteredIfPresent(doc, s.businessName(), shop);
+            String place = s.branchAddress() != null && !s.branchAddress().isBlank()
+                    ? s.branchAddress()
+                    : s.branchName();
+            addCenteredIfPresent(doc, place, contact);
+            addCenteredIfPresent(doc, s.branchPhone(), contact);
+            addCenteredIfPresent(doc, s.branchEmail(), contact);
+            addCenteredIfPresent(doc, s.branchWebsite(), contact);
+            addRule(doc, false);
+            addLeft(doc, "Receipt No.: " + ReceiptLayout.receiptNumber(s), body);
+            String when = s.slip().soldAtDisplay();
+            if (when == null || when.isBlank()) {
+                when = s.soldAtDisplay();
+            }
+            if (when != null && !when.isBlank()) {
+                addLeft(doc, when.trim(), body);
+            }
+            if (s.servedByName() != null && !s.servedByName().isBlank()) {
+                addLeft(doc, "User: " + s.servedByName().trim(), body);
+            }
+            if (s.slip().orderNumber() != null) {
+                addLeft(doc, "Order No.: " + s.slip().orderNumber(), body);
+            }
+            if (s.customerName() != null && !s.customerName().isBlank()) {
+                addLeft(doc, "Customer: " + s.customerName().trim(), body);
+            }
+            addRule(doc, false);
+            if (s.lines() != null) {
+                for (ReceiptLineRow line : s.lines()) {
+                    addLeft(doc, line.description() == null ? "" : line.description().trim(), money);
+                    String qty = line.quantity() == null ? "" : line.quantity().trim();
+                    String unit = line.unitType() == null ? "" : line.unitType().trim();
+                    if (!unit.isEmpty() && !"each".equalsIgnoreCase(unit)) {
+                        qty = qty + " " + unit;
+                    }
+                    addMoneyRow(
+                            doc,
+                            qty + " x " + ReceiptLayout.grouped(line.unitPrice()),
+                            ReceiptLayout.grouped(line.lineTotal()),
+                            body,
+                            money);
+                }
+            }
+            addRule(doc, false);
+            addMoneyRow(doc, "Items count", Integer.toString(ReceiptLayout.itemCount(s)), body, money);
+            addMoneyRow(doc, "Subtotal", ReceiptLayout.subtotal(s), body, money);
+            if (s.taxTotalDisplay() != null && !s.taxTotalDisplay().isBlank()) {
+                addMoneyRow(doc, ReceiptLayout.taxLabel(s), ReceiptLayout.grouped(s.taxTotalDisplay()), body, money);
+            }
+            addMoneyRow(doc, "TOTAL", ReceiptLayout.grouped(s.grandTotalDisplay()), total, total);
+            if (s.tipTotalDisplay() != null && !s.tipTotalDisplay().isBlank()) {
+                addMoneyRow(doc, "Tip", ReceiptLayout.grouped(s.tipTotalDisplay()), body, money);
+                addMoneyRow(doc, "TO PAY", ReceiptLayout.grouped(s.amountDueDisplay()), total, total);
+            }
+            if (s.payments() != null) {
+                for (ReceiptPaymentRow payment : s.payments()) {
+                    addMoneyRow(
+                            doc,
+                            ReceiptLayout.paymentLabel(payment.method()),
+                            ReceiptLayout.grouped(payment.amount()),
+                            body,
+                            money);
+                }
+            }
+            String paid = s.amountDueDisplay() != null && !s.amountDueDisplay().isBlank()
+                    ? s.amountDueDisplay()
+                    : s.grandTotalDisplay();
+            addMoneyRow(doc, "Paid amount", ReceiptLayout.grouped(paid), body, money);
+            if (s.cashReceivedDisplay() != null && !s.cashReceivedDisplay().isBlank()) {
+                addMoneyRow(doc, "Received", ReceiptLayout.grouped(s.cashReceivedDisplay()), body, money);
+                addMoneyRow(doc, "Change", ReceiptLayout.grouped(
+                        s.changeGivenDisplay() != null ? s.changeGivenDisplay() : "0.00"), body, money);
+            }
+            if (s.footerNote() != null && !s.footerNote().isBlank()) {
+                addRule(doc, false);
+                addCentered(doc, s.footerNote().trim(), contact);
+            }
+            String tagline = s.slip().tagline();
+            String footer = s.branchReceiptMessage();
+            Font sloganFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 8);
+            if (tagline != null && !tagline.isBlank()) {
+                addRule(doc, false);
+                addCentered(doc, tagline.trim(), sloganFont);
+            } else if (footer != null && !footer.isBlank()) {
+                addRule(doc, false);
+                addCentered(doc, footer.trim(), sloganFont);
+            }
+            if (tagline != null && !tagline.isBlank()
+                    && footer != null && !footer.isBlank()
+                    && !footer.trim().equals(tagline.trim())) {
+                addRule(doc, false);
+                addCentered(doc, footer.trim(), sloganFont);
+            }
+            if (s.slip().returnsNote() != null && !s.slip().returnsNote().isBlank()) {
+                addRule(doc, false);
+                addCentered(doc, s.slip().returnsNote().trim(), FontFactory.getFont(FontFactory.HELVETICA_BOLD, 8));
+            }
+            if (s.slip().paybills() != null && !s.slip().paybills().isEmpty()) {
+                addRule(doc, false);
+                for (ReceiptPaybill bill : s.slip().paybills()) {
+                    if (bill == null || bill.number() == null || bill.number().isBlank()) {
+                        continue;
+                    }
+                    String account = bill.account() == null ? "" : bill.account().trim();
+                    String text = account.isEmpty()
+                            ? "Paybill: " + bill.number().trim()
+                            : "Paybill: " + bill.number().trim() + " A/C: " + account;
+                    addLeft(doc, text, body);
+                }
+            }
+            if (s.tillNumber() != null && !s.tillNumber().isBlank()) {
+                addLeft(doc, "M-Pesa Till: " + s.tillNumber().trim(), body);
+            }
             doc.close();
             return baos.toByteArray();
         } catch (Exception e) {

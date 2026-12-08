@@ -22,7 +22,9 @@ import zelisline.ub.catalog.domain.Item;
 import zelisline.ub.catalog.repository.ItemRepository;
 import zelisline.ub.sales.receipt.ReceiptEscPosRenderer;
 import zelisline.ub.sales.receipt.ReceiptLineRow;
+import zelisline.ub.sales.receipt.ReceiptPaybill;
 import zelisline.ub.sales.receipt.ReceiptPaymentRow;
+import zelisline.ub.sales.receipt.ReceiptSlip;
 import zelisline.ub.sales.receipt.ReceiptSnapshot;
 import zelisline.ub.storefront.api.dto.WebOrderPickupTicketClaimResponse;
 import zelisline.ub.storefront.domain.WebOrder;
@@ -32,6 +34,7 @@ import zelisline.ub.storefront.repository.WebOrderLineRepository;
 import zelisline.ub.storefront.repository.WebOrderRepository;
 import zelisline.ub.storefront.repository.WebOrderShipmentRepository;
 import zelisline.ub.tenancy.api.dto.BranchReceiptSettingsResponse;
+import zelisline.ub.tenancy.api.dto.ReceiptPaybillLine;
 import zelisline.ub.tenancy.application.BranchReceiptSettingsService;
 import zelisline.ub.tenancy.application.StorefrontSettingsService;
 import zelisline.ub.tenancy.domain.Branch;
@@ -188,7 +191,7 @@ public class WebOrderReceiptService {
         String paymentLabel = blankToDefault(order.getStatus(), "pending_payment")
                 .replace('_', ' ');
 
-        return new ReceiptSnapshot(
+        ReceiptSnapshot snapshot = new ReceiptSnapshot(
                 business.getName(),
                 blankToNull(logoUrl),
                 branch.getName(),
@@ -219,6 +222,27 @@ public class WebOrderReceiptService {
                 null,
                 "Online order — prepare for pickup"
         );
+        if (!receiptSettings.slipTemplate()) {
+            return snapshot;
+        }
+        List<ReceiptPaybill> paybills = new ArrayList<>();
+        if (receiptSettings.paybills() != null) {
+            for (ReceiptPaybillLine line : receiptSettings.paybills()) {
+                if (line != null) {
+                    paybills.add(new ReceiptPaybill(line.number(), line.account()));
+                }
+            }
+        }
+        return snapshot.withSlip(new ReceiptSlip(
+                receiptSettings.tagline(),
+                receiptSettings.returnsNote(),
+                receiptSettings.receiptPrefix(),
+                receiptSettings.headerQr(),
+                paybills,
+                null,
+                ReceiptSlip.formatSoldAt(order.getCreatedAt(), zone),
+                null
+        ));
     }
 
     private static String blankToNull(String raw) {

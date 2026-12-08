@@ -80,6 +80,70 @@ class ReceiptRendererTest {
     }
 
     @Test
+    void escPos_slip_printsTheShopLinesAndSaleFacts() {
+        ReceiptSnapshot s = sampleSnapshot(List.of(
+                new ReceiptLineRow("NEELUX WARM 9W", "3", "each", "150.00", "450.00"),
+                new ReceiptLineRow("YOMY 7Watt", "7", null, "150.00", "1050.00")
+        )).withSlip(new ReceiptSlip(
+                "YOU ARE POWER. OUR PROFESSIONAL TOUCH",
+                "GOODS ONCE SOLD ARE NOT RETURNABLE!",
+                "26-200-",
+                null,
+                List.of(
+                        new ReceiptPaybill("522533", "7517534"),
+                        new ReceiptPaybill("247247", "0766503070")
+                ),
+                20L,
+                "1/31/2026 6:20:42 PM",
+                "16"
+        ));
+
+        byte[] bytes = ReceiptEscPosRenderer.render(s, 58);
+        String text = new String(bytes, StandardCharsets.US_ASCII);
+
+        assertThat(text).contains("Receipt No.: 26-200-000042");
+        assertThat(text).contains("1/31/2026 6:20:42 PM");
+        assertThat(text).contains("Order No.: 20");
+        assertThat(text).contains("3 x 150.00");
+        assertThat(text).contains("450.00");
+        assertThat(text).contains("1,050.00");
+        assertThat(text).contains("Items count");
+        assertThat(text).contains("Subtotal");
+        assertThat(text).contains("1,500.00");
+        assertThat(text).contains("Tax 16% included");
+        assertThat(text).contains("TOTAL");
+        assertThat(text).contains("Paid amount");
+        assertThat(text).contains("YOU ARE POWER");
+        assertThat(text).contains("TOUCH");
+        assertThat(text).contains("GOODS ONCE SOLD ARE NOT");
+        assertThat(text).contains("RETURNABLE!");
+        assertThat(text).contains("Paybill: 522533 A/C: 7517534");
+        assertThat(text).contains("Paybill: 247247 A/C: 0766503070");
+        assertThat(new String(bytes, StandardCharsets.UTF_8)).contains("Receipt 26-200-000042");
+        assertThat(bytes).startsWith(new byte[]{0x1B, 0x40});
+    }
+
+    @Test
+    void pdf_slip_renders() {
+        ReceiptSnapshot s = sampleSnapshot(List.of(
+                new ReceiptLineRow("NEELUX WARM 9W", "3", "each", "150.00", "450.00")
+        )).withSlip(new ReceiptSlip(
+                "POWER",
+                "NO RETURNS",
+                null,
+                null,
+                List.of(new ReceiptPaybill("522533", "7517534")),
+                null,
+                "1/31/2026 6:20:42 PM",
+                "16"
+        ));
+
+        byte[] bytes = ReceiptPdfRenderer.render(s);
+        assertThat(bytes).startsWith("%PDF".getBytes(StandardCharsets.US_ASCII));
+        assertThat(bytes.length).isGreaterThan(200);
+    }
+
+    @Test
     void escPos_showsVatIncludedWhenTheSaleCarriesTax() {
         ReceiptSnapshot s = sampleSnapshot(List.of(
                 new ReceiptLineRow("Beef Mince", "1", "kg", "1200.00", "416.40")

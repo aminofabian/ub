@@ -118,4 +118,29 @@ final class ReceiptLayout {
         List<ReceiptLineRow> lines = snapshot.lines();
         return lines == null ? 0 : lines.size();
     }
+
+    /** Line sum already equals the total, so a second subtotal line only repeats it. */
+    static boolean subtotalDiffers(ReceiptSnapshot snapshot) {
+        return !subtotal(snapshot).equals(grouped(snapshot.grandTotalDisplay()));
+    }
+
+    /**
+     * Cash was handed over and something came back (change, or a non-zero
+     * difference). Exact cash is already on the payment line.
+     */
+    static boolean showTender(ReceiptSnapshot snapshot) {
+        String received = snapshot.cashReceivedDisplay();
+        if (received == null || received.isBlank()) {
+            return false;
+        }
+        String change = snapshot.changeGivenDisplay();
+        if (change == null || change.isBlank()) {
+            return true;
+        }
+        try {
+            return new BigDecimal(change.trim().replace(",", "")).signum() != 0;
+        } catch (NumberFormatException e) {
+            return true;
+        }
+    }
 }

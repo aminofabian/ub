@@ -17,13 +17,14 @@ public record ReceiptSlip(
         String headerQr,
         List<ReceiptPaybill> paybills,
         Long orderNumber,
-        /** Already formatted for the slip, e.g. {@code 1/31/2026 6:20:42 PM}. */
+        /** Already formatted for the slip, e.g. {@code 8 Dec 2026, 8:26 AM}. */
         String soldAtDisplay,
         /** Single rate shared by the taxed lines, e.g. {@code 16}. Null when mixed or none. */
         String taxRateLabel
 ) {
+    /** Day first, no seconds. {@code 12/8/2026} reads as 12 August or 8 December. */
     private static final DateTimeFormatter SOLD_AT =
-            DateTimeFormatter.ofPattern("M/d/yyyy h:mm:ss a", Locale.US);
+            DateTimeFormatter.ofPattern("d MMM yyyy, h:mm a", Locale.US);
 
     public ReceiptSlip {
         paybills = paybills == null ? List.of() : List.copyOf(paybills);

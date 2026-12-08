@@ -175,7 +175,7 @@ public final class ReceiptPdfRenderer {
             if (qr != null && !qr.isBlank() && s.slip().headerQr() != null && !s.slip().headerQr().isBlank()) {
                 addCentered(doc, qr, FontFactory.getFont(FontFactory.HELVETICA, 6.5f));
             }
-            addCenteredIfPresent(doc, s.businessName(), shop);
+            addShopName(doc, s.businessName(), shop);
             String place = s.branchAddress() != null && !s.branchAddress().isBlank()
                     ? s.branchAddress()
                     : s.branchName();
@@ -184,7 +184,7 @@ public final class ReceiptPdfRenderer {
             addCenteredIfPresent(doc, s.branchEmail(), contact);
             addCenteredIfPresent(doc, s.branchWebsite(), contact);
             addRule(doc, false);
-            addLeft(doc, "Receipt No.: " + ReceiptLayout.receiptNumber(s), body);
+            addLeft(doc, "Receipt " + ReceiptLayout.receiptNumber(s), body);
             String when = s.slip().soldAtDisplay();
             if (when == null || when.isBlank()) {
                 when = s.soldAtDisplay();
@@ -193,13 +193,13 @@ public final class ReceiptPdfRenderer {
                 addLeft(doc, when.trim(), body);
             }
             if (s.servedByName() != null && !s.servedByName().isBlank()) {
-                addLeft(doc, "User: " + s.servedByName().trim(), body);
+                addLeft(doc, "Served by " + s.servedByName().trim(), body);
             }
             if (s.slip().orderNumber() != null) {
-                addLeft(doc, "Order No.: " + s.slip().orderNumber(), body);
+                addLeft(doc, "Order " + s.slip().orderNumber(), body);
             }
             if (s.customerName() != null && !s.customerName().isBlank()) {
-                addLeft(doc, "Customer: " + s.customerName().trim(), body);
+                addLeft(doc, "Customer " + s.customerName().trim(), body);
             }
             addRule(doc, false);
             if (s.lines() != null) {
@@ -219,8 +219,10 @@ public final class ReceiptPdfRenderer {
                 }
             }
             addRule(doc, false);
-            addMoneyRow(doc, "Items count", Integer.toString(ReceiptLayout.itemCount(s)), body, money);
-            addMoneyRow(doc, "Subtotal", ReceiptLayout.subtotal(s), body, money);
+            addMoneyRow(doc, "Items", Integer.toString(ReceiptLayout.itemCount(s)), body, money);
+            if (ReceiptLayout.subtotalDiffers(s)) {
+                addMoneyRow(doc, "Subtotal", ReceiptLayout.subtotal(s), body, money);
+            }
             if (s.taxTotalDisplay() != null && !s.taxTotalDisplay().isBlank()) {
                 addMoneyRow(doc, ReceiptLayout.taxLabel(s), ReceiptLayout.grouped(s.taxTotalDisplay()), body, money);
             }
@@ -239,12 +241,8 @@ public final class ReceiptPdfRenderer {
                             money);
                 }
             }
-            String paid = s.amountDueDisplay() != null && !s.amountDueDisplay().isBlank()
-                    ? s.amountDueDisplay()
-                    : s.grandTotalDisplay();
-            addMoneyRow(doc, "Paid amount", ReceiptLayout.grouped(paid), body, money);
-            if (s.cashReceivedDisplay() != null && !s.cashReceivedDisplay().isBlank()) {
-                addMoneyRow(doc, "Received", ReceiptLayout.grouped(s.cashReceivedDisplay()), body, money);
+            if (ReceiptLayout.showTender(s)) {
+                addMoneyRow(doc, "Tendered", ReceiptLayout.grouped(s.cashReceivedDisplay()), body, money);
                 addMoneyRow(doc, "Change", ReceiptLayout.grouped(
                         s.changeGivenDisplay() != null ? s.changeGivenDisplay() : "0.00"), body, money);
             }
@@ -272,21 +270,28 @@ public final class ReceiptPdfRenderer {
                 addRule(doc, false);
                 addCentered(doc, s.slip().returnsNote().trim(), FontFactory.getFont(FontFactory.HELVETICA_BOLD, 8));
             }
-            if (s.slip().paybills() != null && !s.slip().paybills().isEmpty()) {
-                addRule(doc, false);
+            boolean payHeading = false;
+            if (s.slip().paybills() != null) {
                 for (ReceiptPaybill bill : s.slip().paybills()) {
                     if (bill == null || bill.number() == null || bill.number().isBlank()) {
                         continue;
+                    }
+                    if (!payHeading) {
+                        addRule(doc, false);
+                        payHeading = true;
                     }
                     String account = bill.account() == null ? "" : bill.account().trim();
                     String text = account.isEmpty()
                             ? "Paybill: " + bill.number().trim()
                             : "Paybill: " + bill.number().trim() + " A/C: " + account;
-                    addLeft(doc, text, body);
+                    addCentered(doc, text, body);
                 }
             }
             if (s.tillNumber() != null && !s.tillNumber().isBlank()) {
-                addLeft(doc, "M-Pesa Till: " + s.tillNumber().trim(), body);
+                if (!payHeading) {
+                    addRule(doc, false);
+                }
+                addCentered(doc, "M-Pesa Till " + s.tillNumber().trim(), body);
             }
             doc.close();
             return baos.toByteArray();
@@ -427,6 +432,20 @@ public final class ReceiptPdfRenderer {
         } catch (Exception ignored) {
             return false;
         }
+    }
+
+    private static void addShopName(Document doc, String name, Font font) throws DocumentException {
+        String text = strip(name);
+        if (text.isEmpty()) {
+            return;
+        }
+        int split = text.indexOf(" & ");
+        if (split > 0 && text.length() > 26) {
+            addCentered(doc, text.substring(0, split).trim(), font);
+            addCentered(doc, text.substring(split + 1).trim(), font);
+            return;
+        }
+        addCentered(doc, text, font);
     }
 
     private static void addCentered(Document doc, String text, Font font) throws DocumentException {

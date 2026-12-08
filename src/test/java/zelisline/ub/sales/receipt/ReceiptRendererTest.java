@@ -3,6 +3,8 @@ package zelisline.ub.sales.receipt;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -101,26 +103,102 @@ class ReceiptRendererTest {
         byte[] bytes = ReceiptEscPosRenderer.render(s, 58);
         String text = new String(bytes, StandardCharsets.US_ASCII);
 
-        assertThat(text).contains("Receipt No.: 26-200-000042");
+        assertThat(text).contains("\n Receipt 26-200-000042\n");
         assertThat(text).contains("1/31/2026 6:20:42 PM");
-        assertThat(text).contains("Order No.: 20");
+        assertThat(text).contains("\n Order 20\n");
         assertThat(text).contains("3 x 150.00");
         assertThat(text).contains("450.00");
         assertThat(text).contains("1,050.00");
-        assertThat(text).contains("Items count");
+        assertThat(text).contains("Items");
+        assertThat(text).doesNotContain("Items count");
         assertThat(text).contains("Subtotal");
         assertThat(text).contains("1,500.00");
         assertThat(text).contains("Tax 16% included");
         assertThat(text).contains("TOTAL");
-        assertThat(text).contains("Paid amount");
+        assertThat(text).doesNotContain("Paid amount");
+        assertThat(text).contains("Tendered");
+        assertThat(text).contains("500.00");
+        assertThat(text).contains("Change");
+        assertThat(text).contains("83.60");
         assertThat(text).contains("YOU ARE POWER");
         assertThat(text).contains("TOUCH");
         assertThat(text).contains("GOODS ONCE SOLD ARE NOT");
         assertThat(text).contains("RETURNABLE!");
         assertThat(text).contains("Paybill: 522533 A/C: 7517534");
-        assertThat(text).contains("Paybill: 247247 A/C: 0766503070");
+        // The second account number does not fit beside its paybill on 58mm.
+        assertThat(text).contains("Paybill: 247247");
+        assertThat(text).contains("A/C: 0766503070");
         assertThat(new String(bytes, StandardCharsets.UTF_8)).contains("Receipt 26-200-000042");
         assertThat(bytes).startsWith(new byte[]{0x1B, 0x40});
+        assertThat(bytes).endsWith(new byte[]{0x1B, 0x64, 0x08, 0x1D, 0x56, 0x01});
+        assertThat(containsSubsequence(bytes, new byte[]{0x1B, 0x45, 0x01})).isTrue();
+    }
+
+    @Test
+    void slipDate_isDayFirstAndDropsSeconds() {
+        Instant instant = Instant.parse("2026-12-08T05:26:51Z");
+        assertThat(ReceiptSlip.formatSoldAt(instant, ZoneId.of("Africa/Nairobi")))
+                .isEqualTo("8 Dec 2026, 8:26 AM");
+    }
+
+    @Test
+    void escPos_slip_dropsARepeatedSubtotalAndKeepsTheTender() {
+        ReceiptSnapshot s = new ReceiptSnapshot(
+                "Palmart Fresh Foods & Butchery",
+                null,
+                "Mirema",
+                "Mirema",
+                "+254113277767",
+                "support@palmart.co.ke",
+                "https://palmart.co.ke",
+                "3502582",
+                null,
+                "Winnie Kanini",
+                "KES",
+                "sale-bread",
+                19007L,
+                null,
+                "8 Dec 2026, 8:26 AM",
+                "completed",
+                null,
+                null,
+                List.of(
+                        new ReceiptLineRow("Festive Bread White 800g", "1", "each", "130.00", "130.00"),
+                        new ReceiptLineRow("Broadways Bread White 200g", "1", "each", "40.00", "40.00")
+                ),
+                List.of(new ReceiptPaymentRow("cash", "170.00", null)),
+                null,
+                "170.00",
+                "1000.00",
+                "830.00",
+                ""
+        ).withSlip(new ReceiptSlip(
+                "Everyday Essentials, Close to You",
+                "Goods Once Sold, Cannot Be Returned",
+                "26-",
+                null,
+                List.of(),
+                null,
+                "8 Dec 2026, 8:26 AM",
+                null
+        ));
+
+        String text = new String(ReceiptEscPosRenderer.render(s, 58), StandardCharsets.US_ASCII);
+
+        assertThat(text).contains("Served by Winnie Kanini");
+        assertThat(text).contains("8 Dec 2026, 8:26 AM");
+        assertThat(text).doesNotContain("Subtotal");
+        assertThat(text).doesNotContain("Paid amount");
+        assertThat(text).doesNotContain("User:");
+        assertThat(text).contains("TOTAL");
+        assertThat(text).contains("Tendered");
+        assertThat(text).contains("1,000.00");
+        assertThat(text).contains("Change");
+        assertThat(text).contains("830.00");
+        assertThat(text).contains("M-Pesa Till 3502582");
+        // Tendered and its amount share one line, so 1,000.00 is not an orphan.
+        assertThat(text).containsPattern("Tendered +1,000\\.00");
+        assertThat(text).containsPattern("Change +830\\.00");
     }
 
     @Test

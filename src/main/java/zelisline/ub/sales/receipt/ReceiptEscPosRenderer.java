@@ -18,6 +18,8 @@ public final class ReceiptEscPosRenderer {
      * cut dialects that some clones mishandle.
      */
     private static final byte[] CUT = new byte[]{0x1D, 0x56, 0x01};
+    private static final byte[] BOLD_ON = new byte[]{0x1B, 0x45, 0x01};
+    private static final byte[] BOLD_OFF = new byte[]{0x1B, 0x45, 0x00};
     /** Minute-resolution stamp on the test slip — proves the paper is from this print. */
     private static final DateTimeFormatter TEST_STAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
@@ -144,127 +146,120 @@ public final class ReceiptEscPosRenderer {
     }
 
     private static byte[] renderSlip(ReceiptSnapshot s, int widthMm) {
-        int w = charWidth(widthMm);
-        List<String> out = new ArrayList<>();
-        addCenteredIfPresent(out, s.businessName(), w);
+        // A 58mm head is 32 columns with no margin, so column 0 is shaved off
+        // ("Receipt" prints as "eceipt"). Lay the text out two columns narrower
+        // and prefix one space: the clipped column is blank, and the right
+        // edge still clears the roller.
+        int w = Math.max(24, charWidth(widthMm) - 2);
+        List<SlipLine> out = new ArrayList<>();
+        addShopName(out, s.businessName(), w);
         String place = s.branchAddress() != null && !s.branchAddress().isBlank()
                 ? s.branchAddress()
                 : s.branchName();
-        addCenteredIfPresent(out, place, w);
-        addCenteredIfPresent(out, s.branchPhone(), w);
-        addCenteredIfPresent(out, s.branchEmail(), w);
-        addCenteredIfPresent(out, s.branchWebsite(), w);
-        out.add(repeat('-', w));
-        out.add("Receipt No.: " + ReceiptLayout.receiptNumber(s));
+        addSlipCentered(out, place, w, false);
+        addSlipCentered(out, s.branchPhone(), w, false);
+        addSlipCentered(out, s.branchEmail(), w, false);
+        addSlipCentered(out, s.branchWebsite(), w, false);
+        out.add(SlipLine.plain(repeat('-', w)));
+        out.add(SlipLine.plain("Receipt " + ReceiptLayout.receiptNumber(s)));
         String when = s.slip().soldAtDisplay();
         if (when == null || when.isBlank()) {
             when = s.soldAtDisplay();
         }
         if (when != null && !when.isBlank()) {
-            out.add(strip(when));
+            out.add(SlipLine.plain(strip(when)));
         }
         if (s.servedByName() != null && !s.servedByName().isBlank()) {
-            out.add("User: " + strip(s.servedByName()));
+            addSlipLeft(out, "Served by " + strip(s.servedByName()), w);
         }
         if (s.slip().orderNumber() != null) {
-            out.add("Order No.: " + s.slip().orderNumber());
+            out.add(SlipLine.plain("Order " + s.slip().orderNumber()));
         }
         if (s.customerName() != null && !s.customerName().isBlank()) {
-            out.add("Customer: " + strip(s.customerName()));
+            addSlipLeft(out, "Customer " + strip(s.customerName()), w);
         }
-        out.add(repeat('-', w));
+        out.add(SlipLine.plain(repeat('-', w)));
         for (ReceiptLineRow line : s.lines()) {
-            for (String row : wrap(strip(line.description()), w)) {
-                out.add(row);
-            }
+            addSlipLeft(out, strip(line.description()), w);
             String qty = strip(line.quantity());
             String unit = strip(line.unitType());
             if (!unit.isEmpty() && !"each".equalsIgnoreCase(unit)) {
                 qty = qty + " " + unit;
             }
-            addPair(out, qty + " x " + ReceiptLayout.grouped(line.unitPrice()), ReceiptLayout.grouped(line.lineTotal()), w);
+            addSlipPair(
+                    out,
+                    qty + " x " + ReceiptLayout.grouped(line.unitPrice()),
+                    ReceiptLayout.grouped(line.lineTotal()),
+                    w,
+                    false);
         }
-        out.add(repeat('-', w));
-        addPair(out, "Items count", Integer.toString(ReceiptLayout.itemCount(s)), w);
-        addPair(out, "Subtotal", ReceiptLayout.subtotal(s), w);
+        out.add(SlipLine.plain(repeat('-', w)));
+        addSlipPair(out, "Items", Integer.toString(ReceiptLayout.itemCount(s)), w, false);
+        if (ReceiptLayout.subtotalDiffers(s)) {
+            addSlipPair(out, "Subtotal", ReceiptLayout.subtotal(s), w, false);
+        }
         if (s.taxTotalDisplay() != null && !s.taxTotalDisplay().isBlank()) {
-            addPair(out, ReceiptLayout.taxLabel(s), ReceiptLayout.grouped(s.taxTotalDisplay()), w);
+            addSlipPair(out, ReceiptLayout.taxLabel(s), ReceiptLayout.grouped(s.taxTotalDisplay()), w, false);
         }
-        addPair(out, "TOTAL", ReceiptLayout.grouped(s.grandTotalDisplay()), w);
+        addSlipPair(out, "TOTAL", ReceiptLayout.grouped(s.grandTotalDisplay()), w, true);
         if (s.tipTotalDisplay() != null && !s.tipTotalDisplay().isBlank()) {
-            addPair(out, "Tip", ReceiptLayout.grouped(s.tipTotalDisplay()), w);
-            addPair(out, "TO PAY", ReceiptLayout.grouped(s.amountDueDisplay()), w);
+            addSlipPair(out, "Tip", ReceiptLayout.grouped(s.tipTotalDisplay()), w, false);
+            addSlipPair(out, "TO PAY", ReceiptLayout.grouped(s.amountDueDisplay()), w, true);
         }
         for (ReceiptPaymentRow p : s.payments()) {
-            addPair(out, ReceiptLayout.paymentLabel(p.method()), ReceiptLayout.grouped(p.amount()), w);
+            addSlipPair(out, ReceiptLayout.paymentLabel(p.method()), ReceiptLayout.grouped(p.amount()), w, false);
             if (p.reference() != null && !p.reference().isBlank()) {
-                out.add("Ref: " + strip(p.reference()));
+                addSlipLeft(out, "Ref " + strip(p.reference()), w);
             }
         }
-        String paid = s.amountDueDisplay() != null && !s.amountDueDisplay().isBlank()
-                ? s.amountDueDisplay()
-                : s.grandTotalDisplay();
-        addPair(out, "Paid amount", ReceiptLayout.grouped(paid), w);
-        if (s.cashReceivedDisplay() != null && !s.cashReceivedDisplay().isBlank()) {
-            addPair(out, "Received", ReceiptLayout.grouped(s.cashReceivedDisplay()), w);
-            addPair(out, "Change", ReceiptLayout.grouped(
-                    s.changeGivenDisplay() != null ? s.changeGivenDisplay() : "0.00"), w);
+        if (ReceiptLayout.showTender(s)) {
+            addSlipPair(out, "Tendered", ReceiptLayout.grouped(s.cashReceivedDisplay()), w, false);
+            addSlipPair(out, "Change", ReceiptLayout.grouped(
+                    s.changeGivenDisplay() != null ? s.changeGivenDisplay() : "0.00"), w, false);
         }
-        if (s.footerNote() != null && !s.footerNote().isBlank()) {
-            out.add(repeat('-', w));
-            for (String row : wrapWords(strip(s.footerNote()), w)) {
-                out.add(center(row, w));
-            }
-        }
+        addSlipFooter(out, s.footerNote(), w);
         String tagline = s.slip().tagline();
         String footer = s.branchReceiptMessage();
         if (tagline != null && !tagline.isBlank()) {
-            out.add(repeat('-', w));
-            for (String row : wrapWords(strip(tagline), w)) {
-                out.add(center(row, w));
-            }
+            addSlipFooter(out, tagline, w);
         } else if (footer != null && !footer.isBlank()) {
-            out.add(repeat('-', w));
-            for (String row : wrapWords(strip(footer), w)) {
-                out.add(center(row, w));
-            }
+            addSlipFooter(out, footer, w);
         }
         if (tagline != null && !tagline.isBlank()
                 && footer != null && !footer.isBlank()
                 && !footer.trim().equals(tagline.trim())) {
-            out.add(repeat('-', w));
-            for (String row : wrapWords(strip(footer), w)) {
-                out.add(center(row, w));
-            }
+            addSlipFooter(out, footer, w);
         }
-        if (s.slip().returnsNote() != null && !s.slip().returnsNote().isBlank()) {
-            out.add(repeat('-', w));
-            for (String row : wrapWords(strip(s.slip().returnsNote()), w)) {
-                out.add(center(row, w));
-            }
-        }
-        boolean printedTill = false;
-        if (s.slip().paybills() != null && !s.slip().paybills().isEmpty()) {
-            out.add(repeat('-', w));
+        addSlipFooter(out, s.slip().returnsNote(), w);
+
+        List<String> payLines = new ArrayList<>();
+        if (s.slip().paybills() != null) {
             for (ReceiptPaybill bill : s.slip().paybills()) {
                 if (bill == null || bill.number() == null || bill.number().isBlank()) {
                     continue;
                 }
+                String number = bill.number().trim();
                 String account = bill.account() == null ? "" : bill.account().trim();
-                String line = account.isEmpty()
-                        ? "Paybill: " + bill.number().trim()
-                        : "Paybill: " + bill.number().trim() + " A/C: " + account;
-                for (String row : wrap(line, w)) {
-                    out.add(row);
+                String full = account.isEmpty()
+                        ? "Paybill: " + number
+                        : "Paybill: " + number + " A/C: " + account;
+                if (account.isEmpty() || full.length() <= w) {
+                    payLines.add(full);
+                } else {
+                    payLines.add("Paybill: " + number);
+                    payLines.add("A/C: " + account);
                 }
             }
-            printedTill = true;
         }
         if (s.tillNumber() != null && !s.tillNumber().isBlank()) {
-            if (!printedTill) {
-                out.add(repeat('-', w));
+            payLines.add("M-Pesa Till " + strip(s.tillNumber()));
+        }
+        if (!payLines.isEmpty()) {
+            out.add(SlipLine.plain(repeat('-', w)));
+            out.add(SlipLine.plain(""));
+            for (String payLine : payLines) {
+                addSlipCentered(out, payLine, w, false);
             }
-            out.add("M-Pesa Till: " + strip(s.tillNumber()));
         }
 
         try {
@@ -273,10 +268,9 @@ public final class ReceiptEscPosRenderer {
             String qr = ReceiptLayout.qrPayload(s);
             if (qr != null && !qr.isBlank()) {
                 writeQr(baos, qr);
+                baos.write('\n');
             }
-            for (String line : out) {
-                baos.write((line + "\n").getBytes(StandardCharsets.US_ASCII));
-            }
+            writeSlipLines(baos, out);
             baos.write(FEED_LINES);
             baos.write(CUT);
             return baos.toByteArray();
@@ -285,17 +279,92 @@ public final class ReceiptEscPosRenderer {
         }
     }
 
-    private static void addPair(List<String> out, String left, String right, int w) {
+    /** One slip row. Empty text is a blank line and is not inset. */
+    private record SlipLine(String text, boolean bold) {
+        static SlipLine plain(String text) {
+            return new SlipLine(text, false);
+        }
+    }
+
+    private static void writeSlipLines(ByteArrayOutputStream baos, List<SlipLine> lines) throws IOException {
+        boolean bold = false;
+        for (SlipLine line : lines) {
+            if (line.bold != bold) {
+                baos.write(line.bold ? BOLD_ON : BOLD_OFF);
+                bold = line.bold;
+            }
+            if (line.text.isEmpty()) {
+                baos.write('\n');
+            } else {
+                baos.write((' ' + line.text + '\n').getBytes(StandardCharsets.US_ASCII));
+            }
+        }
+        if (bold) {
+            baos.write(BOLD_OFF);
+        }
+    }
+
+    private static void addSlipLeft(List<SlipLine> out, String text, int w) {
+        if (text == null || text.isBlank()) {
+            return;
+        }
+        for (String row : wrapWords(strip(text), w)) {
+            out.add(SlipLine.plain(row));
+        }
+    }
+
+    /**
+     * A long trading name that fills the roll is broken at the ampersand so
+     * the masthead is two centred lines instead of one line touching both edges.
+     */
+    private static void addShopName(List<SlipLine> out, String name, int w) {
+        String text = strip(name);
+        if (text.isEmpty()) {
+            return;
+        }
+        int split = text.indexOf(" & ");
+        if (split > 0 && text.length() > w - 4) {
+            addSlipCentered(out, text.substring(0, split), w, true);
+            addSlipCentered(out, text.substring(split + 1).trim(), w, true);
+            return;
+        }
+        addSlipCentered(out, text, w, true);
+    }
+
+    private static void addSlipCentered(List<SlipLine> out, String text, int w, boolean bold) {
+        if (text == null || text.isBlank()) {
+            return;
+        }
+        for (String row : wrapWords(strip(text), w)) {
+            out.add(new SlipLine(center(row, w), bold));
+        }
+    }
+
+    private static void addSlipFooter(List<SlipLine> out, String text, int w) {
+        if (text == null || text.isBlank()) {
+            return;
+        }
+        out.add(SlipLine.plain(repeat('-', w)));
+        out.add(SlipLine.plain(""));
+        // Wrap the slogan a little inside the money columns so a short last
+        // word ("to You") is not left sitting on a line of its own.
+        int wrapAt = Math.min(w, 24);
+        for (String row : wrapWords(strip(text), wrapAt)) {
+            out.add(SlipLine.plain(center(row, w)));
+        }
+    }
+
+    private static void addSlipPair(List<SlipLine> out, String left, String right, int w, boolean bold) {
         String l = strip(left);
         String r = strip(right);
         if (l.length() + r.length() + 1 <= w) {
-            out.add(l + " ".repeat(w - l.length() - r.length()) + r);
+            out.add(new SlipLine(l + " ".repeat(w - l.length() - r.length()) + r, bold));
             return;
         }
-        for (String row : wrap(l, w)) {
-            out.add(row);
+        for (String row : wrapWords(l, w)) {
+            out.add(new SlipLine(row, bold));
         }
-        out.add(padLeft(r, w));
+        out.add(new SlipLine(padLeft(r, w), bold));
     }
 
     /** Epson QR: model 2, size 6, error correction M, then print. */

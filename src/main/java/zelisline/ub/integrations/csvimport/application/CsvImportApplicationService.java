@@ -583,10 +583,11 @@ public class CsvImportApplicationService {
             BigDecimal sell = sanitizeMoney14_2(
                     parseMoney(firstPresent(c, "selling_price", "sell_price", "shelf_price", "price")));
             String sellRaw = firstPresent(c, "selling_price", "sell_price", "shelf_price", "price");
+            // Zero (and anything under one cent) means "no shelf price yet". Excel fills
+            // selling_price with 0.00 for products that are not priced. The row still imports;
+            // commit skips posting a price below 0.01. A negative or unreadable cell is an error.
             if (!sellRaw.isEmpty() && sell == null) {
                 errors.add(new CsvImportLineError(line, "invalid selling_price"));
-            } else if (sell != null && sell.compareTo(new BigDecimal("0.01")) < 0) {
-                errors.add(new CsvImportLineError(line, "selling_price must be >= 0.01 when set"));
             }
             BigDecimal buy = sanitizeMoney14_2(
                     parseMoney(firstPresent(c, "buying_price", "buy_price", "cost_price", "unit_cost")));

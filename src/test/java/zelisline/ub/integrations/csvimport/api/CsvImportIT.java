@@ -400,6 +400,33 @@ class CsvImportIT {
     }
 
     @Test
+    void itemsCommit_zeroSellingPrice_importsWithoutAShelfPrice() throws Exception {
+        String csv = """
+                sku,name,item_type_key,selling_price
+                SKU-ZERO-1,Unpriced Socket,goods,0.00
+                SKU-ZERO-2,Priced Socket,goods,600
+                """;
+        MockMultipartFile file = new MockMultipartFile(
+                "file",
+                "items.csv",
+                "text/csv",
+                csv.getBytes(StandardCharsets.UTF_8));
+        mockMvc.perform(multipart("/api/v1/integrations/imports/items")
+                        .file(file)
+                        .param("dryRun", "false")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, user.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE)
+                        .contentType(MULTIPART_FORM_DATA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rowsCommitted").value(2))
+                .andExpect(jsonPath("$.errors.length()").value(0));
+
+        assertThat(itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "SKU-ZERO-1")).isPresent();
+        assertThat(itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "SKU-ZERO-2")).isPresent();
+    }
+
+    @Test
     void itemsCommit_thenOpeningStock_increasesOnHand() throws Exception {
         assertThat(itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "SKU-CSV-1")).isEmpty();
 

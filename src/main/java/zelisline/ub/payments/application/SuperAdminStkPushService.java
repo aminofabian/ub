@@ -26,6 +26,7 @@ public class SuperAdminStkPushService {
 
     private final GatewayStkPushRepository pushRepository;
     private final BusinessRepository businessRepository;
+    private final StkPushPurposeLookup purposeLookup;
 
     @Transactional(readOnly = true)
     public List<GatewayStkPushOpsResponse> listForSuperAdmin(String status, int limit) {
@@ -45,9 +46,10 @@ public class SuperAdminStkPushService {
             businessIds.add(row.getBusinessId());
         }
         Map<String, BusinessLite> businesses = loadBusinesses(businessIds);
+        Map<String, StkPushPurpose> purposes = purposeLookup.resolve(rows);
 
         return rows.stream()
-                .map(row -> toResponse(row, businesses.get(row.getBusinessId())))
+                .map(row -> toResponse(row, businesses.get(row.getBusinessId()), purposes.get(row.getId())))
                 .toList();
     }
 
@@ -72,8 +74,9 @@ public class SuperAdminStkPushService {
             businessIds.add(row.getBusinessId());
         }
         Map<String, BusinessLite> businesses = loadBusinesses(businessIds);
+        Map<String, StkPushPurpose> purposes = purposeLookup.resolve(rows);
         return rows.stream()
-                .map(row -> toResponse(row, businesses.get(row.getBusinessId())))
+                .map(row -> toResponse(row, businesses.get(row.getBusinessId()), purposes.get(row.getId())))
                 .toList();
     }
 
@@ -107,7 +110,11 @@ public class SuperAdminStkPushService {
         return out;
     }
 
-    private static GatewayStkPushOpsResponse toResponse(GatewayStkPush row, BusinessLite biz) {
+    private static GatewayStkPushOpsResponse toResponse(
+            GatewayStkPush row, BusinessLite biz, StkPushPurpose purpose) {
+        StkPushPurpose known = purpose != null
+                ? purpose
+                : StkPushPurposeDescriber.describeOne(row, StkPushPurposeFacts.empty());
         return new GatewayStkPushOpsResponse(
                 row.getId(),
                 row.getBusinessId(),
@@ -125,7 +132,11 @@ public class SuperAdminStkPushService {
                 row.getFailureReason(),
                 row.getConfirmedAt(),
                 row.getCreatedAt(),
-                row.getUpdatedAt()
+                row.getUpdatedAt(),
+                known.headline(),
+                known.detail(),
+                known.settlesTo(),
+                known.lines()
         );
     }
 

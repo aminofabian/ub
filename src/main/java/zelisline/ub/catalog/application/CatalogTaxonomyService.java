@@ -784,6 +784,63 @@ public class CatalogTaxonomyService {
                 .toList();
     }
 
+    /**
+     * Id of this business's item type for {@code rawKey}, creating it when missing.
+     * Blank input resolves to {@code goods}. The key is normalized the same way as
+     * {@link #createItemType}, so a spreadsheet value such as {@code standard} becomes
+     * a real department instead of failing the import.
+     */
+    @Transactional
+    public String ensureItemTypeId(String businessId, String rawKey) {
+        String key = canonicalItemTypeKey(rawKey);
+        if (key.isEmpty()) {
+            key = "goods";
+        }
+        Optional<ItemType> existing = itemTypeRepository.findByBusinessIdAndTypeKey(businessId, key);
+        if (existing.isPresent()) {
+            return existing.get().getId();
+        }
+        int nextSort = itemTypeRepository.findByBusinessIdOrderBySortOrderAsc(businessId).stream()
+                .mapToInt(ItemType::getSortOrder)
+                .max()
+                .orElse(-1) + 1;
+        return createItemType(
+                businessId,
+                new CreateItemTypeRequest(key, labelForItemTypeKey(key), null, null, nextSort, false, null))
+                .id();
+    }
+
+    /**
+     * Spreadsheet key: lowercased, with non-alphanumerics collapsed to {@code _}.
+     * Empty when the value cannot be stored on {@code item_types.type_key}.
+     */
+    public String canonicalItemTypeKey(String raw) {
+        String key = TaxonomySlug.normalizeItemTypeKey(raw);
+        if (key.isBlank() || key.length() > 191) {
+            return "";
+        }
+        return key;
+    }
+
+    private static String labelForItemTypeKey(String key) {
+        String[] parts = key.split("_");
+        StringBuilder sb = new StringBuilder();
+        for (String part : parts) {
+            if (part.isEmpty()) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append(' ');
+            }
+            sb.append(Character.toUpperCase(part.charAt(0)));
+            if (part.length() > 1) {
+                sb.append(part.substring(1));
+            }
+        }
+        String label = sb.length() == 0 ? key : sb.toString();
+        return label.length() > 255 ? label.substring(0, 255) : label;
+    }
+
     @Transactional
     public ItemTypeResponse createItemType(String businessId, CreateItemTypeRequest request) {
         String key = TaxonomySlug.normalizeItemTypeKey(request.key());

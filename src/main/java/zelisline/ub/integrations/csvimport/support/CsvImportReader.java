@@ -24,10 +24,11 @@ import org.apache.poi.ss.usermodel.WorkbookFactory;
 
 /**
  * Parses an import upload into rows. Accepts either CSV (RFC4180-aware, {@code commons-csv}) or an
- * {@code .xlsx} workbook (first sheet, via {@code poi-ooxml} — already a project dependency). The
- * format is detected from the leading bytes: a ZIP local-file-header magic ({@code PK}) means xlsx,
- * anything else is treated as CSV. Both paths yield the same {@link SourceRow} shape, so the rest of
- * the import pipeline (validation, commit, grouping) is format-agnostic.
+ * Excel workbook (first sheet, via {@code poi-ooxml} — already a project dependency). The format is
+ * detected from the leading bytes: a ZIP local-file-header magic ({@code PK}) means {@code .xlsx},
+ * and an OLE compound-document magic means legacy {@code .xls}. Anything else is treated as CSV.
+ * Both paths yield the same {@link SourceRow} shape, so the rest of the import pipeline
+ * (validation, commit, grouping) is format-agnostic.
  */
 public final class CsvImportReader {
 
@@ -42,17 +43,28 @@ public final class CsvImportReader {
      */
     public static List<SourceRow> readRows(InputStream in) throws IOException {
         byte[] data = in.readAllBytes();
-        if (isXlsx(data)) {
+        if (isSpreadsheet(data)) {
             return readXlsxRows(data);
         }
         return readCsvRows(data);
     }
 
-    /** ZIP magic {@code PK\003\004} — every {@code .xlsx} (an OOXML zip) starts with it; CSV never does. */
-    private static boolean isXlsx(byte[] data) {
-        return data.length > 3
+    /**
+     * ZIP magic {@code PK} — every {@code .xlsx} (an OOXML zip) starts with it. OLE magic
+     * {@code D0 CF 11 E0} is a legacy {@code .xls}. CSV never starts with either.
+     */
+    private static boolean isSpreadsheet(byte[] data) {
+        boolean xlsx = data.length > 3
                 && data[0] == 0x50 && data[1] == 0x4B
                 && (data[2] == 0x03 || data[2] == 0x05 || data[2] == 0x07);
+        if (xlsx) {
+            return true;
+        }
+        return data.length > 7
+                && (data[0] & 0xFF) == 0xD0
+                && (data[1] & 0xFF) == 0xCF
+                && (data[2] & 0xFF) == 0x11
+                && (data[3] & 0xFF) == 0xE0;
     }
 
     private static List<SourceRow> readCsvRows(byte[] data) throws IOException {
@@ -82,7 +94,7 @@ public final class CsvImportReader {
     }
 
     /**
-     * Reads the first sheet of an {@code .xlsx}. The header row is the first row that has any
+     * Reads the first sheet of an Excel workbook ({@code .xlsx} or {@code .xls}). The header row is the first row that has any
      * non-blank cell; subsequent rows map positionally onto those headers. A {@link DataFormatter}
      * renders every cell as the text the user sees in Excel (so {@code 460} stays {@code "460"} and
      * a barcode's leading zeros survive), keeping cell handling identical to the CSV path.

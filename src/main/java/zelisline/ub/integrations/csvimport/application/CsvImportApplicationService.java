@@ -98,10 +98,12 @@ public class CsvImportApplicationService {
     public CsvImportResponse dryRunItems(
             String businessId, byte[] csvBytes, boolean groupByName, CsvImportProgressSink sink) {
         CsvImportProgressSink s = sink == null ? CsvImportProgressSink.NONE : sink;
+        catalogBootstrapService.seedDefaultItemTypesIfMissing(businessId);
         List<SourceRow> rows = readCsv(csvBytes);
         s.onRowsParsed(rows.size());
         List<CsvImportLineError> errors = validateItemRows(businessId, rows);
         List<CsvImportLineError> warnings = supplierWarnings(businessId, rows);
+        warnings.addAll(missingItemTypeWarnings(businessId, rows));
         if (groupByName && errors.isEmpty()) {
             warnings.addAll(groupingPreview(rows));
         }
@@ -195,6 +197,7 @@ public class CsvImportApplicationService {
         }
         int n = 0;
         List<CsvImportLineError> warnings = new ArrayList<>();
+        Map<String, String> itemTypeIdByKey = ensureItemTypes(businessId, rows, warnings);
         SupplierIndex suppliers = SupplierIndex.of(businessId, supplierRepository);
         // Family buckets, built only when groupByName is on: key = normalized category|name,
         // value = the created item ids + their raw variant labels, in file order.
@@ -203,13 +206,10 @@ public class CsvImportApplicationService {
             Map<String, String> c = sr.columns();
             String sku = col(c, "sku").trim();
             String name = itemName(c);
-            String typeKey = itemTypeKey(c);
-            String itemTypeId = itemTypeRepository.findByBusinessIdAndTypeKey(businessId, typeKey)
-                    .orElseThrow(() -> new IllegalStateException("missing item type after validation: " + typeKey))
-                    .getId();
+            String itemTypeId = itemTypeIdByKey.get(itemTypeKey(c));
             String barcodeRaw = col(c, "barcode").trim();
             String barcode = barcodeRaw.isEmpty() ? null : barcodeRaw;
-            String unitType = col(c, "unit_type").trim();
+            String unitType = unitType(c);
             String unitTypeOrNull = unitType.isEmpty() ? null : unitType;
             Boolean stocked = parseNullableTriBool(col(c, "is_stocked"));
             Boolean sellable = parseNullableTriBool(col(c, "is_sellable"));
@@ -544,9 +544,9 @@ public class CsvImportApplicationService {
                 errors.add(new CsvImportLineError(
                         line, "variant_name is too long (max " + MAX_VARIANT_NAME_CHARS + " characters)"));
             }
-            String typeKey = itemTypeKey(c);
-            if (itemTypeRepository.findByBusinessIdAndTypeKey(businessId, typeKey).isEmpty()) {
-                errors.add(new CsvImportLineError(line, "unknown item_type_key: " + typeKey));
+            String rawType = firstPresent(c, "item_type_key", "item_type").trim();
+            if (!rawType.isEmpty() && catalogTaxonomyService.canonicalItemTypeKey(rawType).isEmpty()) {
+                errors.add(new CsvImportLineError(line, "invalid item_type_key: " + rawType));
             }
             if (!sku.isEmpty()) {
                 String skuKey = sku.toLowerCase(Locale.ROOT);
@@ -828,9 +828,65 @@ public class CsvImportApplicationService {
         return created.id();
     }
 
-    private static String itemTypeKey(Map<String, String> cols) {
-        String raw = col(cols, "item_type_key").trim().toLowerCase(Locale.ROOT);
-        return raw.isEmpty() ? "goods" : raw;
+    /**
+     * Department key for the row. A blank cell means {@code goods}. Unknown keys are created
+     * on commit ({@link #ensureItemTypes}); this only rejects a value that cannot be stored.
+     */
+    private String itemTypeKey(Map<String, String> cols) {
+        String raw = firstPresent(cols, "item_type_key", "item_type").trim();
+        if (raw.isEmpty()) {
+            return "goods";
+        }
+        String key = catalogTaxonomyService.canonicalItemTypeKey(raw);
+        return key.isEmpty() ? raw.toLowerCase(Locale.ROOT) : key;
+    }
+
+    /** One note per distinct item type the commit will insert. Dry-run does not write them. */
+    private List<CsvImportLineError> missingItemTypeWarnings(String businessId, List<SourceRow> rows) {
+        Set<String> seen = new HashSet<>();
+        List<CsvImportLineError> out = new ArrayList<>();
+        for (SourceRow sr : rows) {
+            String raw = firstPresent(sr.columns(), "item_type_key", "item_type").trim();
+            if (!raw.isEmpty() && catalogTaxonomyService.canonicalItemTypeKey(raw).isEmpty()) {
+                continue;
+            }
+            String key = itemTypeKey(sr.columns());
+            if (!seen.add(key)) {
+                continue;
+            }
+            if (itemTypeRepository.findByBusinessIdAndTypeKey(businessId, key).isEmpty()) {
+                out.add(new CsvImportLineError(
+                        0,
+                        "item type \"" + key + "\" does not exist and will be created on import"));
+            }
+        }
+        return out;
+    }
+
+    /** Creates any item type the file names that this shop does not already have. */
+    private Map<String, String> ensureItemTypes(
+            String businessId,
+            List<SourceRow> rows,
+            List<CsvImportLineError> warnings
+    ) {
+        Map<String, String> ids = new java.util.LinkedHashMap<>();
+        for (SourceRow sr : rows) {
+            String key = itemTypeKey(sr.columns());
+            if (ids.containsKey(key)) {
+                continue;
+            }
+            boolean existed = itemTypeRepository.findByBusinessIdAndTypeKey(businessId, key).isPresent();
+            ids.put(key, catalogTaxonomyService.ensureItemTypeId(businessId, key));
+            if (!existed) {
+                warnings.add(new CsvImportLineError(0, "created item type \"" + key + "\""));
+            }
+        }
+        return ids;
+    }
+
+    /** Unit of measure. Templates use {@code unit_type}; some Excel exports use {@code unit_type_key}. */
+    private static String unitType(Map<String, String> cols) {
+        return firstPresent(cols, "unit_type", "unit_type_key", "unit").trim();
     }
 
     /** Product name, accepting common spreadsheet header variants alongside the canonical {@code name}. */

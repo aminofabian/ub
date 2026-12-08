@@ -32,7 +32,9 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import zelisline.ub.catalog.application.CatalogBootstrapService;
 import zelisline.ub.catalog.domain.Item;
+import zelisline.ub.catalog.domain.ItemType;
 import zelisline.ub.catalog.repository.ItemRepository;
+import zelisline.ub.catalog.repository.ItemTypeRepository;
 import zelisline.ub.identity.domain.Permission;
 import zelisline.ub.identity.domain.Role;
 import zelisline.ub.identity.domain.RolePermission;
@@ -88,6 +90,8 @@ class CsvImportIT {
     private CatalogBootstrapService catalogBootstrapService;
     @Autowired
     private ItemRepository itemRepository;
+    @Autowired
+    private ItemTypeRepository itemTypeRepository;
     @Autowired
     private SupplierRepository supplierRepository;
     @Autowired
@@ -281,6 +285,118 @@ class CsvImportIT {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.dryRun").value(true))
                 .andExpect(jsonPath("$.errors.length()", greaterThan(0)));
+    }
+
+    @Test
+    void itemsDryRun_unknownItemType_warnsAndDoesNotCreate() throws Exception {
+        itemTypeRepository.findByBusinessIdAndTypeKey(TENANT, "bakery")
+                .ifPresent(itemTypeRepository::delete);
+
+        String csv = """
+                sku,name,item_type_key
+                SKU-BAKE-1,Bread,bakery
+                """;
+        MockMultipartFile file = new MockMultipartFile(
+                "file",
+                "items.csv",
+                "text/csv",
+                csv.getBytes(StandardCharsets.UTF_8));
+
+        mockMvc.perform(multipart("/api/v1/integrations/imports/items")
+                        .file(file)
+                        .param("dryRun", "true")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, user.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE)
+                        .contentType(MULTIPART_FORM_DATA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dryRun").value(true))
+                .andExpect(jsonPath("$.errors.length()").value(0))
+                .andExpect(jsonPath("$.warnings[0].message")
+                        .value("item type \"bakery\" does not exist and will be created on import"));
+
+        assertThat(itemTypeRepository.findByBusinessIdAndTypeKey(TENANT, "bakery")).isEmpty();
+        assertThat(itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "SKU-BAKE-1")).isEmpty();
+    }
+
+    @Test
+    void itemsCommit_unknownItemType_createsTypeAndLinksItems() throws Exception {
+        itemTypeRepository.findByBusinessIdAndTypeKey(TENANT, "standard")
+                .ifPresent(itemTypeRepository::delete);
+
+        String csv = """
+                sku,name,item_type_key
+                SKU-STD-1,Standard One,standard
+                SKU-STD-2,Standard Two,Standard
+                """;
+        MockMultipartFile file = new MockMultipartFile(
+                "file",
+                "items.csv",
+                "text/csv",
+                csv.getBytes(StandardCharsets.UTF_8));
+
+        mockMvc.perform(multipart("/api/v1/integrations/imports/items")
+                        .file(file)
+                        .param("dryRun", "false")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, user.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE)
+                        .contentType(MULTIPART_FORM_DATA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rowsCommitted").value(2))
+                .andExpect(jsonPath("$.warnings[0].message").value("created item type \"standard\""));
+
+        ItemType created = itemTypeRepository.findByBusinessIdAndTypeKey(TENANT, "standard").orElseThrow();
+        assertThat(created.getBusinessId()).isEqualTo(TENANT);
+        assertThat(created.getLabel()).isEqualTo("Standard");
+        assertThat(created.isDefault()).isFalse();
+        Item first = itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "SKU-STD-1").orElseThrow();
+        Item second = itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "SKU-STD-2").orElseThrow();
+        assertThat(first.getItemTypeId()).isEqualTo(created.getId());
+        assertThat(second.getItemTypeId()).isEqualTo(created.getId());
+    }
+
+    @Test
+    void xlsxItems_importsSpreadsheetColumnsIncludingUnitTypeKey() throws Exception {
+        itemTypeRepository.findByBusinessIdAndTypeKey(TENANT, "standard")
+                .ifPresent(itemTypeRepository::delete);
+
+        String[] headers = {
+                "sku", "name", "item_type_key", "barcode", "unit_type_key",
+                "is_stocked", "is_sellable", "category_name", "aisle_code", "brand", "size",
+                "buying_price", "selling_price", "on_hand", "min_stock_level", "reorder_level",
+                "supplier_name", "supplier_code", "image_url"
+        };
+        Object[][] rows = {
+                {"ELC-0001", "Cooler Socket - Peruvian", "standard", "", "pc",
+                        1d, 1d, "Drinks & Snacks", "", "", "",
+                        0d, 600d, 0d, 0d, 0d, "", "", ""}
+        };
+        MockMultipartFile file = new MockMultipartFile(
+                "file",
+                "Kiosk_POS_Items_import.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                xlsx(headers, rows));
+
+        mockMvc.perform(multipart("/api/v1/integrations/imports/items")
+                        .file(file)
+                        .param("dryRun", "false")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, user.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE)
+                        .contentType(MULTIPART_FORM_DATA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rowsCommitted").value(1))
+                .andExpect(jsonPath("$.errors.length()").value(0));
+
+        Item item = itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "ELC-0001").orElseThrow();
+        assertThat(item.getName()).isEqualTo("Cooler Socket - Peruvian");
+        assertThat(item.getUnitType()).isEqualTo("pc");
+        assertThat(item.isSellable()).isTrue();
+        assertThat(item.isStocked()).isTrue();
+        ItemType standard = itemTypeRepository.findByBusinessIdAndTypeKey(TENANT, "standard").orElseThrow();
+        assertThat(item.getItemTypeId()).isEqualTo(standard.getId());
+        assertThat(standard.getBusinessId()).isEqualTo(TENANT);
     }
 
     @Test
@@ -697,5 +813,30 @@ class CsvImportIT {
         p.setPermissionKey(key);
         p.setDescription(desc);
         return p;
+    }
+
+    private static byte[] xlsx(String[] headers, Object[][] rows) throws Exception {
+        try (org.apache.poi.xssf.usermodel.XSSFWorkbook wb = new org.apache.poi.xssf.usermodel.XSSFWorkbook();
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+            org.apache.poi.ss.usermodel.Sheet sheet = wb.createSheet("items");
+            org.apache.poi.ss.usermodel.Row head = sheet.createRow(0);
+            for (int c = 0; c < headers.length; c++) {
+                head.createCell(c).setCellValue(headers[c]);
+            }
+            for (int r = 0; r < rows.length; r++) {
+                org.apache.poi.ss.usermodel.Row row = sheet.createRow(r + 1);
+                for (int c = 0; c < rows[r].length; c++) {
+                    Object v = rows[r][c];
+                    org.apache.poi.ss.usermodel.Cell cell = row.createCell(c);
+                    if (v instanceof Double d) {
+                        cell.setCellValue(d);
+                    } else {
+                        cell.setCellValue(String.valueOf(v));
+                    }
+                }
+            }
+            wb.write(out);
+            return out.toByteArray();
+        }
     }
 }

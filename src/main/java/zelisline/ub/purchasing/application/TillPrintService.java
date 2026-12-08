@@ -51,6 +51,8 @@ public class TillPrintService {
 
     public static final String KIND_ORDER = "order";
     public static final String KIND_RECEIPT = "receipt";
+    /** Department-counter bill forwarded to one cashier till. */
+    public static final String KIND_INVOICE = "invoice";
 
     private static final Duration JOB_TTL = Duration.ofHours(3);
     private static final int MAX_RECEIPT_TILLS = 8;
@@ -103,6 +105,9 @@ public class TillPrintService {
         if (KIND_ORDER.equals(kind) && targets.size() != 1) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "An order prints to one cashier");
         }
+        if (KIND_INVOICE.equals(kind) && targets.size() != 1) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A receipt prints to one cashier");
+        }
         if (KIND_RECEIPT.equals(kind) && targets.size() > MAX_RECEIPT_TILLS) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST, "Pick at most " + MAX_RECEIPT_TILLS + " tills");
@@ -148,10 +153,11 @@ public class TillPrintService {
             String kind,
             TillPrintSlip slip
     ) {
-        String title = KIND_RECEIPT.equals(kind) ? "Print this receipt" : "Print this order";
-        String supplier = slip.supplierName() == null || slip.supplierName().isBlank()
-                ? ""
-                : " · " + slip.supplierName();
+        String title = KIND_ORDER.equals(kind) ? "Print this order" : "Print this receipt";
+        String party = KIND_INVOICE.equals(kind)
+                ? firstText(slip.customerName(), slip.departmentLabel())
+                : slip.supplierName();
+        String supplier = party == null || party.isBlank() ? "" : " · " + party;
         String body = slip.reference() + supplier;
         var payload = new LinkedHashMap<String, String>();
         payload.put("title", title);
@@ -220,10 +226,34 @@ public class TillPrintService {
 
     private static String normalizeKind(String kind) {
         String value = kind == null ? "" : kind.trim().toLowerCase();
-        if (KIND_ORDER.equals(value) || KIND_RECEIPT.equals(value)) {
+        if (KIND_ORDER.equals(value) || KIND_RECEIPT.equals(value) || KIND_INVOICE.equals(value)) {
             return value;
         }
-        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Print kind must be order or receipt");
+        throw new ResponseStatusException(
+                HttpStatus.BAD_REQUEST, "Print kind must be order, receipt or invoice");
+    }
+
+    /**
+     * Purchasing desks may send an order or a goods receipt. A clerk who can
+     * create a grocery invoice may send only that invoice ({@code invoice}),
+     * and only to one till. Anyone else is refused.
+     */
+    public static void assertCallerMayDispatch(
+            String kind,
+            boolean purchasingWrite,
+            boolean groceryInvoiceCreate
+    ) {
+        String value = normalizeKind(kind);
+        if (KIND_INVOICE.equals(value)) {
+            if (!purchasingWrite && !groceryInvoiceCreate) {
+                throw new ResponseStatusException(
+                        HttpStatus.FORBIDDEN, "You cannot send a receipt to a till");
+            }
+            return;
+        }
+        if (!purchasingWrite) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You cannot send that print");
+        }
     }
 
     private static List<String> distinctIds(List<String> raw) {
@@ -276,7 +306,19 @@ public class TillPrintService {
                 clip(slip.branchName(), 120),
                 clip(slip.placedByName(), 120),
                 currency.toUpperCase(),
-                lines);
+                lines,
+                blankToNull(clip(slip.customerName(), 120)),
+                blankToNull(clip(slip.departmentLabel(), 120)));
+    }
+
+    private static String firstText(String first, String second) {
+        if (first != null && !first.isBlank()) {
+            return first.trim();
+        }
+        if (second != null && !second.isBlank()) {
+            return second.trim();
+        }
+        return "";
     }
 
     private String writeSlip(TillPrintSlip slip) {

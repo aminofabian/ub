@@ -28,7 +28,11 @@ public final class TillPrintDtos {
             String branchName,
             String placedByName,
             String currency,
-            @NotNull @Valid List<TillPrintSlipLine> lines
+            @NotNull @Valid List<TillPrintSlipLine> lines,
+            /** Walk-up name on a clerk invoice. Blank on purchase orders and goods receipts. */
+            String customerName,
+            /** Department on a clerk invoice (Butchery, Fresh produce). */
+            String departmentLabel
     ) {
     }
 

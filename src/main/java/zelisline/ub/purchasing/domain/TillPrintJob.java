@@ -12,7 +12,7 @@ import jakarta.persistence.Table;
 import lombok.Getter;
 import lombok.Setter;
 
-/** A purchase-order or goods-receipt slip waiting for one cashier till to print. */
+/** A purchase order, goods receipt, or clerk invoice waiting for one cashier till to print. */
 @Getter
 @Setter
 @Entity
@@ -36,7 +36,7 @@ public class TillPrintJob {
     @Column(name = "target_user_id", nullable = false, length = 36)
     private String targetUserId;
 
-    /** {@code order} or {@code receipt}. */
+    /** {@code order}, {@code receipt}, or {@code invoice}. */
     @Column(name = "kind", nullable = false, length = 16)
     private String kind;
 

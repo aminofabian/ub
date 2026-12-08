@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import zelisline.ub.identity.application.RequestPermissionService;
 import zelisline.ub.platform.security.CurrentTenantUser;
 import zelisline.ub.platform.security.TenantPrincipal;
 import zelisline.ub.purchasing.api.dto.TillPrintDtos.DispatchTillPrintRequest;
@@ -33,13 +34,20 @@ import zelisline.ub.tenancy.api.TenantRequestIds;
 @RequiredArgsConstructor
 public class TillPrintController {
 
+    private static final String PURCHASING_WRITE =
+            "hasPermission(null, 'purchasing.path_a.write')"
+                    + " or hasPermission(null, 'purchasing.path_b.write')"
+                    + " or hasPermission(null, 'purchasing.payment.write')";
+
     private final TillPrintService tillPrintService;
+    private final RequestPermissionService requestPermissionService;
 
     @GetMapping("/cashiers")
     @PreAuthorize(
             "hasPermission(null, 'purchasing.path_a.read') or hasPermission(null, 'purchasing.path_a.write')"
                     + " or hasPermission(null, 'purchasing.path_b.read') or hasPermission(null, 'purchasing.path_b.write')"
-                    + " or hasPermission(null, 'purchasing.payment.read') or hasPermission(null, 'purchasing.payment.write')")
+                    + " or hasPermission(null, 'purchasing.payment.read') or hasPermission(null, 'purchasing.payment.write')"
+                    + " or hasPermission(null, 'grocery.invoices.create')")
     public List<TillPrintCashierResponse> listCashiers(
             @RequestParam(required = false) String branchId,
             HttpServletRequest request
@@ -49,15 +57,19 @@ public class TillPrintController {
     }
 
     @PostMapping
-    @PreAuthorize(
-            "hasPermission(null, 'purchasing.path_a.write') or hasPermission(null, 'purchasing.path_b.write')"
-                    + " or hasPermission(null, 'purchasing.payment.write')")
+    @PreAuthorize(PURCHASING_WRITE + " or hasPermission(null, 'grocery.invoices.create')")
     @ResponseStatus(HttpStatus.CREATED)
     public DispatchTillPrintResponse dispatch(
             @Valid @RequestBody DispatchTillPrintRequest body,
             HttpServletRequest request
     ) {
-        CurrentTenantUser.requireHuman(request);
+        TenantPrincipal principal = CurrentTenantUser.requireHuman(request);
+        String roleId = principal.roleId();
+        boolean purchasingWrite = requestPermissionService.hasPermission(roleId, "purchasing.path_a.write")
+                || requestPermissionService.hasPermission(roleId, "purchasing.path_b.write")
+                || requestPermissionService.hasPermission(roleId, "purchasing.payment.write");
+        boolean groceryCreate = requestPermissionService.hasPermission(roleId, "grocery.invoices.create");
+        TillPrintService.assertCallerMayDispatch(body.kind(), purchasingWrite, groceryCreate);
         return tillPrintService.dispatch(TenantRequestIds.resolveBusinessId(request), body);
     }
 

@@ -18,6 +18,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import zelisline.ub.platform.security.CurrentTenantUser;
+import zelisline.ub.platform.security.TenantPrincipal;
 import zelisline.ub.tenancy.api.dto.BranchResponse;
 import zelisline.ub.tenancy.api.dto.CreateBranchRequest;
 import zelisline.ub.tenancy.api.dto.PatchBranchRequest;
@@ -44,8 +45,9 @@ public class BranchesController {
             @Valid @RequestBody CreateBranchRequest body,
             HttpServletRequest request
     ) {
-        CurrentTenantUser.require(request);
-        return tenancyService.createBranch(TenantRequestIds.resolveBusinessId(request), body);
+        TenantPrincipal principal = CurrentTenantUser.requireHuman(request);
+        return tenancyService.createBranch(
+                TenantRequestIds.resolveBusinessId(request), body, principal.roleId());
     }
 
     @PatchMapping("/{branchId}")
@@ -55,7 +57,8 @@ public class BranchesController {
             @Valid @RequestBody PatchBranchRequest body,
             HttpServletRequest request
     ) {
-        CurrentTenantUser.require(request);
-        return tenancyService.patchBranch(TenantRequestIds.resolveBusinessId(request), branchId, body);
+        TenantPrincipal principal = CurrentTenantUser.requireHuman(request);
+        return tenancyService.patchBranch(
+                TenantRequestIds.resolveBusinessId(request), branchId, body, principal.roleId());
     }
 }

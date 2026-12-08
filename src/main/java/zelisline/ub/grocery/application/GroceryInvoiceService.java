@@ -62,6 +62,8 @@ import zelisline.ub.sales.application.OpenShiftResolver;
 import zelisline.ub.sales.application.SaleActorNameService;
 import zelisline.ub.sales.application.SaleCreationOutcome;
 import zelisline.ub.sales.application.SaleService;
+import zelisline.ub.tenancy.application.BranchResolutionService;
+import zelisline.ub.tenancy.application.ClerkCounterPolicyService;
 import zelisline.ub.tenancy.repository.BranchRepository;
 
 @Service
@@ -80,6 +82,8 @@ public class GroceryInvoiceService {
     private final ItemRepository itemRepository;
     private final ItemCatalogService itemCatalogService;
     private final BranchRepository branchRepository;
+    private final BranchResolutionService branchResolutionService;
+    private final ClerkCounterPolicyService clerkCounterPolicyService;
     private final SaleService saleService;
     private final OpenShiftResolver openShiftResolver;
     private final AutoShiftService autoShiftService;
@@ -490,6 +494,10 @@ public class GroceryInvoiceService {
     ) {
         GroceryInvoice invoice = loadInvoiceOrThrow(businessId, invoiceId);
         assertBillOnThisTill(invoice, tillDeviceKey);
+        clerkCounterPolicyService.assertGroceryClerkMaySell(
+                businessId,
+                invoice.getBranchId(),
+                branchResolutionService.isGroceryClerkRole(roleId));
 
         if (!invoice.isPending() && !isSettleableRemote(invoice)) {
             if (invoice.isPaid()) {

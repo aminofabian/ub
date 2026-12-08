@@ -27,6 +27,7 @@ import zelisline.ub.purchasing.api.dto.TillPrintDtos.TillPrintClaimResponse;
 import zelisline.ub.purchasing.api.dto.TillPrintDtos.TillPrintPendingResponse;
 import zelisline.ub.purchasing.application.TillPrintService;
 import zelisline.ub.tenancy.api.TenantRequestIds;
+import zelisline.ub.tenancy.application.ClerkCounterPolicyService;
 
 @Validated
 @RestController
@@ -41,6 +42,7 @@ public class TillPrintController {
 
     private final TillPrintService tillPrintService;
     private final RequestPermissionService requestPermissionService;
+    private final ClerkCounterPolicyService clerkCounterPolicyService;
 
     @GetMapping("/cashiers")
     @PreAuthorize(
@@ -70,7 +72,16 @@ public class TillPrintController {
                 || requestPermissionService.hasPermission(roleId, "purchasing.payment.write");
         boolean groceryCreate = requestPermissionService.hasPermission(roleId, "grocery.invoices.create");
         TillPrintService.assertCallerMayDispatch(body.kind(), purchasingWrite, groceryCreate);
-        return tillPrintService.dispatch(TenantRequestIds.resolveBusinessId(request), body);
+        String businessId = TenantRequestIds.resolveBusinessId(request);
+        DispatchTillPrintRequest toSend = body;
+        if (body.kind() != null && TillPrintService.KIND_INVOICE.equalsIgnoreCase(body.kind().trim())) {
+            toSend = new DispatchTillPrintRequest(
+                    body.kind(),
+                    body.branchId(),
+                    clerkCounterPolicyService.invoiceTill(businessId, body.branchId()),
+                    body.slip());
+        }
+        return tillPrintService.dispatch(businessId, toSend);
     }
 
     @GetMapping("/pending")

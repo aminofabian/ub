@@ -32,6 +32,10 @@ public class BranchReceiptSettingsService {
     private static final String KEY_RECEIPT_PREFIX = "receiptPrefix";
     private static final String KEY_HEADER_QR = "headerQr";
     private static final String KEY_PAYBILLS = "paybills";
+    private static final String KEY_CLERK_SELL = "clerkSellEnabled";
+    private static final String KEY_CLERK_FORWARD = "clerkForwardEnabled";
+    private static final String KEY_CLERK_PRINT = "clerkPrintReceipt";
+    private static final String KEY_CLERK_PRINT_USER = "clerkPrintUserId";
     private static final String SLIP = "slip";
 
     private final ObjectMapper objectMapper;
@@ -59,7 +63,11 @@ public class BranchReceiptSettingsService {
                     textOrNull(root.get(KEY_RETURNS_NOTE)),
                     textOrNull(root.get(KEY_RECEIPT_PREFIX)),
                     textOrNull(root.get(KEY_HEADER_QR)),
-                    paybillsOrEmpty(root.get(KEY_PAYBILLS))
+                    paybillsOrEmpty(root.get(KEY_PAYBILLS)),
+                    booleanOrDefault(root.get(KEY_CLERK_SELL), true),
+                    booleanOrDefault(root.get(KEY_CLERK_FORWARD), true),
+                    booleanOrDefault(root.get(KEY_CLERK_PRINT), false),
+                    textOrNull(root.get(KEY_CLERK_PRINT_USER))
             );
         } catch (Exception e) {
             return BranchReceiptSettingsResponse.empty();
@@ -121,6 +129,18 @@ public class BranchReceiptSettingsService {
         }
         if (patch.headerQr() != null) {
             putOrRemove(root, KEY_HEADER_QR, patch.headerQr());
+        }
+        if (patch.clerkSellEnabled() != null) {
+            root.put(KEY_CLERK_SELL, Boolean.TRUE.equals(patch.clerkSellEnabled()));
+        }
+        if (patch.clerkForwardEnabled() != null) {
+            root.put(KEY_CLERK_FORWARD, Boolean.TRUE.equals(patch.clerkForwardEnabled()));
+        }
+        if (patch.clerkPrintReceipt() != null) {
+            root.put(KEY_CLERK_PRINT, Boolean.TRUE.equals(patch.clerkPrintReceipt()));
+        }
+        if (patch.clerkPrintUserId() != null) {
+            putOrRemove(root, KEY_CLERK_PRINT_USER, patch.clerkPrintUserId());
         }
         if (patch.paybills() != null) {
             List<ReceiptPaybillLine> clean = cleanPaybills(patch.paybills());
@@ -210,6 +230,13 @@ public class BranchReceiptSettingsService {
             return SLIP;
         }
         return null;
+    }
+
+    private static boolean booleanOrDefault(JsonNode node, boolean fallback) {
+        if (node == null || node.isNull()) {
+            return fallback;
+        }
+        return booleanOrFalse(node);
     }
 
     private static boolean booleanOrFalse(JsonNode node) {

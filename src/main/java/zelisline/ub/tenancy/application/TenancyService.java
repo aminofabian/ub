@@ -35,6 +35,7 @@ import zelisline.ub.platform.media.MediaStore;
 import zelisline.ub.sales.application.ShiftService;
 import zelisline.ub.sales.repository.SaleRepository;
 import zelisline.ub.sales.repository.ShiftRepository;
+import zelisline.ub.tenancy.api.dto.BranchReceiptSettingsPatch;
 import zelisline.ub.tenancy.api.dto.BranchResponse;
 import zelisline.ub.tenancy.api.dto.BrandingPatchRequest;
 import zelisline.ub.tenancy.api.dto.BusinessResponse;
@@ -1011,7 +1012,8 @@ public class TenancyService {
     @Transactional
     public BranchResponse createBranch(
         String businessId,
-        CreateBranchRequest request
+        CreateBranchRequest request,
+        String actorRoleId
     ) {
         requireBusiness(businessId);
         String name = request.name().trim();
@@ -1031,9 +1033,8 @@ public class TenancyService {
         branch.setName(name);
         branch.setAddress(blankToNull(request.address()));
         if (request.receipt() != null) {
-            branch.setReceiptSettings(
-                    branchReceiptSettingsService.merge(null, request.receipt())
-            );
+            guardClerkCounter(actorRoleId, request.receipt());
+            branch.setReceiptSettings(mergeClerkReceipt(null, request.receipt()));
         }
         branch.setActive(true);
         return toBranchResponse(branchRepository.save(branch));
@@ -1043,7 +1044,8 @@ public class TenancyService {
     public BranchResponse patchBranch(
         String businessId,
         String branchId,
-        PatchBranchRequest request
+        PatchBranchRequest request,
+        String actorRoleId
     ) {
         Branch branch = branchRepository
             .findByIdAndBusinessIdAndDeletedAtIsNull(branchId, businessId)
@@ -1076,11 +1078,44 @@ public class TenancyService {
             branch.setActive(request.active());
         }
         if (request.receipt() != null) {
+            guardClerkCounter(actorRoleId, request.receipt());
             branch.setReceiptSettings(
-                    branchReceiptSettingsService.merge(branch.getReceiptSettings(), request.receipt())
+                    mergeClerkReceipt(branch.getReceiptSettings(), request.receipt())
             );
         }
         return toBranchResponse(branchRepository.save(branch));
+    }
+
+    /** Selling, forwarding, the till, and the print switch are owner and admin only. */
+    private void guardClerkCounter(String actorRoleId, BranchReceiptSettingsPatch receipt) {
+        if (receipt == null || !receipt.touchesClerkCounter()) {
+            return;
+        }
+        String key = "";
+        if (actorRoleId != null && !actorRoleId.isBlank()) {
+            Role role = roleRepository.findByIdAndDeletedAtIsNull(actorRoleId).orElse(null);
+            if (role != null && role.getRoleKey() != null) {
+                key = role.getRoleKey().trim();
+            }
+        }
+        if (!"owner".equalsIgnoreCase(key) && !"admin".equalsIgnoreCase(key)) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Only an owner or an admin can change how the clerk counter sells, forwards, and prints."
+            );
+        }
+    }
+
+    private String mergeClerkReceipt(String current, BranchReceiptSettingsPatch patch) {
+        String merged = branchReceiptSettingsService.merge(current, patch);
+        var read = branchReceiptSettingsService.read(merged);
+        if (!read.clerkSellEnabled() && !read.clerkForwardEnabled()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "The clerk counter needs selling or forwarding."
+            );
+        }
+        return merged;
     }
 
     private void requireBusiness(String businessId) {

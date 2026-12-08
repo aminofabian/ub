@@ -26,12 +26,21 @@ public record BranchReceiptSettingsResponse(
         String returnsNote,
         String receiptPrefix,
         String headerQr,
-        List<ReceiptPaybillLine> paybills
+        List<ReceiptPaybillLine> paybills,
+        /** Clerk counter may take cash or an M-Pesa code. Default true when unset. */
+        boolean clerkSellEnabled,
+        /** Clerk counter may forward the bill. Default true when unset. */
+        boolean clerkForwardEnabled,
+        /** A forward also prints on {@link #clerkPrintUserId}. Default false when unset. */
+        boolean clerkPrintReceipt,
+        /** User id of the till that prints a forwarded receipt. */
+        String clerkPrintUserId
 ) {
     public static BranchReceiptSettingsResponse empty() {
         return new BranchReceiptSettingsResponse(
                 null, null, null, null, null, null, false, false,
-                null, null, null, null, null, List.of());
+                null, null, null, null, null, List.of(),
+                true, true, false, null);
     }
 
     public boolean slipTemplate() {

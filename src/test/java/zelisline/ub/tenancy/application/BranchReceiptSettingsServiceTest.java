@@ -95,7 +95,11 @@ class BranchReceiptSettingsServiceTest {
                                 new ReceiptPaybillLine("522533", "7517534"),
                                 new ReceiptPaybillLine("247247", "0766503070"),
                                 new ReceiptPaybillLine("  ", " ")
-                        )
+                        ),
+                        null,
+                        null,
+                        null,
+                        null
                 )
         );
         BranchReceiptSettingsResponse read = service.read(json);
@@ -117,7 +121,8 @@ class BranchReceiptSettingsServiceTest {
                 null,
                 new BranchReceiptSettingsPatch(
                         null, null, null, null, null, null, null, null,
-                        "slip", "Power", null, null, null, null
+                        "slip", "Power", null, null, null, null,
+                        null, null, null, null
                 )
         );
         String printer = service.merge(
@@ -137,14 +142,16 @@ class BranchReceiptSettingsServiceTest {
                 new BranchReceiptSettingsPatch(
                         null, null, null, null, null, null, null, null,
                         "slip", "Power", "No returns", "26-200-", null,
-                        List.of(new ReceiptPaybillLine("522533", "1"))
+                        List.of(new ReceiptPaybillLine("522533", "1")),
+                        null, null, null, null
                 )
         );
         String cleared = service.merge(
                 saved,
                 new BranchReceiptSettingsPatch(
                         null, null, null, null, null, null, null, null,
-                        "standard", "", "", "", "", List.of()
+                        "standard", "", "", "", "", List.of(),
+                        null, null, null, null
                 )
         );
         BranchReceiptSettingsResponse read = service.read(cleared);
@@ -153,5 +160,46 @@ class BranchReceiptSettingsServiceTest {
         assertThat(read.tagline()).isNull();
         assertThat(read.returnsNote()).isNull();
         assertThat(read.paybills()).isEmpty();
+        assertThat(read.clerkSellEnabled()).isTrue();
+        assertThat(read.clerkForwardEnabled()).isTrue();
+        assertThat(read.clerkPrintReceipt()).isFalse();
+    }
+
+    @Test
+    void merge_clerkCounter_isSharedAndSurvivesAReceiptEdit() {
+        String saved = service.merge(
+                null,
+                new BranchReceiptSettingsPatch(
+                        null, null, null, null, null, null, null, null,
+                        null, null, null, null, null, null,
+                        false, true, true, "till-user-1"
+                )
+        );
+        BranchReceiptSettingsResponse read = service.read(saved);
+        assertThat(read.clerkSellEnabled()).isFalse();
+        assertThat(read.clerkForwardEnabled()).isTrue();
+        assertThat(read.clerkPrintReceipt()).isTrue();
+        assertThat(read.clerkPrintUserId()).isEqualTo("till-user-1");
+
+        String phoneOnly = service.merge(
+                saved,
+                new BranchReceiptSettingsPatch(null, null, null, null, null, null, null, null)
+        );
+        BranchReceiptSettingsResponse kept = service.read(phoneOnly);
+        assertThat(kept.clerkSellEnabled()).isFalse();
+        assertThat(kept.clerkPrintUserId()).isEqualTo("till-user-1");
+
+        String clearedTill = service.merge(
+                phoneOnly,
+                new BranchReceiptSettingsPatch(
+                        null, null, null, null, null, null, null, null,
+                        null, null, null, null, null, null,
+                        null, null, false, ""
+                )
+        );
+        BranchReceiptSettingsResponse off = service.read(clearedTill);
+        assertThat(off.clerkPrintReceipt()).isFalse();
+        assertThat(off.clerkPrintUserId()).isNull();
+        assertThat(off.clerkSellEnabled()).isFalse();
     }
 }

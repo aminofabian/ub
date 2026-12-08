@@ -28,8 +28,27 @@ public record BranchReceiptSettingsPatch(
         /** Text or URL encoded in the QR at the top of a slip. Blank uses the receipt number. */
         @Size(max = 500) String headerQr,
         /** Null leaves paybills unchanged. An empty list clears them. */
-        @Valid @Size(max = 4) List<ReceiptPaybillLine> paybills
+        @Valid @Size(max = 4) List<ReceiptPaybillLine> paybills,
+        /**
+         * Null leaves the clerk counter's selling switch unchanged.
+         * Missing on a saved branch means selling is allowed.
+         */
+        Boolean clerkSellEnabled,
+        /** Null leaves forwarding unchanged. Missing on a saved branch means forwarding is allowed. */
+        Boolean clerkForwardEnabled,
+        /** Null leaves the cashier-print switch unchanged. Missing means off. */
+        Boolean clerkPrintReceipt,
+        /** Till that prints a forwarded receipt. Null leaves it. Blank clears it. */
+        @Size(max = 36) String clerkPrintUserId
 ) {
+
+    public boolean touchesClerkCounter() {
+        return clerkSellEnabled != null
+                || clerkForwardEnabled != null
+                || clerkPrintReceipt != null
+                || clerkPrintUserId != null;
+    }
+
     /** Shape from before the slip template. Missing slip fields stay unchanged. */
     public BranchReceiptSettingsPatch(
             String phone,
@@ -50,6 +69,10 @@ public record BranchReceiptSettingsPatch(
                 printerCupsName,
                 whatsappReceiptEnabled,
                 customerNameOnReceipt,
+                null,
+                null,
+                null,
+                null,
                 null,
                 null,
                 null,

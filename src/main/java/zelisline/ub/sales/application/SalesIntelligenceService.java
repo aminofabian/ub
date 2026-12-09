@@ -42,8 +42,6 @@ import zelisline.ub.purchasing.repository.InventoryBatchRepository;
 import zelisline.ub.purchasing.repository.StockMovementRepository;
 import zelisline.ub.reporting.repository.MvSalesDailyRepository;
 import zelisline.ub.reporting.repository.MvSalesDailyRepository.ItemDailyRollup;
-import zelisline.ub.reporting.repository.MvSalesDailyRepository.ItemDayQtyRevenue;
-import zelisline.ub.reporting.repository.MvSalesDailyRepository.ItemVelocityPast;
 import zelisline.ub.credits.domain.MaskedMsisdn;
 import zelisline.ub.sales.SalesConstants;
 import zelisline.ub.sales.api.dto.BranchCogsRow;
@@ -238,6 +236,51 @@ public class SalesIntelligenceService {
                AND r.status = ?
                AND r.refunded_at >= ? AND r.refunded_at < ?
           GROUP BY sil.item_id
+            """;
+
+    private static final String Q_VELOCITY_PAST = """
+            SELECT i.id AS item_id,
+                   i.name AS item_name,
+                   i.sku AS sku,
+                   i.current_stock AS current_stock,
+                   i.buying_price AS buying_price,
+                   i.bundle_price AS selling_price,
+                   i.image_key AS image_key,
+                   COALESCE(SUM(CASE WHEN s.sold_at >= ? AND s.sold_at < ? THEN si.quantity ELSE 0 END), 0) AS yesterday_qty,
+                   COALESCE(SUM(CASE WHEN s.sold_at >= ? AND s.sold_at < ? THEN si.line_total ELSE 0 END), 0) AS yesterday_revenue,
+                   COALESCE(SUM(CASE WHEN s.sold_at >= ? AND s.sold_at < ? THEN si.quantity ELSE 0 END), 0) AS last3_past_qty,
+                   COALESCE(SUM(CASE WHEN s.sold_at >= ? AND s.sold_at < ? THEN si.line_total ELSE 0 END), 0) AS last3_past_revenue,
+                   COALESCE(SUM(CASE WHEN s.sold_at >= ? AND s.sold_at < ? THEN si.quantity ELSE 0 END), 0) AS last7_past_qty,
+                   COALESCE(SUM(CASE WHEN s.sold_at >= ? AND s.sold_at < ? THEN si.line_total ELSE 0 END), 0) AS last7_past_revenue,
+                   COALESCE(SUM(CASE WHEN s.sold_at >= ? AND s.sold_at < ? THEN si.quantity ELSE 0 END), 0) AS last30_past_qty,
+                   COALESCE(SUM(CASE WHEN s.sold_at >= ? AND s.sold_at < ? THEN si.line_total ELSE 0 END), 0) AS last30_past_revenue
+              FROM sales s
+              JOIN sale_items si ON si.sale_id = s.id
+              JOIN items i ON i.id = si.item_id AND i.business_id = s.business_id AND i.deleted_at IS NULL
+             WHERE s.business_id = ?
+               AND s.status = 'completed'
+               AND s.sold_at >= ? AND s.sold_at < ?
+               AND (? IS NULL OR s.branch_id = ?)
+               AND (? IS NULL OR i.item_type_id = ?)
+             GROUP BY i.id, i.name, i.sku, i.current_stock, i.buying_price, i.bundle_price, i.image_key
+            HAVING COALESCE(SUM(si.quantity), 0) > 0
+             ORDER BY last30_past_qty DESC
+             LIMIT ?
+            """;
+
+    private static final String Q_VELOCITY_TODAY = """
+            SELECT si.item_id AS item_id,
+                   COALESCE(SUM(si.quantity), 0) AS qty,
+                   COALESCE(SUM(si.line_total), 0) AS revenue
+              FROM sales s
+              JOIN sale_items si ON si.sale_id = s.id
+              JOIN items i ON i.id = si.item_id AND i.business_id = s.business_id AND i.deleted_at IS NULL
+             WHERE s.business_id = ?
+               AND s.status = 'completed'
+               AND s.sold_at >= ? AND s.sold_at < ?
+               AND (? IS NULL OR s.branch_id = ?)
+               AND (? IS NULL OR i.item_type_id = ?)
+             GROUP BY si.item_id
             """;
 
     @Transactional(readOnly = true)
@@ -1051,84 +1094,63 @@ public class SalesIntelligenceService {
         int rowLimit = limit == null ? DEFAULT_VELOCITY_LIMIT : Math.max(1, Math.min(limit, MAX_VELOCITY_LIMIT));
         String branchFilter = blankToNull(branchId);
         String typeFilter = blankToNull(itemTypeId);
-        LocalDate today = LocalDate.now(ZoneOffset.UTC);
-        LocalDate yesterday = today.minusDays(1);
-        LocalDate last3From = today.minusDays(2);
-        LocalDate last7From = today.minusDays(6);
-        LocalDate last30From = today.minusDays(29);
+        ZoneId zone = businessZone(businessId);
+        LocalDate today = LocalDate.now(zone);
+        Timestamp todayStart = utcBound(today.atStartOfDay(zone).toInstant());
+        Timestamp tomorrowStart = utcBound(today.plusDays(1).atStartOfDay(zone).toInstant());
+        Timestamp yesterdayStart = utcBound(today.minusDays(1).atStartOfDay(zone).toInstant());
+        Timestamp last3Start = utcBound(today.minusDays(2).atStartOfDay(zone).toInstant());
+        Timestamp last7Start = utcBound(today.minusDays(6).atStartOfDay(zone).toInstant());
+        Timestamp last30Start = utcBound(today.minusDays(29).atStartOfDay(zone).toInstant());
 
-        // Phase 1 — MV (fast, pre-aggregated).
-        Map<String, PastBuckets> pastByItem = new HashMap<>();
-        for (ItemVelocityPast row : mvSalesDailyRepository.itemVelocityPast(
-                businessId,
-                today,
-                yesterday,
-                last3From,
-                last7From,
-                last30From,
-                branchFilter,
-                typeFilter,
-                rowLimit
-        )) {
-            pastByItem.put(row.getItemId(), new PastBuckets(
-                    row.getItemId(),
-                    row.getItemName(),
-                    row.getSku(),
-                    row.getCurrentStock(),
-                    row.getBuyingPrice(),
-                    row.getSellingPrice(),
-                    row.getImageKey(),
-                    row.getYesterdayQty(),
-                    row.getYesterdayRevenue(),
-                    row.getLast3PastQty(),
-                    row.getLast3PastRevenue(),
-                    row.getLast7PastQty(),
-                    row.getLast7PastRevenue(),
-                    row.getLast30PastQty(),
-                    row.getLast30PastRevenue()
-            ));
-        }
-
-        // Phase 2 — OLTP fallback: fill items that are missing from the MV
-        // (e.g. when mv_sales_daily hasn't been refreshed yet).
-        for (ItemVelocityPast row : mvSalesDailyRepository.itemVelocityPastOltp(
-                businessId,
-                today,
-                yesterday,
-                last3From,
-                last7From,
-                last30From,
-                branchFilter,
-                typeFilter,
-                rowLimit
-        )) {
-            pastByItem.putIfAbsent(row.getItemId(), new PastBuckets(
-                    row.getItemId(),
-                    row.getItemName(),
-                    row.getSku(),
-                    row.getCurrentStock(),
-                    row.getBuyingPrice(),
-                    row.getSellingPrice(),
-                    row.getImageKey(),
-                    row.getYesterdayQty(),
-                    row.getYesterdayRevenue(),
-                    row.getLast3PastQty(),
-                    row.getLast3PastRevenue(),
-                    row.getLast7PastQty(),
-                    row.getLast7PastRevenue(),
-                    row.getLast30PastQty(),
-                    row.getLast30PastRevenue()
-            ));
-        }
-        List<PastBuckets> past = new ArrayList<>(pastByItem.values());
+        // mv_sales_daily labels rows with the UTC date, so its "day" buckets drift
+        // by the tenant's UTC offset. This board needs business-local days, so the
+        // rolling buckets come from OLTP with explicit half-open UTC bounds.
+        List<PastBuckets> past = jdbc.query(
+                Q_VELOCITY_PAST,
+                (rs, rowNum) -> new PastBuckets(
+                        rs.getString("item_id"),
+                        rs.getString("item_name"),
+                        rs.getString("sku"),
+                        rs.getBigDecimal("current_stock"),
+                        rs.getBigDecimal("buying_price"),
+                        rs.getBigDecimal("selling_price"),
+                        rs.getString("image_key"),
+                        rs.getBigDecimal("yesterday_qty"),
+                        rs.getBigDecimal("yesterday_revenue"),
+                        rs.getBigDecimal("last3_past_qty"),
+                        rs.getBigDecimal("last3_past_revenue"),
+                        rs.getBigDecimal("last7_past_qty"),
+                        rs.getBigDecimal("last7_past_revenue"),
+                        rs.getBigDecimal("last30_past_qty"),
+                        rs.getBigDecimal("last30_past_revenue")
+                ),
+                yesterdayStart, todayStart,
+                yesterdayStart, todayStart,
+                last3Start, todayStart,
+                last3Start, todayStart,
+                last7Start, todayStart,
+                last7Start, todayStart,
+                last30Start, todayStart,
+                last30Start, todayStart,
+                businessId, last30Start, todayStart,
+                branchFilter, branchFilter,
+                typeFilter, typeFilter,
+                rowLimit);
 
         Map<String, TodayTotals> todayByItem = new HashMap<>();
-        for (ItemDayQtyRevenue row : mvSalesDailyRepository.sumOltpByItemForDay(
-                businessId, today, branchFilter, typeFilter)) {
-            todayByItem.put(row.getItemId(), new TodayTotals(
-                    qtyOrZero(row.getQty()),
-                    moneyOrZero(row.getRevenue())
-            ));
+        List<Map.Entry<String, TodayTotals>> todayRows = jdbc.query(
+                Q_VELOCITY_TODAY,
+                (rs, rowNum) -> Map.entry(
+                        rs.getString("item_id"),
+                        new TodayTotals(
+                                qtyOrZero(rs.getBigDecimal("qty")),
+                                moneyOrZero(rs.getBigDecimal("revenue")))),
+                businessId, todayStart, tomorrowStart,
+                branchFilter, branchFilter,
+                typeFilter, typeFilter);
+        for (Map.Entry<String, TodayTotals> entry : todayRows) {
+            todayByItem.put(entry.getKey(), entry.getValue());
         }
 
         Map<String, ItemMeta> todayOnlyMeta = loadItemMeta(businessId, todayByItem.keySet(), past);

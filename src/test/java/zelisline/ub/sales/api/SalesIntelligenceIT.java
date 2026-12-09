@@ -64,6 +64,7 @@ import zelisline.ub.sales.api.dto.CaptureHealthResponse;
 import zelisline.ub.sales.api.dto.CustomerSpendResponse;
 import zelisline.ub.sales.api.dto.CustomerSpendRow;
 import zelisline.ub.sales.api.dto.CategoryDailyRevenueRow;
+import zelisline.ub.sales.api.dto.ItemVelocityRow;
 import zelisline.ub.sales.api.dto.RevenueByCategoryRow;
 import zelisline.ub.sales.domain.Sale;
 import zelisline.ub.sales.domain.SaleItem;
@@ -830,6 +831,48 @@ class SalesIntelligenceIT {
         assertThat(rows.get(0).grossRevenue()).isEqualByComparingTo(new BigDecimal("20.00"));
         assertThat(rows.get(1).date()).isEqualTo(today);
         assertThat(rows.get(1).grossRevenue()).isEqualByComparingTo(new BigDecimal("30.00"));
+    }
+
+    @Test
+    void itemVelocity_bucketsTodayByBusinessDayNotUtcDay() throws Exception {
+        LocalDate today = LocalDate.now(NAIROBI);
+        Instant localMidnight = today.atStartOfDay(NAIROBI).toInstant();
+
+        // 23:59 local yesterday — yesterday's bucket, not today's.
+        String beforeItemId = seedProbeItem("SKU-VELOCITY-BEFORE");
+        String beforeSaleId = seedSale(9400, new BigDecimal("10.00"));
+        pinSoldAt(beforeSaleId, localMidnight.minusSeconds(60));
+        seedSaleItemMargin(beforeSaleId, beforeItemId, 0, new BigDecimal("5.00"), new BigDecimal("30.00"));
+
+        // 00:01 local today — today's bucket (UTC would file it under yesterday).
+        String afterItemId = seedProbeItem("SKU-VELOCITY-AFTER");
+        String afterSaleId = seedSale(9401, new BigDecimal("10.00"));
+        pinSoldAt(afterSaleId, localMidnight.plusSeconds(60));
+        seedSaleItemMargin(afterSaleId, afterItemId, 0, new BigDecimal("5.00"), new BigDecimal("30.00"));
+
+        MvcResult res = mockMvc.perform(get("/api/v1/sales/intelligence/item-velocity")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, user.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_ID))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        List<ItemVelocityRow> rows = objectMapper.readValue(
+                res.getResponse().getContentAsString(), new TypeReference<>() {});
+
+        ItemVelocityRow after = rows.stream()
+                .filter(row -> afterItemId.equals(row.itemId()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(after.todayQty()).isEqualByComparingTo("1.0000");
+        assertThat(after.yesterdayQty()).isEqualByComparingTo("0.0000");
+
+        ItemVelocityRow before = rows.stream()
+                .filter(row -> beforeItemId.equals(row.itemId()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(before.todayQty()).isEqualByComparingTo("0.0000");
+        assertThat(before.yesterdayQty()).isEqualByComparingTo("1.0000");
     }
 
     private void openShift(BigDecimal openingCash) throws Exception {

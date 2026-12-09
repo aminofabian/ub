@@ -38,6 +38,7 @@ import zelisline.ub.tenancy.repository.BusinessRepository;
 import zelisline.ub.inventory.InventoryConstants;
 import zelisline.ub.purchasing.PurchasingConstants;
 import zelisline.ub.purchasing.domain.StockMovement;
+import zelisline.ub.pricing.application.PricingService;
 import zelisline.ub.purchasing.repository.InventoryBatchRepository;
 import zelisline.ub.purchasing.repository.StockMovementRepository;
 import zelisline.ub.reporting.repository.MvSalesDailyRepository;
@@ -104,6 +105,7 @@ public class SalesIntelligenceService {
     private final InventoryBatchRepository inventoryBatchRepository;
     private final PackageVariantStockResolver packageVariantStockResolver;
     private final BusinessRepository businessRepository;
+    private final PricingService pricingService;
 
     private static final String Q_GROSS = """
             SELECT COALESCE(i.category_id, '_none') AS category_id,
@@ -1155,9 +1157,43 @@ public class SalesIntelligenceService {
 
         Map<String, ItemMeta> todayOnlyMeta = loadItemMeta(businessId, todayByItem.keySet(), past);
         List<ItemVelocityRow> rows = ItemVelocityMerge.merge(past, todayByItem, todayOnlyMeta, rowLimit);
+        // The catalog sells from the open selling price (branch first, then
+        // business-wide), and only falls back to bundle_price. The board must
+        // quote the same price the till charges.
+        Map<String, BigDecimal> effectiveSelling = pricingService.getCurrentOpenSellingPricesForItems(
+                businessId,
+                branchFilter,
+                rows.stream().map(ItemVelocityRow::itemId).toList());
+        List<ItemVelocityRow> pricedRows = rows.stream()
+                .map(row -> withSellingPrice(row, effectiveSelling.get(row.itemId())))
+                .toList();
         // Match Products page: when a branch is selected, Stock is branch on-hand
         // (active batch sum / package display qty), not denormalized items.current_stock.
-        return overlayBranchStock(businessId, branchFilter, rows);
+        return overlayBranchStock(businessId, branchFilter, pricedRows);
+    }
+
+    private static ItemVelocityRow withSellingPrice(ItemVelocityRow row, BigDecimal sellingPrice) {
+        BigDecimal effective = sellingPrice != null && sellingPrice.signum() > 0
+                ? sellingPrice
+                : row.sellingPrice();
+        return new ItemVelocityRow(
+                row.itemId(),
+                row.itemName(),
+                row.sku(),
+                row.currentStock(),
+                row.todayQty(),
+                row.todayRevenue(),
+                row.yesterdayQty(),
+                row.yesterdayRevenue(),
+                row.last3Qty(),
+                row.last3Revenue(),
+                row.last7Qty(),
+                row.last7Revenue(),
+                row.last30Qty(),
+                row.last30Revenue(),
+                row.buyingPrice(),
+                effective,
+                row.imageKey());
     }
 
     @Transactional(readOnly = true)

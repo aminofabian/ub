@@ -57,6 +57,8 @@ import zelisline.ub.payments.domain.InboundTillPayment;
 import zelisline.ub.payments.domain.InboundTillPaymentStatuses;
 import zelisline.ub.payments.repository.InboundTillPaymentRepository;
 import zelisline.ub.platform.security.TestAuthenticationFilter;
+import zelisline.ub.pricing.domain.SellingPrice;
+import zelisline.ub.pricing.repository.SellingPriceRepository;
 import zelisline.ub.purchasing.domain.InventoryBatch;
 import zelisline.ub.purchasing.repository.InventoryBatchRepository;
 import zelisline.ub.purchasing.repository.StockMovementRepository;
@@ -137,6 +139,9 @@ class SalesIntelligenceIT {
     private InventoryBatchRepository inventoryBatchRepository;
 
     @Autowired
+    private SellingPriceRepository sellingPriceRepository;
+
+    @Autowired
     private StockMovementRepository stockMovementRepository;
 
     @Autowired
@@ -213,6 +218,7 @@ class SalesIntelligenceIT {
         stockMovementRepository.deleteAll();
         shiftRepository.deleteAll();
         inventoryBatchRepository.deleteAll();
+        sellingPriceRepository.deleteAll();
         itemRepository.deleteAll();
         categoryRepository.deleteAll();
         itemTypeRepository.deleteAll();
@@ -873,6 +879,40 @@ class SalesIntelligenceIT {
                 .orElseThrow();
         assertThat(before.todayQty()).isEqualByComparingTo("0.0000");
         assertThat(before.yesterdayQty()).isEqualByComparingTo("1.0000");
+    }
+
+    @Test
+    void itemVelocity_usesOpenSellingPriceNotBundlePrice() throws Exception {
+        Item cola = itemRepository.findById(itemDrinksId).orElseThrow();
+        cola.setBundlePrice(new BigDecimal("17.00"));
+        itemRepository.save(cola);
+
+        SellingPrice branchPrice = new SellingPrice();
+        branchPrice.setBusinessId(TENANT);
+        branchPrice.setItemId(itemDrinksId);
+        branchPrice.setBranchId(branchId);
+        branchPrice.setPrice(new BigDecimal("15.00"));
+        branchPrice.setEffectiveFrom(LocalDate.now(NAIROBI).minusDays(1));
+        sellingPriceRepository.save(branchPrice);
+
+        String saleId = seedSale(9500, new BigDecimal("15.00"));
+        seedSaleItemMargin(saleId, itemDrinksId, 0, new BigDecimal("15.00"), new BigDecimal("10.00"));
+
+        MvcResult res = mockMvc.perform(get("/api/v1/sales/intelligence/item-velocity")
+                        .param("branchId", branchId)
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, user.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_ID))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        List<ItemVelocityRow> rows = objectMapper.readValue(
+                res.getResponse().getContentAsString(), new TypeReference<>() {});
+        ItemVelocityRow colaRow = rows.stream()
+                .filter(row -> itemDrinksId.equals(row.itemId()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(colaRow.sellingPrice()).isEqualByComparingTo("15.00");
     }
 
     private void openShift(BigDecimal openingCash) throws Exception {

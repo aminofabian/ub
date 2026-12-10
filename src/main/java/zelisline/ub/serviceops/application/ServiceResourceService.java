@@ -69,6 +69,7 @@ public class ServiceResourceService {
     private final BranchRepository branchRepository;
     private final PosDraftLineRepository lineRepository;
     private final ServiceOfferingRepository serviceRepository;
+    private final zelisline.ub.platform.media.PictureUploads pictureUploads;
 
     /** Resources of a branch with what each is doing now. Creates the numbered chairs if they are missing. */
     @Transactional
@@ -279,7 +280,7 @@ public class ServiceResourceService {
     /** A table of a restaurant floor. Stored as a resource of type {@code TABLE}; occupancy is the order's business. */
     public record TableRecord(
             String id, String branchId, String name, Integer capacity, String area, boolean active, int sortOrder,
-            String qrToken, String businessId, String assignedStaffProfileId) {
+            String qrToken, String businessId, String assignedStaffProfileId, String imageUrl) {
     }
 
     /**
@@ -393,7 +394,41 @@ public class ServiceResourceService {
     private static TableRecord toTable(ServiceResource row) {
         return new TableRecord(row.getId(), row.getBranchId(), row.getName(), row.getCapacity(), row.getArea(),
                 row.isActive(), row.getSortOrder(), row.getQrToken(), row.getBusinessId(),
-                row.getAssignedStaffProfileId());
+                row.getAssignedStaffProfileId(), row.getImageUrl());
+    }
+
+    /**
+     * Gives a table a picture (JPEG, PNG or WebP), replacing any it had. The table is shown as a tile
+     * on the floor and in the till's table rail, so one picture is plenty.
+     */
+    @Transactional
+    public TableRecord setTablePicture(String businessId, String tableId, byte[] bytes, String originalFilename) {
+        ServiceResource row = resourceRepository.findByIdAndBusinessIdForUpdate(tableId, businessId)
+                .filter(r -> TYPE_TABLE.equals(r.getResourceType()))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Table not found"));
+        var stored = pictureUploads.upload(bytes, originalFilename, "ub/" + businessId + "/tables/" + row.getId());
+        String old = row.getImagePublicId();
+        row.setImageUrl(stored.secureUrl());
+        row.setImagePublicId(stored.publicId());
+        saveUnique(row);
+        if (old != null && !old.equals(stored.publicId())) {
+            pictureUploads.discard(old);
+        }
+        return toTable(row);
+    }
+
+    /** Takes a table's picture away. A table with none is drawn as its name, as before. */
+    @Transactional
+    public TableRecord removeTablePicture(String businessId, String tableId) {
+        ServiceResource row = resourceRepository.findByIdAndBusinessIdForUpdate(tableId, businessId)
+                .filter(r -> TYPE_TABLE.equals(r.getResourceType()))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Table not found"));
+        String old = row.getImagePublicId();
+        row.setImageUrl(null);
+        row.setImagePublicId(null);
+        saveUnique(row);
+        pictureUploads.discard(old);
+        return toTable(row);
     }
 
     // ------------------------------------------------------------------ lodging rooms (ADR 0028)

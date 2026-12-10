@@ -119,6 +119,20 @@ public class DineInService {
         return toResponse(businessId, resourceService.setTableQr(businessId, tableId, enabled));
     }
 
+    /** Gives a table its picture (JPEG, PNG or WebP), replacing any it had. */
+    @Transactional
+    public TableResponse setTablePicture(
+            String businessId, String tableId, byte[] bytes, String originalFilename) {
+        gate.requireEnabled(businessId);
+        return toResponse(businessId, resourceService.setTablePicture(businessId, tableId, bytes, originalFilename));
+    }
+
+    @Transactional
+    public TableResponse removeTablePicture(String businessId, String tableId) {
+        gate.requireEnabled(businessId);
+        return toResponse(businessId, resourceService.removeTablePicture(businessId, tableId));
+    }
+
     /** Which branch a table is at, so the caller's branch can be checked before it is changed. */
     @Transactional(readOnly = true)
     public String branchOfTable(String businessId, String tableId) {
@@ -1151,7 +1165,8 @@ public class DineInService {
         // A waiter who has since left the team is no longer shown on the table.
         String name = table.assignedStaffProfileId() == null ? null : waiters.get(table.assignedStaffProfileId());
         return new TableResponse(table.id(), table.name(), table.capacity(), table.area(), table.active(),
-                table.sortOrder(), table.qrToken(), name == null ? null : table.assignedStaffProfileId(), name);
+                table.sortOrder(), table.qrToken(), name == null ? null : table.assignedStaffProfileId(), name,
+                table.imageUrl());
     }
 
     private static String blankToNull(String raw) {

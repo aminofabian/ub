@@ -27,10 +27,11 @@ public final class OrderDtos {
     /**
      * @param waiterStaffProfileId the waiter who looks after the table; a new order there is theirs
      *                             unless another is named. Null when no one is assigned
+     * @param imageUrl             the table's picture, or null when it has none
      */
     public record TableResponse(
             String id, String name, Integer capacity, String area, boolean active, int sortOrder, String qrToken,
-            String waiterStaffProfileId, String waiterName) {
+            String waiterStaffProfileId, String waiterName, String imageUrl) {
     }
 
     public record TableQrRequest(@NotNull Boolean enabled) {

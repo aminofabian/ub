@@ -74,6 +74,14 @@ public class ServiceResource {
     @Column(name = "qr_token", length = 64, unique = true)
     private String qrToken;
 
+    /** For a restaurant table: its picture on the floor and on the till. Null means none. */
+    @Column(name = "image_url", length = 2048)
+    private String imageUrl;
+
+    /** The media store's id for {@link #imageUrl}, so a replaced picture can be discarded. */
+    @Column(name = "image_public_id", length = 512)
+    private String imagePublicId;
+
     /** For a lodging room: what one night costs (KES). Null on every other kind of resource. */
     @Column(name = "nightly_rate", precision = 14, scale = 2)
     private java.math.BigDecimal nightlyRate;

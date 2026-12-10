@@ -73,6 +73,11 @@ class TillDeviceServiceTest {
     }
 
     @Test
+    void resolveCashierTemplateAcceptsTables() {
+        assertEquals("tables", TillDeviceService.resolveCashierTemplate(" Tables "));
+    }
+
+    @Test
     void resolveCashierTemplateRejectsUnknown() {
         ResponseStatusException ex = assertThrows(
                 ResponseStatusException.class,

@@ -274,13 +274,17 @@ public class TillDeviceService {
         if ("counter".equals(value)) {
             return "counter";
         }
+        if ("tables".equals(value)) {
+            // The bar till: one open bill per table, down a side rail.
+            return "tables";
+        }
         if ("floor".equals(value)) {
             // The queue-and-chairs till of a service business.
             return "floor";
         }
         throw new ResponseStatusException(
                 HttpStatus.BAD_REQUEST,
-                "cashierTemplate must be shelf, ledger, counter, or floor"
+                "cashierTemplate must be shelf, ledger, counter, tables, or floor"
         );
     }
 

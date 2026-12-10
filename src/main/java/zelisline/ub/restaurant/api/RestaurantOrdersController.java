@@ -113,6 +113,36 @@ public class RestaurantOrdersController {
         return dineInService.updateTable(businessId, tableId, body);
     }
 
+    /** Gives a table a picture (JPEG, PNG or WebP), replacing any it had. */
+    @PostMapping(value = "/tables/{tableId}/picture", consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize(MANAGE)
+    public TableResponse setTablePicture(
+            @PathVariable String tableId,
+            @org.springframework.web.bind.annotation.RequestPart("file") org.springframework.web.multipart.MultipartFile file,
+            HttpServletRequest request) {
+        CurrentTenantUser.requireHuman(request);
+        String businessId = business(request);
+        branch(request, dineInService.branchOfTable(businessId, tableId));
+        final byte[] bytes;
+        try {
+            bytes = file.getBytes();
+        } catch (java.io.IOException e) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    HttpStatus.BAD_REQUEST, "Could not read the picture");
+        }
+        return dineInService.setTablePicture(businessId, tableId, bytes, file.getOriginalFilename());
+    }
+
+    /** Takes a table's picture away; the tile falls back to its name. */
+    @DeleteMapping("/tables/{tableId}/picture")
+    @PreAuthorize(MANAGE)
+    public TableResponse removeTablePicture(@PathVariable String tableId, HttpServletRequest request) {
+        CurrentTenantUser.requireHuman(request);
+        String businessId = business(request);
+        branch(request, dineInService.branchOfTable(businessId, tableId));
+        return dineInService.removeTablePicture(businessId, tableId);
+    }
+
     /** Gives a table a new QR code for customers to order from (the old one stops working), or removes it. */
     @PostMapping("/tables/{tableId}/qr")
     @PreAuthorize(MANAGE)

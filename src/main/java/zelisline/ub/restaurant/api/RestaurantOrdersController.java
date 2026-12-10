@@ -66,6 +66,12 @@ public class RestaurantOrdersController {
     private static final String SEE_FLOOR = "hasPermission(null, 'restaurant.orders.write')"
             + " or hasPermission(null, 'sales.sell') or hasPermission(null, 'restaurant.menu.manage')";
     private static final String MANAGE = "hasPermission(null, 'restaurant.menu.manage')";
+    /**
+     * The floor's tables: an owner or manager keeps them, and so does whoever takes orders on the
+     * floor — a bar's waiter adds "Bar 4" and gives it a picture without being made a menu manager.
+     */
+    private static final String MANAGE_TABLES = "hasPermission(null, 'restaurant.menu.manage')"
+            + " or hasPermission(null, 'restaurant.orders.write')";
     /** Taking money is the till's permission, as everywhere else. */
     private static final String TAKE_MONEY = "hasPermission(null, 'sales.sell')";
     private static final String BILL = "hasPermission(null, 'restaurant.orders.write') or hasPermission(null, 'sales.sell')";
@@ -99,13 +105,13 @@ public class RestaurantOrdersController {
 
     @PostMapping("/tables")
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize(MANAGE)
+    @PreAuthorize(MANAGE_TABLES)
     public TableResponse createTable(@Valid @RequestBody TableRequest body, HttpServletRequest request) {
         return dineInService.createTable(business(request), branch(request, body.branchId()), body);
     }
 
     @PatchMapping("/tables/{tableId}")
-    @PreAuthorize(MANAGE)
+    @PreAuthorize(MANAGE_TABLES)
     public TableResponse updateTable(
             @PathVariable String tableId, @Valid @RequestBody TableRequest body, HttpServletRequest request) {
         String businessId = business(request);
@@ -115,7 +121,7 @@ public class RestaurantOrdersController {
 
     /** Gives a table a picture (JPEG, PNG or WebP), replacing any it had. */
     @PostMapping(value = "/tables/{tableId}/picture", consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
-    @PreAuthorize(MANAGE)
+    @PreAuthorize(MANAGE_TABLES)
     public TableResponse setTablePicture(
             @PathVariable String tableId,
             @org.springframework.web.bind.annotation.RequestPart("file") org.springframework.web.multipart.MultipartFile file,
@@ -135,7 +141,7 @@ public class RestaurantOrdersController {
 
     /** Takes a table's picture away; the tile falls back to its name. */
     @DeleteMapping("/tables/{tableId}/picture")
-    @PreAuthorize(MANAGE)
+    @PreAuthorize(MANAGE_TABLES)
     public TableResponse removeTablePicture(@PathVariable String tableId, HttpServletRequest request) {
         CurrentTenantUser.requireHuman(request);
         String businessId = business(request);
@@ -145,7 +151,7 @@ public class RestaurantOrdersController {
 
     /** Gives a table a new QR code for customers to order from (the old one stops working), or removes it. */
     @PostMapping("/tables/{tableId}/qr")
-    @PreAuthorize(MANAGE)
+    @PreAuthorize(MANAGE_TABLES)
     public TableResponse setTableQr(
             @PathVariable String tableId,
             @Valid @RequestBody zelisline.ub.restaurant.api.dto.OrderDtos.TableQrRequest body,

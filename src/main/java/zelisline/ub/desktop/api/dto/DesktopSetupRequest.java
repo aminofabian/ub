@@ -7,6 +7,9 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
+import java.util.List;
+
+import zelisline.ub.tenancy.api.dto.StoreTypeCodes;
 
 /**
  * First-run wizard payload (see {@code DESKTOP_INSTALLATION.md} §9). The desktop
@@ -33,6 +36,8 @@ import java.math.BigDecimal;
  * @param hardwareTier   sizing tier from §2: {@code A} (single till, light),
  *                       {@code B} (single till, full), {@code C} (LAN server)
  * @param licenseKey     optional offline license key; omit for 30‑day trial
+ * @param storeTypes     shop formats this PC runs (a chemist picks {@code pharmacy}). Optional;
+ *                       an empty set leaves the shop without a format, as before.
  */
 public record DesktopSetupRequest(
     @NotBlank @Size(max = 191) String businessName,
@@ -48,5 +53,6 @@ public record DesktopSetupRequest(
     @Size(max = 255) String receiptHeader,
     @Size(max = 255) String receiptFooter,
     @Pattern(regexp = "A|B|C") String hardwareTier,
-    @Size(max = 2048) String licenseKey
+    @Size(max = 2048) String licenseKey,
+    List<@Pattern(regexp = StoreTypeCodes.PATTERN) String> storeTypes
 ) {}

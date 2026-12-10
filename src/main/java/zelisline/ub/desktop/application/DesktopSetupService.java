@@ -36,6 +36,7 @@ import zelisline.ub.sales.SalesConstants;
 import zelisline.ub.sales.domain.Shift;
 import zelisline.ub.sales.repository.ShiftRepository;
 import zelisline.ub.tenancy.application.BusinessOnboardingSettingsService;
+import zelisline.ub.tenancy.application.BusinessProfileSettingsService;
 import zelisline.ub.tenancy.domain.Branch;
 import zelisline.ub.tenancy.domain.Business;
 import zelisline.ub.tenancy.repository.BranchRepository;
@@ -83,6 +84,7 @@ public class DesktopSetupService {
     private final ShiftRepository shiftRepository;
     private final DesktopInitializationService initializationService;
     private final CloudSyncSession cloudSyncSession;
+    private final BusinessProfileSettingsService businessProfileSettingsService;
 
     @Value("${app.desktop.business-id:}")
     private String desktopBusinessId;
@@ -192,7 +194,15 @@ public class DesktopSetupService {
         business.setCountryCode(normalizeCode(request.countryCode(), "KE"));
         business.setTimezone(fallback(request.timezone(), "Africa/Nairobi"));
         business.setSubscriptionTier("desktop");
-        business.setSettings(buildBusinessSettings(request));
+        // A chemist sets this up as a chemist. The format chooses the till theme (the pharmacy
+        // counter book, the dispensary labels) and the tools the shop gets; leaving it empty
+        // keeps the generic retail till, as every install did before this field existed.
+        business.setSettings(
+            businessProfileSettingsService.mergeStoreTypes(
+                buildBusinessSettings(request),
+                request.storeTypes()
+            )
+        );
         Business saved = businessRepository.save(business);
 
         // Merge onboarding-settings seed the same way cloud createBusiness does.

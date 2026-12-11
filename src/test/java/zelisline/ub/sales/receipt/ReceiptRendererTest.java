@@ -41,6 +41,36 @@ class ReceiptRendererTest {
         );
     }
 
+    private static ReceiptSnapshot sampleSnapshotWithLogo(List<ReceiptLineRow> lines, String logoUrl) {
+        return new ReceiptSnapshot(
+                "Butcher Shop",
+                logoUrl,
+                "Main Branch",
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                "KES",
+                "sale-123",
+                42L,
+                null,
+                "2026-07-01 12:00 UTC",
+                "completed",
+                null,
+                null,
+                lines,
+                List.of(new ReceiptPaymentRow("cash", "416.40", null)),
+                "57.43",
+                "416.40",
+                "500.00",
+                "83.60",
+                ""
+        );
+    }
+
     @Test
     void escPos_weighedLine_showsKgUnit() {
         ReceiptSnapshot s = sampleSnapshot(List.of(
@@ -219,6 +249,54 @@ class ReceiptRendererTest {
         byte[] bytes = ReceiptPdfRenderer.render(s);
         assertThat(bytes).startsWith("%PDF".getBytes(StandardCharsets.US_ASCII));
         assertThat(bytes.length).isGreaterThan(200);
+    }
+
+    @Test
+    void slip_qrPrefersATypedCodeThenTheLogoOverTheReceiptNumber() {
+        ReceiptLineRow line = new ReceiptLineRow("Soda", "1", "each", "10.00", "10.00");
+        ReceiptSlip noCode = new ReceiptSlip(
+                "POWER", null, null, null, List.of(), null, "1/31/2026 6:20:42 PM", "16");
+
+        ReceiptSnapshot withLogo = sampleSnapshotWithLogo(List.of(line), "https://cdn.example/logo.png")
+                .withSlip(noCode);
+        assertThat(ReceiptLayout.qrPayload(withLogo)).isNull();
+
+        ReceiptSnapshot withTypedCode = sampleSnapshotWithLogo(List.of(line), "https://cdn.example/logo.png")
+                .withSlip(new ReceiptSlip(
+                        "POWER", null, null, "https://shop.example/pay", List.of(), null, null, null));
+        assertThat(ReceiptLayout.qrPayload(withTypedCode)).isEqualTo("https://shop.example/pay");
+
+        ReceiptSnapshot noLogo = sampleSnapshot(List.of(line)).withSlip(noCode);
+        assertThat(ReceiptLayout.qrPayload(noLogo)).isEqualTo("Receipt 42");
+    }
+
+    @Test
+    void escPos_slip_withALogoAndNoTypedCode_printsNoQr() {
+        ReceiptSnapshot s = sampleSnapshotWithLogo(
+                List.of(new ReceiptLineRow("Soda", "1", "each", "10.00", "10.00")),
+                "https://cdn.example/logo.png")
+                .withSlip(new ReceiptSlip(
+                        "POWER", null, null, null, List.of(), null, "1/31/2026 6:20:42 PM", "16"));
+
+        byte[] bytes = ReceiptEscPosRenderer.render(s, 58);
+
+        assertThat(containsSubsequence(
+                bytes, new byte[]{0x1D, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00})).isFalse();
+        assertThat(new String(bytes, StandardCharsets.US_ASCII)).contains("Butcher Shop");
+    }
+
+    @Test
+    void escPos_slip_withATypedCode_stillPrintsTheQr() {
+        ReceiptSnapshot s = sampleSnapshotWithLogo(
+                List.of(new ReceiptLineRow("Soda", "1", "each", "10.00", "10.00")),
+                "https://cdn.example/logo.png")
+                .withSlip(new ReceiptSlip(
+                        "POWER", null, null, "https://shop.example/pay", List.of(), null, null, null));
+
+        byte[] bytes = ReceiptEscPosRenderer.render(s, 58);
+
+        assertThat(containsSubsequence(
+                bytes, new byte[]{0x1D, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00})).isTrue();
     }
 
     @Test

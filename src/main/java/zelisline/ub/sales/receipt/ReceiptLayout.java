@@ -97,6 +97,11 @@ final class ReceiptLayout {
         if (custom != null && !custom.isBlank()) {
             return custom.trim();
         }
+        // With no typed code, the slip shows the storefront logo instead of a
+        // plain receipt-number QR. An explicit code above still wins.
+        if (snapshot.logoUrl() != null && !snapshot.logoUrl().isBlank()) {
+            return null;
+        }
         return "Receipt " + receiptNumber(snapshot);
     }
 

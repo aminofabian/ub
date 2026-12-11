@@ -172,10 +172,16 @@ public final class ReceiptPdfRenderer {
                 addCentered(doc, "VOIDED", FontFactory.getFont(FontFactory.HELVETICA_BOLD, 10));
             }
             String qr = ReceiptLayout.qrPayload(s);
-            if (qr != null && !qr.isBlank() && s.slip().headerQr() != null && !s.slip().headerQr().isBlank()) {
+            boolean typedCode = s.slip().headerQr() != null && !s.slip().headerQr().isBlank();
+            if (typedCode && qr != null && !qr.isBlank()) {
                 addCentered(doc, qr, FontFactory.getFont(FontFactory.HELVETICA, 6.5f));
             }
-            addShopName(doc, s.businessName(), shop);
+            // No typed code: the shop logo stands where the QR would, and the
+            // name is usually part of the logo, so skip the wordmark when it prints.
+            boolean hasLogo = !typedCode && addLogoIfPresent(doc, s.logoUrl());
+            if (!hasLogo) {
+                addShopName(doc, s.businessName(), shop);
+            }
             String place = s.branchAddress() != null && !s.branchAddress().isBlank()
                     ? s.branchAddress()
                     : s.branchName();

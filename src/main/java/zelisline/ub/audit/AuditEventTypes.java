@@ -290,4 +290,17 @@ public final class AuditEventTypes {
     public static final String INVENTORY_BATCH_RELEASED = "inventory.batch_released";
     public static final String INVENTORY_BATCH_DISPOSED = "inventory.batch_disposed";
     public static final String INVENTORY_BATCH_DETAILS_EDITED = "inventory.batch_details_edited";
+
+    // Transport & fleet (transport scope §3)
+    /** Transport settings changed: service day, target model, verification, dispatch blocking, category. */
+    public static final String TRANSPORT_SETTINGS_UPDATED = "transport.settings_updated";
+    public static final String TRANSPORT_VEHICLE_CREATED = "transport.vehicle_created";
+    public static final String TRANSPORT_VEHICLE_UPDATED = "transport.vehicle_updated";
+    public static final String TRANSPORT_VEHICLE_STATUS_CHANGED = "transport.vehicle_status_changed";
+    public static final String TRANSPORT_VEHICLE_RETIRED = "transport.vehicle_retired";
+    public static final String TRANSPORT_VEHICLES_IMPORTED = "transport.vehicles_imported";
+    public static final String TRANSPORT_DOCUMENT_ADDED = "transport.document_added";
+    public static final String TRANSPORT_DOCUMENT_REPLACED = "transport.document_replaced";
+    public static final String TRANSPORT_DOCUMENT_FILE_ATTACHED = "transport.document_file_attached";
+    public static final String TRANSPORT_DOCUMENT_VERIFIED = "transport.document_verified";
 }

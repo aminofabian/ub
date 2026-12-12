@@ -21,7 +21,13 @@ public enum SetupRequirement {
      * The sale holds a medicine that cannot be sold as it stands: it needs a dispensing record,
      * a pharmacist's approval, or a dispensing class. The hint says which.
      */
-    DISPENSING("dispensing");
+    DISPENSING("dispensing"),
+
+    /**
+     * A transport action needs the fleet set up first: no vehicle, route, fare matrix or crew yet.
+     * The hint names the missing step (see {@code /api/v1/transport/setup-status}).
+     */
+    TRANSPORT_SETUP("transport_setup");
 
     private final String code;
 

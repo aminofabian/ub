@@ -118,6 +118,12 @@ public class SetupProgressService {
                     zelisline.ub.tenancy.api.dto.StoreTypeCodes.isTableServiceBusiness(storeTypes), now, mayGrantReward);
         }
 
+        // A transport tenant runs vehicles, not shelves: "add your first product" is not its work,
+        // and its setup would sit unfinished for good (transport scope §9.11).
+        if (zelisline.ub.tenancy.api.dto.StoreTypeCodes.isTransportOnlyBusiness(storeTypes)) {
+            return buildForTransportShop(business, snap, prefs, phoneVerified, now, mayGrantReward);
+        }
+
         boolean shopCreated = snap.questionnaireDone();
         boolean stocked = snap.sellableSkuCount() > 0;
         boolean supplierDone = snap.supplierCount() > 0 && supplierLinks > 0;
@@ -205,6 +211,35 @@ public class SetupProgressService {
                 facts.anyRecipe() ? 8 : 0, 8, "/restaurant/menu", null,
                 List.of(sub("recipe", "Give one dish a recipe, to see what a plate costs", 8, facts.anyRecipe()))));
         boolean shopReady = shopCreated && menuDone && phoneVerified && saleDone;
+        return assemble(business, prefs, defs, shopCreated, shopReady, now, mayGrantReward);
+    }
+
+    /**
+     * The steps of a transport tenant: the fleet, its routes and fares, its crew, then the first day's
+     * collections. The fleet screens arrive in M2–M4, so those steps carry no points — like the
+     * supplier checklist, they are a list to work through, not a percentage a tenant cannot move.
+     * Verifying the phone is what completes setup, so a matatu owner is never stuck at zero.
+     */
+    private SetupProgressResponse buildForTransportShop(
+            Business business,
+            MerchantOnboardingGateService.Snapshot snap,
+            SetupProgressSettingsService.SetupProgressPrefs prefs,
+            boolean phoneVerified,
+            Instant now,
+            boolean mayGrantReward) {
+        boolean shopCreated = snap.questionnaireDone();
+        List<StepDef> defs = List.of(
+                stepShopCreated(shopCreated),
+                new StepDef("transport_fleet", "Add your first vehicle", false, false, 0, 0,
+                        "/transport/fleet", null, List.of()),
+                new StepDef("transport_routes", "Draw a route and set its fares", false, false, 0, 0,
+                        "/transport/routes", null, List.of()),
+                stepPhoneVerified(phoneVerified),
+                new StepDef("transport_crew", "Name the crew who run your trips", false, false, 0, 0,
+                        "/users", null, List.of()),
+                new StepDef("transport_collections", "Declare your first day's collections", false, false, 0, 0,
+                        "/transport/collections", null, List.of()));
+        boolean shopReady = shopCreated && phoneVerified;
         return assemble(business, prefs, defs, shopCreated, shopReady, now, mayGrantReward);
     }
 

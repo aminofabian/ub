@@ -15,7 +15,8 @@ public final class StoreTypeCodes {
                     + "|barbershop|salon|spa|nail-studio|beauty-parlour"
                     + "|restaurant|cafe|fast-food|bar"
                     + "|lodging"
-                    + "|clinic";
+                    + "|clinic"
+                    + "|transport";
 
     /** Every valid code, derived from {@link #PATTERN} so the two never drift. */
     public static final List<String> ALL = List.of(PATTERN.split("\\|"));
@@ -165,6 +166,56 @@ public final class StoreTypeCodes {
             any = true;
         }
         return any;
+    }
+
+    /**
+     * Shop formats that run vehicles, routes and trips rather than shelves (transport scope §3.1).
+     * One code for every category — a matatu, a tuk-tuk, a coach, a school run — because the
+     * category is data on the business and the vehicle, never a behavioural branch. As with the
+     * other sets, branch on {@link #isTransportBusiness}, never on the code by name.
+     */
+    public static final Set<String> TRANSPORT_TYPES = Set.of("transport");
+
+    /** True when any of the business's formats is a transport format. */
+    public static boolean isTransportBusiness(Collection<String> storeTypes) {
+        if (storeTypes == null) {
+            return false;
+        }
+        for (String raw : storeTypes) {
+            if (raw != null && TRANSPORT_TYPES.contains(raw.trim().toLowerCase(Locale.ROOT))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** True when the business has formats and every one of them is a transport format. */
+    public static boolean isTransportOnlyBusiness(Collection<String> storeTypes) {
+        if (storeTypes == null || storeTypes.isEmpty()) {
+            return false;
+        }
+        boolean any = false;
+        for (String raw : storeTypes) {
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            if (!TRANSPORT_TYPES.contains(raw.trim().toLowerCase(Locale.ROOT))) {
+                return false;
+            }
+            any = true;
+        }
+        return any;
+    }
+
+    /**
+     * True for a transport-led tenant: the sidebar and the hub belong to the day's trips, not to
+     * shelves (the {@code isFoodLedBusiness} rule in ADR 0031). Formats that are add-ons rather than
+     * a different business are set aside first — today transport has none, so this equals
+     * {@link #isTransportOnlyBusiness}. A Sacco office that also runs a shop is not transport-led and
+     * keeps its product sidebar.
+     */
+    public static boolean isTransportLedBusiness(Collection<String> storeTypes) {
+        return isTransportOnlyBusiness(storeTypes);
     }
 
     private StoreTypeCodes() {}

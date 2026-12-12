@@ -10,8 +10,10 @@ import zelisline.ub.tenancy.api.dto.StoreTypeCodes;
  * table overlays these per code. Keep this in step with the frontend {@code STORE_TYPE_OPTIONS}
  * (label/hint) and {@code STORE_TYPE_GROUPS} (section) — the two are a deliberate mirror.
  *
- * <p>Section values: {@code food}, {@code service}, {@code lodging}, {@code shop}. They are derived
- * from {@link StoreTypeCodes}; {@code lodging} gets its own section (it is an add-on format).
+ * <p>Section values: {@code food}, {@code service}, {@code lodging}, {@code transport}, {@code shop}.
+ * They are derived from {@link StoreTypeCodes}; {@code lodging} and {@code transport} get their own
+ * sections because neither is a shop, and a tenant that is only one of them must never be offered a
+ * product shelf.
  */
 public final class BusinessTypeCatalogDefaults {
 
@@ -26,13 +28,16 @@ public final class BusinessTypeCatalogDefaults {
         if (StoreTypeCodes.SERVICE_TYPES.contains(code)) {
             return "service";
         }
+        if (StoreTypeCodes.TRANSPORT_TYPES.contains(code)) {
+            return "transport";
+        }
         return "shop";
     }
 
     public record Entry(String code, String label, String hint, String section, int displayOrder) {}
 
     /**
-     * All 19 codes in onboarding order. Order and copy mirror the frontend {@code STORE_TYPE_OPTIONS}.
+     * All 21 codes in onboarding order. Order and copy mirror the frontend {@code STORE_TYPE_OPTIONS}.
      * {@code displayOrder} is the index × 10 so Super Admin can slot a type between two without a
      * full renumber.
      */
@@ -59,6 +64,7 @@ public final class BusinessTypeCatalogDefaults {
                 new RawEntry("bar", "Bar", "Drinks and bites, made at the bar or in the kitchen"),
                 new RawEntry("lodging", "Guest house / rooms", "A few rooms to let — on their own, or above a bar"),
                 new RawEntry("clinic", "Clinic / consulting room", "Consultations, tests and procedures billed as one visit — on its own, or inside a chemist"),
+                new RawEntry("transport", "Transport / fleet", "Matatus, tuk-tuks, buses, shuttles — vehicles, trips, fares and daily collections"),
                 new RawEntry("other", "Other", "A different kind of shop — add your own product sections"));
 
         java.util.ArrayList<Entry> out = new java.util.ArrayList<>(raw.size());

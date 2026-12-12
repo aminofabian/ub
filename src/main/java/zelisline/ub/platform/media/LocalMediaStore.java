@@ -61,6 +61,10 @@ public class LocalMediaStore implements MediaStore {
     void ensureRootExists() {
         try {
             Files.createDirectories(root);
+            // Receipt printing reads /media/... logos off this disk. The renderer
+            // is static and does not see the Spring property.
+            System.setProperty("kiosk.media.local.dir", root.toString());
+            System.setProperty("kiosk.media.local.public-base", publicBase);
             log.info("[LocalMediaStore] active. root={} publicBase={}", root, publicBase);
         } catch (IOException e) {
             throw new IllegalStateException(

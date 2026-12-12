@@ -61,8 +61,13 @@ public final class ReceiptEscPosRenderer {
     }
 
     public static byte[] render(ReceiptSnapshot s, int widthMm) {
+        return render(s, widthMm, ReceiptLogoBytes::read);
+    }
+
+    /** {@code logos} supplies the shop mark. Tests pass bytes so a fake URL is never fetched. */
+    static byte[] render(ReceiptSnapshot s, int widthMm, LogoSource logos) {
         if (ReceiptLayout.isSlip(s)) {
-            return renderSlip(s, widthMm);
+            return renderSlip(s, widthMm, logos);
         }
         int w = charWidth(widthMm);
         List<String> out = new ArrayList<>();
@@ -134,6 +139,7 @@ public final class ReceiptEscPosRenderer {
         try {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             baos.write(INIT);
+            writeLogo(baos, logoRaster(s, widthMm, logos));
             for (String line : out) {
                 baos.write((line + "\n").getBytes(StandardCharsets.US_ASCII));
             }
@@ -145,7 +151,12 @@ public final class ReceiptEscPosRenderer {
         }
     }
 
-    private static byte[] renderSlip(ReceiptSnapshot s, int widthMm) {
+    @FunctionalInterface
+    interface LogoSource {
+        byte[] read(String url);
+    }
+
+    private static byte[] renderSlip(ReceiptSnapshot s, int widthMm, LogoSource logos) {
         // A 58mm head is 32 columns with no margin, so column 0 is shaved off
         // ("Receipt" prints as "eceipt"). Lay the text out two columns narrower
         // and prefix one space: the clipped column is blank, and the right
@@ -265,11 +276,7 @@ public final class ReceiptEscPosRenderer {
         try {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             baos.write(INIT);
-            String qr = ReceiptLayout.qrPayload(s);
-            if (qr != null && !qr.isBlank()) {
-                writeQr(baos, qr);
-                baos.write('\n');
-            }
+            writeSlipMark(baos, s, widthMm, logos);
             writeSlipLines(baos, out);
             baos.write(FEED_LINES);
             baos.write(CUT);
@@ -365,6 +372,62 @@ public final class ReceiptEscPosRenderer {
             out.add(new SlipLine(row, bold));
         }
         out.add(new SlipLine(padLeft(r, w), bold));
+    }
+
+    /**
+     * The header mark. A typed QR code wins. With that field blank, the shop
+     * logo is printed in the same spot. If the logo cannot be read, the
+     * receipt number is encoded so the spot is never empty.
+     */
+    private static void writeSlipMark(
+            ByteArrayOutputStream baos,
+            ReceiptSnapshot s,
+            int widthMm,
+            LogoSource logos) throws IOException {
+        String typed = s.slip() == null ? null : s.slip().headerQr();
+        if (typed != null && !typed.isBlank()) {
+            writeQr(baos, typed.trim());
+            baos.write('\n');
+            return;
+        }
+        byte[] logo = logoRaster(s, widthMm, logos);
+        if (logo != null) {
+            writeLogo(baos, logo);
+            return;
+        }
+        String qr = ReceiptLayout.qrPayload(s);
+        if (qr == null || qr.isBlank()) {
+            qr = "Receipt " + ReceiptLayout.receiptNumber(s);
+        }
+        writeQr(baos, qr);
+        baos.write('\n');
+    }
+
+    private static byte[] logoRaster(ReceiptSnapshot s, int widthMm, LogoSource logos) {
+        String url = s.logoUrl();
+        if (url == null || url.isBlank() || logos == null) {
+            return null;
+        }
+        try {
+            byte[] raw = logos.read(url.trim());
+            if (raw == null || raw.length == 0) {
+                return null;
+            }
+            return ReceiptLogoBytes.toEscPos(raw, paperDots(widthMm));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static void writeLogo(ByteArrayOutputStream baos, byte[] raster) throws IOException {
+        if (raster == null || raster.length == 0) {
+            return;
+        }
+        baos.write(raster);
+    }
+
+    static int paperDots(int widthMm) {
+        return widthMm <= 58 ? 384 : 576;
     }
 
     /** Epson QR: model 2, size 6, error correction M, then print. */

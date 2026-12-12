@@ -2,7 +2,6 @@ package zelisline.ub.sales.receipt;
 
 import java.awt.Color;
 import java.io.ByteArrayOutputStream;
-import java.net.URI;
 import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -429,7 +428,11 @@ public final class ReceiptPdfRenderer {
             return false;
         }
         try {
-            Image img = Image.getInstance(URI.create(logoUrl.trim()).toURL());
+            byte[] bytes = ReceiptLogoBytes.read(logoUrl);
+            if (bytes == null || bytes.length == 0) {
+                return false;
+            }
+            Image img = Image.getInstance(bytes);
             img.scaleToFit(PAGE_WIDTH_PT - MARGIN_LR * 2f, 31f);
             img.setAlignment(Element.ALIGN_CENTER);
             doc.add(img);

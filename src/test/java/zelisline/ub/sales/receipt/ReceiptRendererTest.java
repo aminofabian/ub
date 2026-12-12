@@ -2,6 +2,8 @@ package zelisline.ub.sales.receipt;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.awt.Color;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -271,18 +273,44 @@ class ReceiptRendererTest {
     }
 
     @Test
-    void escPos_slip_withALogoAndNoTypedCode_printsNoQr() {
+    void escPos_slip_withALogoAndNoTypedCode_printsTheLogoInsteadOfAQr() throws IOException {
         ReceiptSnapshot s = sampleSnapshotWithLogo(
                 List.of(new ReceiptLineRow("Soda", "1", "each", "10.00", "10.00")),
                 "https://cdn.example/logo.png")
                 .withSlip(new ReceiptSlip(
                         "POWER", null, null, null, List.of(), null, "1/31/2026 6:20:42 PM", "16"));
 
-        byte[] bytes = ReceiptEscPosRenderer.render(s, 58);
+        byte[] png = ReceiptLogoBytes.png(ReceiptLogoBytes.solid(24, Color.BLACK, false));
+        byte[] bytes = ReceiptEscPosRenderer.render(s, 58, url -> png);
 
+        assertThat(containsSubsequence(bytes, new byte[]{0x1D, 0x76, 0x30, 0x00})).isTrue();
         assertThat(containsSubsequence(
                 bytes, new byte[]{0x1D, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00})).isFalse();
         assertThat(new String(bytes, StandardCharsets.US_ASCII)).contains("Butcher Shop");
+    }
+
+    @Test
+    void escPos_slip_withAnUnreadableLogo_fallsBackToTheReceiptQr() {
+        ReceiptSnapshot s = sampleSnapshotWithLogo(
+                List.of(new ReceiptLineRow("Soda", "1", "each", "10.00", "10.00")),
+                "https://cdn.example/logo.png")
+                .withSlip(new ReceiptSlip(
+                        "POWER", null, null, null, List.of(), null, "1/31/2026 6:20:42 PM", "16"));
+
+        byte[] bytes = ReceiptEscPosRenderer.render(s, 58, url -> null);
+
+        assertThat(containsSubsequence(
+                bytes, new byte[]{0x1D, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00})).isTrue();
+        assertThat(new String(bytes, StandardCharsets.UTF_8)).contains("Receipt 42");
+    }
+
+    @Test
+    void escPos_slip_printsALightLogoAsBlack() throws IOException {
+        byte[] png = ReceiptLogoBytes.png(ReceiptLogoBytes.solid(24, Color.WHITE, true));
+        byte[] raster = ReceiptLogoBytes.toEscPos(png, 384);
+
+        assertThat(raster).isNotNull();
+        assertThat(containsSubsequence(raster, new byte[]{0x1D, 0x76, 0x30, 0x00})).isTrue();
     }
 
     @Test

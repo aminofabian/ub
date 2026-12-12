@@ -539,6 +539,14 @@ class ItemCatalogIT {
                 .andExpect(jsonPath("$.content.length()").value(1))
                 .andExpect(jsonPath("$.content[0].sku").value("SKU-PRICE-L"));
 
+        mockMvc.perform(get("/api/v1/items/row-type-counts")
+                        .param("search", "Widget")
+                        .header("X-Tenant-Id", TENANT_A)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, ownerA.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.priceLoss").value(1));
+
         mockMvc.perform(get("/api/v1/items")
                         .param("catalogScope", "SKUS_ONLY")
                         .param("noBuyingPrice", "true")

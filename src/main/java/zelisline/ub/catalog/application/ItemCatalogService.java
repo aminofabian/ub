@@ -729,7 +729,7 @@ public class ItemCatalogService {
                 aisleUnset,
                 PageRequest.of(0, 1));
         if (ctx.emptyResult()) {
-            return new CatalogRowTypeCountsResponse(0, 0, 0, 0, 0, 0, 0, 0, 0);
+            return new CatalogRowTypeCountsResponse(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         }
         CatalogRowTypeSum rowTypes = itemRepository.sumCatalogRowTypes(
                 businessId,
@@ -791,6 +791,27 @@ public class ItemCatalogService {
                 ctx.aisleFilterUnset(),
                 ctx.filterAisleUnset(),
                 ctx.aisleId());
+        long priceLoss = itemRepository.countCatalogPriceLoss(
+                businessId,
+                dbSearchToken(ctx.q()),
+                ctx.barcodeExact(),
+                ctx.catUnset(),
+                ctx.categoryIds(),
+                false,
+                true,
+                false,
+                ctx.includeAllScopes(),
+                ctx.parentsOnly(),
+                ctx.variantsOnly(),
+                ctx.skusOnly(),
+                ctx.excludeLinkedSupplierId(),
+                ctx.itemTypeUnset(),
+                ctx.itemTypeId(),
+                ctx.restrictByAllowedItemTypes(),
+                ctx.allowedItemTypeIds(),
+                ctx.aisleFilterUnset(),
+                ctx.filterAisleUnset(),
+                ctx.aisleId());
         long missingPrice = itemRepository.countCatalogMissingPrices(
                 businessId,
                 dbSearchToken(ctx.q()),
@@ -829,7 +850,8 @@ public class ItemCatalogService {
                     missingPrice,
                     stockAttention.zeroStockCount(),
                     stockAttention.lowStockCount(),
-                    0);
+                    0,
+                    priceLoss);
         }
         return new CatalogRowTypeCountsResponse(
                 rowTypes.parents(),
@@ -840,7 +862,8 @@ public class ItemCatalogService {
                 missingPrice,
                 stockAttention.zeroStockCount(),
                 stockAttention.lowStockCount(),
-                rowTypes.variants() + rowTypes.standalones());
+                rowTypes.variants() + rowTypes.standalones(),
+                priceLoss);
     }
 
     @Transactional(readOnly = true)

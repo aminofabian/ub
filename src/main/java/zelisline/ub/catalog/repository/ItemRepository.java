@@ -775,6 +775,83 @@ public interface ItemRepository extends JpaRepository<Item, String> {
     );
 
     @Query("""
+            select count(i) from Item i
+             left join Item p on p.id = i.variantOfItemId and p.businessId = i.businessId and p.deletedAt is null
+             where i.businessId = :businessId
+               and i.deletedAt is null
+               and (:inactiveOnly = false or i.active = false)
+               and (:inactiveOnly = true or :includeInactive = true or i.active = true)
+               and (:catUnset = true or i.categoryId in :categoryIds)
+               and (:noBarcode = false or i.barcode is null or trim(i.barcode) = '')
+               and (:barcodeExact is null or :barcodeExact = '' or i.barcode = :barcodeExact)
+               and (:includeAllScopes = true
+                    or (:parentsOnly = true and i.variantOfItemId is null
+                        and exists (
+                          select 1 from Item ch
+                          where ch.variantOfItemId = i.id
+                            and ch.businessId = i.businessId
+                            and ch.deletedAt is null
+                        ))
+                    or (:variantsOnly = true and i.variantOfItemId is not null)
+                    or (:skusOnly = true and i.sellable = true and (
+                         i.variantOfItemId is not null
+                         or not exists (
+                           select 1 from Item ch
+                           where ch.variantOfItemId = i.id
+                             and ch.businessId = i.businessId
+                             and ch.deletedAt is null
+                         )
+                       )))
+               and (:q is null or :q = ''
+                    or lower(i.name) like lower(concat('%', :q, '%'))
+                    or lower(coalesce(i.variantName, '')) like lower(concat('%', :q, '%'))
+                    or lower(coalesce(p.name, '')) like lower(concat('%', :q, '%'))
+                    or lower(i.sku) like lower(concat('%', :q, '%'))
+                    or lower(coalesce(i.barcode, '')) like lower(concat('%', :q, '%'))
+                    or lower(coalesce(i.brand, '')) like lower(concat('%', :q, '%'))
+                    or lower(coalesce(i.description, '')) like lower(concat('%', :q, '%')))
+               and (:excludeLinkedSupplierId is null
+                    or not exists (
+                      select 1 from SupplierProduct sp
+                       inner join Supplier s on s.id = sp.supplierId
+                       where sp.itemId = i.id
+                         and sp.supplierId = :excludeLinkedSupplierId
+                         and s.businessId = i.businessId
+                         and sp.deletedAt is null
+                    ))
+               and (:itemTypeUnset = true or i.itemTypeId = :itemTypeId)
+               and (:aisleFilterUnset = true
+                    or (:filterAisleUnset = true and (i.aisleId is null or trim(i.aisleId) = ''))
+                    or (:filterAisleUnset = false and i.aisleId = :aisleId))
+               and (:restrictByAllowedItemTypes = false or i.itemTypeId in :allowedItemTypeIds)
+               and i.buyingPrice is not null and i.buyingPrice > 0
+               and i.bundlePrice is not null and i.bundlePrice > 0
+               and i.bundlePrice < i.buyingPrice
+            """)
+    long countCatalogPriceLoss(
+            @Param("businessId") String businessId,
+            @Param("q") String q,
+            @Param("barcodeExact") String barcodeExact,
+            @Param("catUnset") boolean catUnset,
+            @Param("categoryIds") Collection<String> categoryIds,
+            @Param("noBarcode") boolean noBarcode,
+            @Param("includeInactive") boolean includeInactive,
+            @Param("inactiveOnly") boolean inactiveOnly,
+            @Param("includeAllScopes") boolean includeAllScopes,
+            @Param("parentsOnly") boolean parentsOnly,
+            @Param("variantsOnly") boolean variantsOnly,
+            @Param("skusOnly") boolean skusOnly,
+            @Param("excludeLinkedSupplierId") String excludeLinkedSupplierId,
+            @Param("itemTypeUnset") boolean itemTypeUnset,
+            @Param("itemTypeId") String itemTypeId,
+            @Param("restrictByAllowedItemTypes") boolean restrictByAllowedItemTypes,
+            @Param("allowedItemTypeIds") Collection<String> allowedItemTypeIds,
+            @Param("aisleFilterUnset") boolean aisleFilterUnset,
+            @Param("filterAisleUnset") boolean filterAisleUnset,
+            @Param("aisleId") String aisleId
+    );
+
+    @Query("""
             select i.id from Item i
              left join Item p on p.id = i.variantOfItemId and p.businessId = i.businessId and p.deletedAt is null
              where i.businessId = :businessId

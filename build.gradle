@@ -120,12 +120,17 @@ def frontendOutDir = rootProject.file('../frontend/out')
 tasks.register('copyDesktopUi', Copy) {
 	description = 'Copies the Next.js static export into the backend JAR under classpath:/static/.'
 	group = 'desktop'
+	def stagedStatic = layout.buildDirectory.dir('resources/main/static')
 	from(frontendOutDir)
-	into layout.buildDirectory.dir('resources/main/static')
+	into stagedStatic
+	// `Copy` only writes what it has; it never removes a destination the current
+	// export no longer contains. Every re-hashed `page-*.js` would therefore stay
+	// in the JAR forever, so start from an empty directory on each copy.
 	// Don't fail the build when the user hasn't produced frontend/out yet —
 	// just emit a warning so the JAR still builds. Mismatches surface as a
 	// blank 404 on /, which is unambiguous and easy to diagnose.
 	doFirst {
+		delete stagedStatic.get().asFile
 		if (!frontendOutDir.exists()) {
 			logger.warn(
 				"[desktop] frontend/out does not exist; bundling an empty UI. " +

@@ -29,6 +29,22 @@ public final class PriceStatusJpql {
             "(i.buyingPrice is null or i.buyingPrice <= 0)";
 
     /**
+     * Negative margin on the shelf: buying price is set, and the price the list
+     * shows (open selling price, otherwise the shelf price) is below it.
+     */
+    public static final String PRICE_LOSS =
+            "(i.buyingPrice is not null and i.buyingPrice > 0 and ("
+                    + "exists (select 1 from SellingPrice spLoss"
+                    + " where spLoss.itemId = i.id and spLoss.businessId = i.businessId"
+                    + " and spLoss.effectiveTo is null and spLoss.price > 0"
+                    + " and spLoss.price < i.buyingPrice)"
+                    + " or (not exists (select 1 from SellingPrice spShelf"
+                    + " where spShelf.itemId = i.id and spShelf.businessId = i.businessId"
+                    + " and spShelf.effectiveTo is null and spShelf.price > 0)"
+                    + " and i.bundlePrice is not null and i.bundlePrice > 0"
+                    + " and i.bundlePrice < i.buyingPrice)))";
+
+    /**
      * A parent is a product that has variants. Its own prices are not what the
      * till sells, so incomplete-price buckets skip it and keep the variants.
      */

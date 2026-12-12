@@ -389,11 +389,10 @@ public interface ItemRepository extends JpaRepository<Item, String> {
                and (:filterNoBuyingPrice = false
                     or i.buyingPrice is null
                     or i.buyingPrice <= 0)
-               and (:filterPriceLoss = false or (
-                    i.buyingPrice is not null and i.buyingPrice > 0
-                    and i.bundlePrice is not null and i.bundlePrice > 0
-                    and i.bundlePrice < i.buyingPrice
-               ))
+               and (:filterPriceLoss = false or """
+            + PriceStatusJpql.PRICE_LOSS
+            + """
+               )
                and (:filterPoorMargin = false or (
                     i.buyingPrice is not null and i.buyingPrice > 0
                     and i.bundlePrice is not null and i.bundlePrice > 0
@@ -824,9 +823,9 @@ public interface ItemRepository extends JpaRepository<Item, String> {
                     or (:filterAisleUnset = true and (i.aisleId is null or trim(i.aisleId) = ''))
                     or (:filterAisleUnset = false and i.aisleId = :aisleId))
                and (:restrictByAllowedItemTypes = false or i.itemTypeId in :allowedItemTypeIds)
-               and i.buyingPrice is not null and i.buyingPrice > 0
-               and i.bundlePrice is not null and i.bundlePrice > 0
-               and i.bundlePrice < i.buyingPrice
+               and """
+            + PriceStatusJpql.PRICE_LOSS
+            + """
             """)
     long countCatalogPriceLoss(
             @Param("businessId") String businessId,

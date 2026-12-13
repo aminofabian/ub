@@ -718,6 +718,41 @@ class DesktopSyncIngestServiceTest {
     }
 
     @Test
+    void aShiftClosedOnlineStaysClosedWhenTheTillStillHasItOpen() {
+        zelisline.ub.sales.domain.Shift cloud = new zelisline.ub.sales.domain.Shift();
+        cloud.setId("shift-1");
+        cloud.setBusinessId("cloud-biz");
+        cloud.setStatus(SalesConstants.SHIFT_STATUS_CLOSED);
+        cloud.setClosedBy("owner-id");
+        cloud.setCountedClosingCash(new BigDecimal("1000.00"));
+        cloud.setClosingNotes("Voided from Shifts.");
+        when(shiftRepository.findByIdAndBusinessId("shift-1", "cloud-biz")).thenReturn(Optional.of(cloud));
+
+        service().ingest("cloud-biz", shiftOnly("till-1", SalesConstants.SHIFT_STATUS_OPEN));
+
+        assertEquals(SalesConstants.SHIFT_STATUS_CLOSED, cloud.getStatus());
+        assertEquals(0, new BigDecimal("1000.00").compareTo(cloud.getCountedClosingCash()));
+        assertEquals("Voided from Shifts.", cloud.getClosingNotes());
+        verify(shiftRepository, never()).save(any());
+        verifyNoInteractions(drawoutMirrorWriter);
+    }
+
+    @Test
+    void aTillThatClosedItsOwnShiftCanStillReuploadThatClose() {
+        zelisline.ub.sales.domain.Shift cloud = new zelisline.ub.sales.domain.Shift();
+        cloud.setId("shift-1");
+        cloud.setBusinessId("cloud-biz");
+        cloud.setStatus(SalesConstants.SHIFT_STATUS_CLOSED);
+        cloud.setCountedClosingCash(new BigDecimal("900.00"));
+        when(shiftRepository.findByIdAndBusinessId("shift-1", "cloud-biz")).thenReturn(Optional.of(cloud));
+
+        service().ingest("cloud-biz", shiftOnly("till-1", SalesConstants.SHIFT_STATUS_OPEN));
+
+        assertEquals(SalesConstants.SHIFT_STATUS_OPEN, cloud.getStatus());
+        verify(shiftRepository).save(cloud);
+    }
+
+    @Test
     void reconciledShiftStaysReconciledWhenTheTillReSendsIt() {
         zelisline.ub.sales.domain.Shift cloud = new zelisline.ub.sales.domain.Shift();
         cloud.setId("shift-1");

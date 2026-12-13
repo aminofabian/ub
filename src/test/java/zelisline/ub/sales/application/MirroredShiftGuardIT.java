@@ -47,9 +47,10 @@ import zelisline.ub.tenancy.repository.DomainMappingRepository;
 
 /**
  * ADR 0077 S4: on the cloud, a shift uploaded by a Kiosk Desktop till is a copy
- * the till owns ({@code mirrored}). The cloud must not sell into it, close it,
- * move it to a web till, hand it over or edit its float — the till's next
- * upload would overwrite all of that and the drawer would not add up. Opening
+ * the till owns ({@code mirrored}). The cloud must not sell into it,
+ * move it to a web till, hand it over or edit its float. An owner or admin
+ * may close or void it. The till's next
+ * upload would overwrite a change made online, and the drawer would not add up. Opening
  * a separate online shift beside it stays possible.
  */
 @SpringBootTest
@@ -185,14 +186,53 @@ class MirroredShiftGuardIT {
     }
 
     @Test
-    void aTillsShiftCannotBeClosedOnline() {
+    void aCashierCannotCloseATillsShiftOnline() {
         Shift s = tillShift(DESKTOP_TILL, false);
+        String cashierRoleId = role("cashier", "33333333-0000-0000-0000-0000000000d1");
 
         assertConflict(() -> shiftService.closeShift(TENANT, s.getId(),
             new PostCloseShiftRequest(new BigDecimal("1000.00"), null, null, null, null),
-            cashierId, ROLE, DESKTOP_TILL));
+            cashierId, cashierRoleId, DESKTOP_TILL));
         assertThat(shiftRepository.findById(s.getId()).orElseThrow().getStatus())
             .isEqualTo(SalesConstants.SHIFT_STATUS_OPEN);
+    }
+
+    @Test
+    void anOwnerCanCloseATillsShiftOnline() {
+        Shift s = tillShift(DESKTOP_TILL, false);
+
+        var closed = shiftService.closeShift(TENANT, s.getId(),
+            new PostCloseShiftRequest(new BigDecimal("1000.00"), "Closed from Shifts.", null, null, null),
+            cashierId, ROLE, null);
+
+        assertThat(closed.status()).isEqualTo(SalesConstants.SHIFT_STATUS_CLOSED);
+        Shift stored = shiftRepository.findById(s.getId()).orElseThrow();
+        assertThat(stored.getStatus()).isEqualTo(SalesConstants.SHIFT_STATUS_CLOSED);
+        assertThat(stored.getClosedBy()).isEqualTo(cashierId);
+    }
+
+    @Test
+    void anAdminCanVoidATillsShiftOnlineAtTheExpectedCash() {
+        Shift s = tillShift(DESKTOP_TILL, false);
+        String adminRoleId = role("admin", "44444444-0000-0000-0000-0000000000d1");
+
+        var closed = shiftService.closeShift(TENANT, s.getId(),
+            new PostCloseShiftRequest(new BigDecimal("1000.00"),
+                "Voided from Shifts. Closed at the expected cash without a drawer count.", null, null, null),
+            cashierId, adminRoleId, null);
+
+        assertThat(closed.status()).isEqualTo(SalesConstants.SHIFT_STATUS_CLOSED);
+        assertThat(closed.closingVariance()).isEqualByComparingTo("0.00");
+    }
+
+    private String role(String key, String id) {
+        Role role = new Role();
+        role.setId(id);
+        role.setBusinessId(null);
+        role.setRoleKey(key);
+        role.setName(key);
+        role.setSystem(true);
+        return roleRepository.save(role).getId();
     }
 
     @Test

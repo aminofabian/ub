@@ -8,7 +8,8 @@ import zelisline.ub.sales.domain.Shift;
 /**
  * On the cloud, a shift a Kiosk Desktop till uploaded ({@link Shift#isMirrored()})
  * belongs to that till: it re-sends the shift and overwrites the cloud's figures,
- * and changes made online never reach it. So the cloud refuses to close it,
+ * and changes made online never reach it. So the cloud refuses to close it
+ * (an owner or admin may still close or void it from Shifts — see {@code ShiftService}),
  * edit its float, take drawouts from it, or void, refund or re-tender its sales
  * (ADR 0077 S4). Always a no-op on a till, where {@code mirrored} is never set.
  */

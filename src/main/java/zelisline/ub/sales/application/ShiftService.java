@@ -443,7 +443,11 @@ public class ShiftService {
         if (!SalesConstants.SHIFT_STATUS_OPEN.equals(s.getStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Shift is not open");
         }
-        TillShiftGuard.assertNotTillsShift(s);
+        // A till's shift is read-only online, except an owner or admin may close or void it
+        // from Shifts when the shop computer is not the place they can do it (ADR 0077 S4).
+        if (!isOwnerOrAdmin(roleId)) {
+            TillShiftGuard.assertNotTillsShift(s);
+        }
         assertCanCloseShift(s, userId, roleId, tillDeviceHeader);
         assertRemoteBillsSettled(s, userId);
         return finishClose(s, req, userId, true);
@@ -1050,6 +1054,20 @@ public class ShiftService {
         throw new ResponseStatusException(
                 HttpStatus.FORBIDDEN,
                 "Only the cashier on this register can close this shift. Ask a manager to close it.");
+    }
+
+    /** The caller's role, not the user who opened the shift. */
+    private boolean isOwnerOrAdmin(String roleId) {
+        if (roleId == null || roleId.isBlank()) {
+            return false;
+        }
+        return roleRepository.findByIdAndDeletedAtIsNull(roleId)
+                .map(Role::getRoleKey)
+                .map(key -> {
+                    String normalized = key.trim().toLowerCase();
+                    return "owner".equals(normalized) || "admin".equals(normalized);
+                })
+                .orElse(false);
     }
 
     private boolean isOwner(String businessId, String userId) {

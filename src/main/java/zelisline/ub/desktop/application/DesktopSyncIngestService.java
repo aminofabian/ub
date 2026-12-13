@@ -866,6 +866,19 @@ public class DesktopSyncIngestService {
                 return created;
             });
 
+        // An owner or admin closed this copy on the cloud. The till still has it open and
+        // will keep uploading it; that must not undo the close. A till that later sends
+        // the shift as closed still overwrites, because that close is the drawer's count.
+        // closedBy is set only by a cloud close — ingest never writes it.
+        if (shift.getClosedBy() != null
+                && SalesConstants.SHIFT_STATUS_OPEN.equals(data.status())
+                && (SalesConstants.SHIFT_STATUS_CLOSED.equals(shift.getStatus())
+                    || SalesConstants.SHIFT_STATUS_RECONCILED.equals(shift.getStatus()))) {
+            log.info("[DesktopSync] shift {} stays {} — closed online, till still has it open",
+                data.id(), shift.getStatus());
+            return true;
+        }
+
         shift.setBranchId(data.branchId());
         // The till owns this shift; online it is a read-only copy (ADR 0077 S4).
         shift.setMirrored(true);

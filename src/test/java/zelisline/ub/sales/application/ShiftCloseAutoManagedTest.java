@@ -27,6 +27,9 @@ import zelisline.ub.finance.application.CashDrawerSummaryService;
 import zelisline.ub.finance.application.LedgerAccountResolver;
 import zelisline.ub.finance.application.LedgerPostingPort;
 import zelisline.ub.grocery.repository.GroceryInvoiceRepository;
+import zelisline.ub.identity.domain.Role;
+import zelisline.ub.identity.domain.User;
+import zelisline.ub.identity.repository.RoleRepository;
 import zelisline.ub.identity.repository.UserRepository;
 import zelisline.ub.posdraft.application.PosDraftService;
 import zelisline.ub.sales.SalesConstants;
@@ -61,6 +64,8 @@ class ShiftCloseAutoManagedTest {
     private final AuditEventPublisher auditPublisher = mock(AuditEventPublisher.class);
     private final PosDraftService drafts = mock(PosDraftService.class);
     private final GroceryInvoiceRepository bills = mock(GroceryInvoiceRepository.class);
+    private final UserRepository users = mock(UserRepository.class);
+    private final RoleRepository roles = mock(RoleRepository.class);
 
     private final ShiftService service = new ShiftService(
             shifts,
@@ -68,7 +73,8 @@ class ShiftCloseAutoManagedTest {
             auditLogs,
             mock(ShiftExpenseRepository.class),
             mock(BranchRepository.class),
-            mock(UserRepository.class),
+            users,
+            roles,
             mock(TillDeviceRepository.class),
             mock(OpenShiftResolver.class),
             mock(BranchResolutionService.class),
@@ -182,6 +188,33 @@ class ShiftCloseAutoManagedTest {
                 .hasMessageContaining("2 bills on this till are still out");
         assertThat(open.getStatus()).isEqualTo(SalesConstants.SHIFT_STATUS_OPEN);
         verify(shifts, never()).save(any());
+    }
+
+    @Test
+    void anOwnerMayCloseWhileBillsAreStillOut() {
+        Shift open = hiddenShift("shift-0001", "400.00");
+        open.setAutoManaged(false);
+        open.setTillDeviceKey("till-a");
+        when(shifts.findByIdAndBusinessIdForUpdate(open.getId(), BUSINESS)).thenReturn(Optional.of(open));
+        when(bills.countOpenRemoteBillsForTill(
+                eq(BUSINESS), eq("branch-1"), eq("till-a"), anyCollection())).thenReturn(2L);
+        User owner = new User();
+        owner.setRoleId("role-owner");
+        when(users.findByIdAndBusinessIdAndDeletedAtIsNull(OWNER, BUSINESS)).thenReturn(Optional.of(owner));
+        Role role = new Role();
+        role.setRoleKey("owner");
+        when(roles.findByIdAndDeletedAtIsNull("role-owner")).thenReturn(Optional.of(role));
+
+        service.closeShift(
+                BUSINESS,
+                open.getId(),
+                new PostCloseShiftRequest(new BigDecimal("400.00"), null, null, null, null),
+                OWNER,
+                "role-owner",
+                null);
+
+        assertThat(open.getStatus()).isEqualTo(SalesConstants.SHIFT_STATUS_CLOSED);
+        verify(bills, never()).countOpenRemoteBillsForTill(any(), any(), any(), anyCollection());
     }
 
     @Test

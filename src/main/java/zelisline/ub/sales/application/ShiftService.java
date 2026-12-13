@@ -35,7 +35,9 @@ import zelisline.ub.finance.application.CashDrawerSummaryService;
 import zelisline.ub.finance.application.LedgerAccountResolver;
 import zelisline.ub.finance.application.LedgerPostingPort;
 import zelisline.ub.finance.domain.JournalEntry;
+import zelisline.ub.identity.domain.Role;
 import zelisline.ub.identity.domain.User;
+import zelisline.ub.identity.repository.RoleRepository;
 import zelisline.ub.identity.repository.UserRepository;
 import zelisline.ub.sales.SalesConstants;
 import zelisline.ub.sales.api.dto.DenominationEntry;
@@ -82,6 +84,7 @@ public class ShiftService {
     private final ShiftExpenseRepository shiftExpenseRepository;
     private final BranchRepository branchRepository;
     private final UserRepository userRepository;
+    private final RoleRepository roleRepository;
     private final TillDeviceRepository tillDeviceRepository;
     private final OpenShiftResolver openShiftResolver;
     private final BranchResolutionService branchResolutionService;
@@ -442,7 +445,7 @@ public class ShiftService {
         }
         TillShiftGuard.assertNotTillsShift(s);
         assertCanCloseShift(s, userId, roleId, tillDeviceHeader);
-        assertRemoteBillsSettled(s);
+        assertRemoteBillsSettled(s, userId);
         return finishClose(s, req, userId, true);
     }
 
@@ -1005,8 +1008,12 @@ public class ShiftService {
     /**
      * A bill is an unpaid sale on the till that sent it. Closing that till would hide
      * goods that left without money. Another till's bills do not hold this drawer.
+     * The owner may close anyway; the bills stay out.
      */
-    private void assertRemoteBillsSettled(Shift s) {
+    private void assertRemoteBillsSettled(Shift s, String userId) {
+        if (isOwner(s.getBusinessId(), userId)) {
+            return;
+        }
         String tillKey = s.getTillDeviceKey();
         if (tillKey != null && tillKey.isBlank()) {
             tillKey = null;
@@ -1043,6 +1050,18 @@ public class ShiftService {
         throw new ResponseStatusException(
                 HttpStatus.FORBIDDEN,
                 "Only the cashier on this register can close this shift. Ask a manager to close it.");
+    }
+
+    private boolean isOwner(String businessId, String userId) {
+        if (userId == null || userId.isBlank()) {
+            return false;
+        }
+        return userRepository.findByIdAndBusinessIdAndDeletedAtIsNull(userId, businessId)
+                .map(User::getRoleId)
+                .flatMap(roleRepository::findByIdAndDeletedAtIsNull)
+                .map(Role::getRoleKey)
+                .map("owner"::equals)
+                .orElse(false);
     }
 
     String resolveTillLabel(Shift s) {

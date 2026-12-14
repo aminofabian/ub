@@ -294,6 +294,38 @@ class SupplierPaymentIT {
     }
 
     @Test
+    void apAgingCountsOnlinePaymentsMirroredOntoTheBill() throws Exception {
+        supplierInvoiceRepository.deleteAll();
+        String invoiceId = newInvoice("CLOUD-PAID", "100.00", LocalDate.of(2026, 5, 1));
+        SupplierInvoice inv = supplierInvoiceRepository.findById(invoiceId).orElseThrow();
+        inv.setCloudAmountPaid(new BigDecimal("40.00"));
+        supplierInvoiceRepository.save(inv);
+
+        MvcResult r = mockMvc.perform(get("/api/v1/purchasing/ap-aging")
+                        .param("asOf", "2026-05-02")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode j = objectMapper.readTree(r.getResponse().getContentAsString());
+        assertThat(j.get("totalOpen").decimalValue()).isEqualByComparingTo(new BigDecimal("60.00"));
+
+        MvcResult open = mockMvc.perform(get("/api/v1/purchasing/open-supplier-invoices")
+                        .param("supplierId", supplierId)
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode arr = objectMapper.readTree(open.getResponse().getContentAsString());
+        assertThat(arr.isArray()).isTrue();
+        assertThat(arr.size()).isEqualTo(1);
+        assertThat(arr.get(0).get("openBalance").decimalValue())
+                .isEqualByComparingTo(new BigDecimal("60.00"));
+    }
+
+    @Test
     void openSupplierInvoicesListsOpenBalancesForSupplier() throws Exception {
         MvcResult r = mockMvc.perform(get("/api/v1/purchasing/open-supplier-invoices")
                         .param("supplierId", supplierId)

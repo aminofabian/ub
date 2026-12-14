@@ -210,8 +210,10 @@ public class SupplierAutoPayService {
 
     private BigDecimal openBalance(SupplierInvoice inv) {
         BigDecimal paid = allocationRepository.sumAmountBySupplierInvoiceId(inv.getId());
+        BigDecimal cloudPaid = inv.getCloudAmountPaid();
         BigDecimal payable = pathBAssociatedCostService.payableGrandTotal(inv.getBusinessId(), inv);
         return payable.subtract(paid != null ? paid : BigDecimal.ZERO)
+                .subtract(cloudPaid != null ? cloudPaid : BigDecimal.ZERO)
                 .setScale(2, RoundingMode.HALF_UP);
     }
 

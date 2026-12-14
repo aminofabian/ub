@@ -83,7 +83,7 @@ public class SupplierPaymentService {
                     && !supplierIdFilter.equals(inv.getSupplierId())) {
                 continue;
             }
-            BigDecimal open = openBalance(inv.getId(), pathBAssociatedCostService.payableGrandTotal(businessId, inv));
+            BigDecimal open = openBalance(inv, pathBAssociatedCostService.payableGrandTotal(businessId, inv));
             if (open.compareTo(MONEY) <= 0) {
                 continue;
             }
@@ -127,7 +127,7 @@ public class SupplierPaymentService {
                 continue;
             }
             BigDecimal payable = pathBAssociatedCostService.payableGrandTotal(businessId, inv);
-            BigDecimal open = openBalance(inv.getId(), payable);
+            BigDecimal open = openBalance(inv, payable);
             if (open.compareTo(MONEY) <= 0) {
                 continue;
             }
@@ -269,7 +269,7 @@ public class SupplierPaymentService {
             return;
         }
         BigDecimal open = openBalance(
-                inv.getId(),
+                inv,
                 pathBAssociatedCostService.payableGrandTotal(businessId, inv));
         if (open.compareTo(MONEY) <= 0) {
             return;
@@ -345,7 +345,7 @@ public class SupplierPaymentService {
                     throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invoice does not belong to supplier");
                 }
                 BigDecimal open = openBalance(
-                        inv.getId(),
+                        inv,
                         pathBAssociatedCostService.payableGrandTotal(businessId, inv));
                 if (line.amount().setScale(2, RoundingMode.HALF_UP).compareTo(open) > 0) {
                     throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Allocation exceeds open balance on invoice");
@@ -444,8 +444,15 @@ public class SupplierPaymentService {
         return compact.substring(0, end).toUpperCase();
     }
 
-    private BigDecimal openBalance(String invoiceId, BigDecimal grandTotal) {
-        BigDecimal paid = allocationRepository.sumAmountBySupplierInvoiceId(invoiceId);
+    /**
+     * A bill can be paid online from another device; the desktop sync mirrors
+     * that total in {@code cloudAmountPaid}. Count both sides so AP aging agrees
+     * with the supplies list (ADR 0071).
+     */
+    private BigDecimal openBalance(SupplierInvoice inv, BigDecimal grandTotal) {
+        BigDecimal paid = nz(allocationRepository.sumAmountBySupplierInvoiceId(inv.getId()))
+                .add(nz(inv.getCloudAmountPaid()))
+                .setScale(2, RoundingMode.HALF_UP);
         return grandTotal.subtract(paid).setScale(2, RoundingMode.HALF_UP);
     }
 

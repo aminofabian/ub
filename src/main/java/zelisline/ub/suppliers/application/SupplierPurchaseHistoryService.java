@@ -71,7 +71,8 @@ public class SupplierPurchaseHistoryService {
         List<SupplierPurchaseHistoryRow> orders = new ArrayList<>(Math.min(limit, allInvs.size()));
         for (SupplierInvoice inv : allInvs) {
             BigDecimal grand = pathBAssociatedCostService.payableGrandTotal(businessId, inv);
-            BigDecimal paid = money2(nz(allocationRepository.sumAmountBySupplierInvoiceId(inv.getId())));
+            BigDecimal paid = money2(nz(allocationRepository.sumAmountBySupplierInvoiceId(inv.getId()))
+                    .add(nz(inv.getCloudAmountPaid())));
             BigDecimal open = grand.subtract(paid).setScale(2, RoundingMode.HALF_UP);
             int lineCount = (int) supplierInvoiceLineRepository.countByInvoiceId(inv.getId());
 

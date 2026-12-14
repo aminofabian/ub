@@ -1086,7 +1086,10 @@ public class PathBPurchaseService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Only posted invoices can be deleted");
         }
         BigDecimal paid = allocationRepository.sumAmountBySupplierInvoiceId(invoiceId);
-        if (paid != null && paid.compareTo(MONEY_SCALE) >= 0) {
+        BigDecimal cloudPaid = inv.getCloudAmountPaid();
+        BigDecimal totalPaid = (paid != null ? paid : BigDecimal.ZERO)
+                .add(cloudPaid != null ? cloudPaid : BigDecimal.ZERO);
+        if (totalPaid.compareTo(MONEY_SCALE) >= 0) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT,
                     "Remove payments from this invoice before deleting it");
@@ -1237,7 +1240,10 @@ public class PathBPurchaseService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Not a Path B invoice");
         }
         BigDecimal paid = allocationRepository.sumAmountBySupplierInvoiceId(invoiceId);
-        if (paid != null && paid.compareTo(MONEY_SCALE) >= 0) {
+        BigDecimal cloudPaid = inv.getCloudAmountPaid();
+        BigDecimal totalPaid = (paid != null ? paid : BigDecimal.ZERO)
+                .add(cloudPaid != null ? cloudPaid : BigDecimal.ZERO);
+        if (totalPaid.compareTo(MONEY_SCALE) >= 0) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT,
                     "Cannot edit line quantities or amounts while the invoice has payments");

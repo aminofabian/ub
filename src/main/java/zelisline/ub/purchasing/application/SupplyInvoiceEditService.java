@@ -87,7 +87,8 @@ public class SupplyInvoiceEditService {
                         HttpStatus.BAD_REQUEST,
                         "Order delivery invoices can only update the bill header from Supplies");
             }
-            BigDecimal paid = nz(allocationRepository.sumAmountBySupplierInvoiceId(invoiceId));
+            BigDecimal paid = nz(allocationRepository.sumAmountBySupplierInvoiceId(invoiceId))
+                    .add(nz(inv.getCloudAmountPaid()));
             if (paid.compareTo(MONEY) >= 0) {
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
@@ -137,6 +138,7 @@ public class SupplyInvoiceEditService {
                 .payableGrandTotal(businessId, inv)
                 .setScale(2, RoundingMode.HALF_UP);
         BigDecimal paid = nz(allocationRepository.sumAmountBySupplierInvoiceId(inv.getId()))
+                .add(nz(inv.getCloudAmountPaid()))
                 .setScale(2, RoundingMode.HALF_UP);
         BigDecimal open = grand.subtract(paid).setScale(2, RoundingMode.HALF_UP);
         String status = paymentStatus(open, paid);

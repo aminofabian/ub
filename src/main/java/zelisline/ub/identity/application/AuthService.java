@@ -318,6 +318,12 @@ public class AuthService {
         }
 
         assertRefreshSessionValid(old);
+        // An older install's browser-shaped session becomes a desk session the
+        // first time it refreshes from the till (only while still valid — an
+        // already idle-expired row must sign in again).
+        if (SessionClientHeaders.isDesktopTill(http)) {
+            old.setClientKind(UserSession.CLIENT_KIND_DESKTOP);
+        }
 
         User user = userRepository.findByIdAndBusinessIdAndDeletedAtIsNull(old.getUserId(), old.getBusinessId())
                 .orElseThrow(this::invalidCredentials);
@@ -637,6 +643,9 @@ public class AuthService {
         session.setAccessTokenJti(jti);
         session.setRefreshTokenHash(refreshHash);
         session.setUserAgent(trimToNull(http.getHeader("User-Agent")));
+        session.setClientKind(SessionClientHeaders.isDesktopTill(http)
+                ? UserSession.CLIENT_KIND_DESKTOP
+                : null);
         session.setIp(clientIp(http));
         session.setExpiresAt(accessExp);
         session.setRefreshExpiresAt(refreshExp);

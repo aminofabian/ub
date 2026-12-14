@@ -24,6 +24,7 @@ import org.springframework.web.client.RestClient;
 import zelisline.ub.identity.api.dto.LoginResponse;
 import zelisline.ub.identity.api.dto.RefreshRequest;
 import zelisline.ub.identity.application.RefreshTokenCookieSupport;
+import zelisline.ub.identity.application.SessionClientHeaders;
 
 /**
  * Owns the {@code APP_DATA/conf/cloud-sync.json} mapping between the desktop
@@ -359,6 +360,7 @@ public class CloudSyncSession {
                 .uri("/api/v1/auth/refresh")
                 .header("X-Tenant-Id", current.cloudBusinessId())
                 .header("X-Kiosk-Client", "native")
+                .header(SessionClientHeaders.SESSION_KIND_HEADER, SessionClientHeaders.DESKTOP_TILL)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(new RefreshRequest(current.refreshToken()))
                 .retrieve()

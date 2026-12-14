@@ -38,6 +38,11 @@ public class UserSessionActivity {
         if (session == null) {
             return true;
         }
+        // A desktop till's shop link is refreshed on a schedule and must survive
+        // the PC being switched off. It still has an absolute refresh expiry.
+        if (session.isDesktopTill()) {
+            return false;
+        }
         Instant lastSeen = session.getLastSeenAt() != null
                 ? session.getLastSeenAt()
                 : session.getIssuedAt();

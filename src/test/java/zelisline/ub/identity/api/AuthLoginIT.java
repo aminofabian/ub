@@ -21,12 +21,18 @@ import org.springframework.test.web.servlet.MvcResult;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jayway.jsonpath.JsonPath;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+
 import zelisline.ub.identity.application.AuthService;
+import zelisline.ub.identity.application.TokenHasher;
 import zelisline.ub.identity.domain.Role;
 import zelisline.ub.identity.domain.User;
+import zelisline.ub.identity.domain.UserSession;
 import zelisline.ub.identity.domain.UserStatus;
 import zelisline.ub.identity.repository.RoleRepository;
 import zelisline.ub.identity.repository.UserRepository;
+import zelisline.ub.identity.repository.UserSessionRepository;
 import zelisline.ub.tenancy.domain.Business;
 import zelisline.ub.tenancy.repository.BusinessRepository;
 import zelisline.ub.tenancy.repository.DomainMappingRepository;
@@ -59,6 +65,9 @@ class AuthLoginIT {
 
     @Autowired
     private UserRepository userRepository;
+
+    @Autowired
+    private UserSessionRepository userSessionRepository;
 
     @Autowired
     private PasswordEncoder passwordEncoder;
@@ -246,5 +255,65 @@ class AuthLoginIT {
                         .header("X-Tenant-Id", TENANT)
                         .header("Authorization", "Bearer " + oldAccess))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void desktopTillSessionSurvivesTheIdleWindow() throws Exception {
+        MvcResult login = mockMvc.perform(post("/api/v1/auth/login")
+                        .header("X-Tenant-Id", TENANT)
+                        .header("X-Kiosk-Session-Kind", "desktop")
+                        .contentType(APPLICATION_JSON)
+                        .content("""
+                                {"email":"owner@example.com","password":"correct-password"}
+                                """))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        String refresh = JsonPath.read(login.getResponse().getContentAsString(), "$.refreshToken");
+        idleOut(refresh);
+
+        MvcResult refreshed = mockMvc.perform(post("/api/v1/auth/refresh")
+                        .header("X-Tenant-Id", TENANT)
+                        .header("X-Kiosk-Session-Kind", "desktop")
+                        .contentType(APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsString(java.util.Map.of("refreshToken", refresh))))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        String access = JsonPath.read(refreshed.getResponse().getContentAsString(), "$.accessToken");
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .get("/api/v1/permissions")
+                        .header("X-Tenant-Id", TENANT)
+                        .header("Authorization", "Bearer " + access))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void browserSessionStillIdlesOut() throws Exception {
+        MvcResult login = mockMvc.perform(post("/api/v1/auth/login")
+                        .header("X-Tenant-Id", TENANT)
+                        .contentType(APPLICATION_JSON)
+                        .content("""
+                                {"email":"owner@example.com","password":"correct-password"}
+                                """))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        String refresh = JsonPath.read(login.getResponse().getContentAsString(), "$.refreshToken");
+        idleOut(refresh);
+
+        mockMvc.perform(post("/api/v1/auth/refresh")
+                        .header("X-Tenant-Id", TENANT)
+                        .contentType(APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsString(java.util.Map.of("refreshToken", refresh))))
+                .andExpect(status().isUnauthorized());
+    }
+
+    private void idleOut(String refreshToken) {
+        UserSession session = userSessionRepository
+                .findByRefreshTokenHash(TokenHasher.sha256Hex(refreshToken))
+                .orElseThrow();
+        session.setLastSeenAt(Instant.now().minus(25, ChronoUnit.HOURS));
+        userSessionRepository.save(session);
     }
 }

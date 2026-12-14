@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.BDDMockito.given;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -71,6 +72,23 @@ class UserSessionActivityTest {
                 .willReturn(Optional.of(loggedOut));
 
         assertThat(activity.findLiveSessionForAccessJti("jti-out")).isEmpty();
+    }
+
+    @Test
+    void browserSessionIdleExpires() {
+        UserSession web = session("jti-web", null, null);
+        web.setLastSeenAt(Instant.now().minus(25, ChronoUnit.HOURS));
+
+        assertThat(activity.isIdleExpired(web)).isTrue();
+    }
+
+    @Test
+    void desktopTillSessionSurvivesTheIdleWindow() {
+        UserSession till = session("jti-till", null, null);
+        till.setClientKind(UserSession.CLIENT_KIND_DESKTOP);
+        till.setLastSeenAt(Instant.now().minus(48, ChronoUnit.HOURS));
+
+        assertThat(activity.isIdleExpired(till)).isFalse();
     }
 
     private static UserSession session(String jti, Instant revokedAt, String rotatedTo) {

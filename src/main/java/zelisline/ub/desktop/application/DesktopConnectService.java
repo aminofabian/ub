@@ -32,6 +32,7 @@ import zelisline.ub.finance.application.LedgerBootstrapService;
 import zelisline.ub.identity.api.dto.LoginRequest;
 import zelisline.ub.identity.api.dto.LoginResponse;
 import zelisline.ub.identity.application.IdentityService;
+import zelisline.ub.identity.application.SessionClientHeaders;
 import zelisline.ub.identity.domain.Role;
 import zelisline.ub.identity.domain.User;
 import zelisline.ub.identity.domain.UserStatus;
@@ -142,6 +143,7 @@ public class DesktopConnectService {
                 .uri("/api/v1/auth/login")
                 .header("X-Tenant-Id", resolvedBusinessId)
                 .header("X-Kiosk-Client", "native")
+                .header(SessionClientHeaders.SESSION_KIND_HEADER, SessionClientHeaders.DESKTOP_TILL)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(new LoginRequest(request.email(), request.password()))
                 .retrieve()
@@ -373,6 +375,7 @@ public class DesktopConnectService {
                 .uri("/api/v1/auth/login")
                 .header("X-Tenant-Id", resolvedBusinessId)
                 .header("X-Kiosk-Client", "native")
+                .header(SessionClientHeaders.SESSION_KIND_HEADER, SessionClientHeaders.DESKTOP_TILL)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(new LoginRequest(request.email(), request.password()))
                 .retrieve()

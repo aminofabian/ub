@@ -40,6 +40,22 @@ public class UserSession {
     @Column(name = "user_agent", length = 500)
     private String userAgent;
 
+    /**
+     * What created the session. {@link #CLIENT_KIND_DESKTOP} is a desktop
+     * till's link to its online shop: the till refreshes it on a schedule, so
+     * the browser inactivity window must not sign the shop out while the PC is
+     * switched off. Absolute expiry, logout-all and password changes still end
+     * it. Null for ordinary browser/native sessions.
+     */
+    @Column(name = "client_kind", length = 32)
+    private String clientKind;
+
+    public static final String CLIENT_KIND_DESKTOP = "desktop";
+
+    public boolean isDesktopTill() {
+        return CLIENT_KIND_DESKTOP.equalsIgnoreCase(clientKind);
+    }
+
     @Column(name = "ip", length = 45)
     private String ip;
 

@@ -55,6 +55,7 @@ public class TransportFleetService {
 
     private final VehicleRepository vehicles;
     private final VehicleOwnerRepository owners;
+    private final zelisline.ub.transport.repository.TripRepository trips;
     private final TransportGate gate;
     private final TransportSettingsService settingsService;
     private final AuditEventPublisher auditEventPublisher;
@@ -204,9 +205,7 @@ public class TransportFleetService {
         if (vehicle.isRetired()) {
             return toResponse(vehicle, ownerOf(businessId, vehicle.getOwnerId()));
         }
-        // Trips arrive in M4; when they do, this is the check that refuses a vehicle with one open.
-        boolean openTrip = false;
-        if (openTrip) {
+        if (trips.countOpenForVehicle(businessId, vehicle.getId()) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "This vehicle has a trip that has not closed. Close it, then retire the vehicle.");
         }

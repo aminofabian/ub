@@ -303,4 +303,21 @@ public final class AuditEventTypes {
     public static final String TRANSPORT_DOCUMENT_REPLACED = "transport.document_replaced";
     public static final String TRANSPORT_DOCUMENT_FILE_ATTACHED = "transport.document_file_attached";
     public static final String TRANSPORT_DOCUMENT_VERIFIED = "transport.document_verified";
+    public static final String TRANSPORT_ROUTE_CREATED = "transport.route_created";
+    public static final String TRANSPORT_ROUTE_UPDATED = "transport.route_updated";
+    public static final String TRANSPORT_ROUTE_DEACTIVATED = "transport.route_deactivated";
+    public static final String TRANSPORT_STAGE_CREATED = "transport.stage_created";
+    public static final String TRANSPORT_STAGE_UPDATED = "transport.stage_updated";
+    public static final String TRANSPORT_STAGE_DELETED = "transport.stage_deleted";
+    public static final String TRANSPORT_STAGE_REORDERED = "transport.stages_reordered";
+    public static final String TRANSPORT_FARE_CREATED = "transport.fare_created";
+    public static final String TRANSPORT_FARE_UPDATED = "transport.fare_updated";
+    public static final String TRANSPORT_FARE_DELETED = "transport.fare_deleted";
+    public static final String TRANSPORT_ROUTES_IMPORTED = "transport.routes_imported";
+    public static final String TRANSPORT_TRIP_CREATED = "transport.trip_created";
+    public static final String TRANSPORT_TRIP_UPDATED = "transport.trip_updated";
+    public static final String TRANSPORT_TRIP_ASSIGNED = "transport.trip_assigned";
+    public static final String TRANSPORT_TRIP_DEPARTED = "transport.trip_departed";
+    public static final String TRANSPORT_TRIP_COMPLETED = "transport.trip_completed";
+    public static final String TRANSPORT_TRIP_ABORTED = "transport.trip_aborted";
 }

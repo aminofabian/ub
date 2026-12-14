@@ -104,8 +104,12 @@ abstract class TransportTestSupport {
         // The manager runs the fleet; the reader may only look at it.
         String readId = permission("transport.fleet.read");
         String manageId = permission("transport.fleet.manage");
+        String routesId = permission("transport.routes.manage");
+        String tripsId = permission("transport.trips.dispatch");
         grant(ROLE_MANAGER, readId);
         grant(ROLE_MANAGER, manageId);
+        grant(ROLE_MANAGER, routesId);
+        grant(ROLE_MANAGER, tripsId);
         grant(ROLE_READER, readId);
 
         manager = user(TENANT, "manager@fleet.test", "Manager", ROLE_MANAGER);

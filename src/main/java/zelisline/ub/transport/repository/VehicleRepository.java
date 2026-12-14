@@ -3,9 +3,14 @@ package zelisline.ub.transport.repository;
 import java.util.List;
 import java.util.Optional;
 
+import jakarta.persistence.LockModeType;
+
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -14,6 +19,14 @@ import zelisline.ub.transport.domain.Vehicle;
 public interface VehicleRepository extends JpaRepository<Vehicle, String> {
 
     Optional<Vehicle> findByIdAndBusinessId(String id, String businessId);
+
+    /**
+     * The vehicle row held for the rest of the transaction. Dispatch takes this lock before it
+     * checks overlap, so two dispatchers assigning the same vehicle cannot both pass the check.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select v from Vehicle v where v.id = :id and v.businessId = :businessId")
+    Optional<Vehicle> lockByIdAndBusinessId(@Param("id") String id, @Param("businessId") String businessId);
 
     Optional<Vehicle> findByBusinessIdAndRegistrationKey(String businessId, String registrationKey);
 

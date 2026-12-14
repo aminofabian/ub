@@ -7,6 +7,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import lombok.RequiredArgsConstructor;
 import zelisline.ub.platform.web.SetupRequirement;
+import zelisline.ub.transport.repository.FareRuleRepository;
+import zelisline.ub.transport.repository.RouteStageRepository;
+import zelisline.ub.transport.repository.RouteRepository;
+import zelisline.ub.transport.repository.TripCrewRepository;
 import zelisline.ub.transport.repository.VehicleRepository;
 import zelisline.ub.transport.api.dto.TransportDtos.TransportSetupStatusResponse;
 import zelisline.ub.transport.api.dto.TransportDtos.TransportSetupStep;
@@ -19,9 +23,8 @@ import zelisline.ub.transport.api.dto.TransportDtos.TransportSetupStep;
  * {@link SetupRequirement#TRANSPORT_SETUP}) and the list is ordered: the screen shows the first
  * unfinished step.
  *
- * <p>M2 adds the fleet, so a tenant with a vehicle has cleared the first step. Routes and fares
- * arrive in M3 and the crew-and-collection loop in M5; until then those steps stay open. Nothing
- * here is stored, so it cannot drift.
+ * <p>M2 adds the fleet, M3 the routes and fares, and M4 the crew, so all four steps clear as the
+ * records are made. Collections arrive in M5. Nothing here is stored, so it cannot drift.
  */
 @Service
 @RequiredArgsConstructor
@@ -35,6 +38,10 @@ public class TransportSetupService {
 
     private final TransportGate gate;
     private final VehicleRepository vehicles;
+    private final RouteRepository routes;
+    private final RouteStageRepository routeStages;
+    private final FareRuleRepository fares;
+    private final TripCrewRepository tripCrew;
 
     @Transactional(readOnly = true)
     public TransportSetupStatusResponse status(String businessId) {

@@ -93,7 +93,7 @@ public class TransportVehicleImportService {
         if (bytes.length > MAX_BYTES) {
             throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Keep the file under 2 MB.");
         }
-        List<List<String>> rows = parse(new String(bytes, StandardCharsets.UTF_8));
+        List<List<String>> rows = TransportCsvReader.parse(new String(bytes, StandardCharsets.UTF_8));
         if (rows.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The file has no header row.");
         }
@@ -107,7 +107,7 @@ public class TransportVehicleImportService {
         List<String> warnings = new ArrayList<>();
         List<String> unknown = new ArrayList<>();
         for (int i = 0; i < header.size(); i++) {
-            String mapped = HEADERS.get(normaliseHeader(header.get(i)));
+            String mapped = HEADERS.get(TransportCsvReader.normaliseHeader(header.get(i)));
             if (mapped == null) {
                 if (!header.get(i).isBlank()) {
                     unknown.add(header.get(i).trim());
@@ -163,14 +163,14 @@ public class TransportVehicleImportService {
                 continue;
             }
 
-            Integer capacity = parseInteger(values.get("capacity"));
+            Integer capacity = TransportCsvReader.parseInteger(values.get("capacity"));
             if (capacity == null || capacity < 1 || capacity > 100) {
                 errors.add(new ImportRowError(rowNumber,
                         "The approved capacity must be a whole number of passengers from 1 to 100."));
                 skipped++;
                 continue;
             }
-            Integer year = parseInteger(values.get("year"));
+            Integer year = TransportCsvReader.parseInteger(values.get("year"));
             if (year != null && (year < 1950 || year > 2100)) {
                 errors.add(new ImportRowError(rowNumber, "That model year does not look right."));
                 skipped++;
@@ -201,7 +201,7 @@ public class TransportVehicleImportService {
             }
 
             String ownerId = null;
-            String ownerName = blankToNull(values.get("owner"));
+            String ownerName = TransportCsvReader.blankToNull(values.get("owner"));
             if (ownerName != null) {
                 ownerId = ownerId(businessId, ownerName, values.get("ownerPhone"), dryRun);
             }
@@ -226,15 +226,15 @@ public class TransportVehicleImportService {
             vehicle.setRegistration(registration.trim().replaceAll("\\s+", " "));
             vehicle.setCategory(category);
             vehicle.setApprovedCapacity(capacity);
-            vehicle.setMake(blankToNull(values.get("make")));
-            vehicle.setModel(blankToNull(values.get("model")));
+            vehicle.setMake(TransportCsvReader.blankToNull(values.get("make")));
+            vehicle.setModel(TransportCsvReader.blankToNull(values.get("model")));
             vehicle.setModelYear(year);
-            vehicle.setChassisNo(blankToNull(values.get("chassis")));
-            vehicle.setEngineNo(blankToNull(values.get("engine")));
+            vehicle.setChassisNo(TransportCsvReader.blankToNull(values.get("chassis")));
+            vehicle.setEngineNo(TransportCsvReader.blankToNull(values.get("engine")));
             vehicle.setFuelType(upper(values.get("fuel")));
             vehicle.setOwnership(ownership == null ? Vehicle.OWNED : ownership);
             vehicle.setOwnerId(ownerId);
-            Integer odometer = parseInteger(values.get("odometer"));
+            Integer odometer = TransportCsvReader.parseInteger(values.get("odometer"));
             if (odometer != null && odometer >= 0 && odometer >= vehicle.getOdometerKm()) {
                 vehicle.setOdometerKm(odometer);
             }
@@ -295,73 +295,8 @@ public class TransportVehicleImportService {
         }
     }
 
-    // ------------------------------------------------------------------ csv
-
-    /** A small RFC-4180 reader: quoted fields, escaped quotes, CRLF, no dependency. */
-    static List<List<String>> parse(String csv) {
-        List<List<String>> rows = new ArrayList<>();
-        List<String> row = new ArrayList<>();
-        StringBuilder field = new StringBuilder();
-        boolean quoted = false;
-        String text = csv.startsWith("\uFEFF") ? csv.substring(1) : csv;
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (quoted) {
-                if (c == '"') {
-                    if (i + 1 < text.length() && text.charAt(i + 1) == '"') {
-                        field.append('"');
-                        i++;
-                    } else {
-                        quoted = false;
-                    }
-                } else {
-                    field.append(c);
-                }
-            } else if (c == '"') {
-                quoted = true;
-            } else if (c == ',') {
-                row.add(field.toString());
-                field.setLength(0);
-            } else if (c == '\n' || c == '\r') {
-                if (c == '\r' && i + 1 < text.length() && text.charAt(i + 1) == '\n') {
-                    i++;
-                }
-                row.add(field.toString());
-                field.setLength(0);
-                rows.add(row);
-                row = new ArrayList<>();
-            } else {
-                field.append(c);
-            }
-        }
-        if (field.length() > 0 || !row.isEmpty()) {
-            row.add(field.toString());
-            rows.add(row);
-        }
-        return rows;
-    }
-
-    private static String normaliseHeader(String header) {
-        return header == null ? "" : header.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
-    }
-
-    private static Integer parseInteger(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
-        try {
-            return Integer.parseInt(raw.trim().replace(",", ""));
-        } catch (NumberFormatException ex) {
-            return null;
-        }
-    }
-
     private static String upper(String raw) {
-        String value = blankToNull(raw);
+        String value = TransportCsvReader.blankToNull(raw);
         return value == null ? null : value.toUpperCase(Locale.ROOT).replace(' ', '_');
-    }
-
-    private static String blankToNull(String raw) {
-        return raw == null || raw.isBlank() ? null : raw.trim();
     }
 }

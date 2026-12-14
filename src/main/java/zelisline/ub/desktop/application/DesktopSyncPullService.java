@@ -18,6 +18,7 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.server.ResponseStatusException;
 import zelisline.ub.catalog.domain.Category;
 import zelisline.ub.catalog.domain.Item;
@@ -3395,7 +3396,17 @@ public class DesktopSyncPullService {
     }
 
     private static boolean isUnauthorized(Exception e) {
-        return e.getMessage() != null
-            && (e.getMessage().contains("401") || e.getMessage().contains("Unauthorized"));
+        // Structural status beats message matching. A future cloud wording
+        // change must not turn an expired token into a "bad gateway" that
+        // skips the refresh and leaves the till parked on the banner.
+        if (e instanceof RestClientResponseException r) {
+            return r.getStatusCode().value() == 401;
+        }
+        if (e instanceof ResponseStatusException rse) {
+            return rse.getStatusCode().value() == 401;
+        }
+        String message = e.getMessage();
+        return message != null
+            && (message.contains("401") || message.contains("Unauthorized"));
     }
 }

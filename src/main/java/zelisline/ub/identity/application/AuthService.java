@@ -45,6 +45,7 @@ import zelisline.ub.identity.domain.UserSession;
 import zelisline.ub.identity.domain.UserStatus;
 import zelisline.ub.identity.repository.PasswordResetTokenRepository;
 import zelisline.ub.identity.repository.PermissionRepository;
+import zelisline.ub.identity.repository.RoleRepository;
 import zelisline.ub.identity.repository.UserRepository;
 import zelisline.ub.identity.repository.UserSessionRepository;
 import zelisline.ub.platform.application.PlatformAuthSettingsService;
@@ -133,6 +134,10 @@ public class AuthService {
     /** Desktop-only (empty on cloud): online check for a staff member with no local password hash. */
     private final ObjectProvider<zelisline.ub.desktop.application.DesktopCloudCredentialVerifier>
             desktopCloudCredentialVerifier;
+    /** Desktop-only (empty on cloud): repairs the till's online-shop link from a local sign-in. */
+    private final ObjectProvider<zelisline.ub.desktop.application.DesktopCloudSessionRepairService>
+            desktopCloudSessionRepair;
+    private final RoleRepository roleRepository;
 
     @Value("${app.jwt.access-ttl-minutes:60}")
     private long accessTtlMinutes;
@@ -180,6 +185,7 @@ public class AuthService {
                 issueNewSessionWithSession(user, http).tokens(),
                 user.getBusinessId());
         publishLoginEvent(user, http, response, AuditEventTypes.LOGIN_SUCCEEDED, null, null, "password");
+        maybeRepairDesktopCloudSession(user, request.password());
         return response;
     }
 
@@ -229,6 +235,9 @@ public class AuthService {
                 issueNewSessionWithSession(user, http).tokens(),
                 user.getBusinessId());
         publishLoginEvent(user, http, response, AuditEventTypes.LOGIN_SUCCEEDED, null, tillDeviceKey, "pin");
+        // The PIN cannot open the cloud account, but the stored refresh token
+        // may still be usable even when the till's access JWT has lapsed.
+        maybeRepairDesktopCloudSession(user, null);
         return response;
     }
 
@@ -286,6 +295,7 @@ public class AuthService {
                 reissueAccessOnSession(session, user, http),
                 user.getBusinessId());
         publishLoginEvent(user, http, response, AuditEventTypes.LOGIN_SUCCEEDED, null, tillDeviceKey, "pin_unlock");
+        maybeRepairDesktopCloudSession(user, null);
         return response;
     }
 
@@ -395,6 +405,7 @@ public class AuthService {
                 .userAgent(trimToNull(http.getHeader("User-Agent")))
                 .source("web_admin")
                 .build());
+        maybeForgetDesktopCloudSession(principal.userId());
     }
 
     @Transactional
@@ -408,6 +419,7 @@ public class AuthService {
                 .userAgent(trimToNull(http.getHeader("User-Agent")))
                 .source("web_admin")
                 .build());
+        maybeForgetDesktopCloudSession(principal.userId());
     }
 
     /** Always {@code 204} — no tenant user enumeration (§3.3). */
@@ -475,6 +487,7 @@ public class AuthService {
         row.setUsedAt(Instant.now());
         passwordResetTokenRepository.save(row);
         userSessionRepository.revokeAllActiveForUser(user.getId(), Instant.now());
+        maybeForgetDesktopCloudSession(user.getId());
         auditEventPublisher.publish(auditEventBuilder.builder(AuditEventCategory.SECURITY, AuditEventTypes.PASSWORD_RESET_USED, AuditEventSeverity.INFO)
                 .businessId(businessId)
                 .branchId(user.getBranchId())
@@ -500,6 +513,7 @@ public class AuthService {
         user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
         userRepository.save(user);
         userSessionRepository.revokeAllActiveForUser(user.getId(), Instant.now());
+        maybeForgetDesktopCloudSession(user.getId());
         auditEventPublisher.publish(auditEventBuilder.builder(AuditEventCategory.SECURITY, AuditEventTypes.PASSWORD_CHANGED, AuditEventSeverity.INFO)
                 .businessId(principal.businessId())
                 .branchId(principal.branchId())
@@ -997,6 +1011,38 @@ public class AuthService {
             throw invalidCredentials();
         }
         return assigned;
+    }
+
+    /**
+     * Desktop only: a local sign-in is the moment the owner is at the keypad,
+     * so use the stored refresh token (and, on a password sign-in, the same
+     * password) to repair the till's separate online-shop link. Runs off the
+     * login thread; the password is never stored or logged. Absent on cloud.
+     */
+    private void maybeRepairDesktopCloudSession(User user, String password) {
+        var repair = desktopCloudSessionRepair.getIfAvailable();
+        if (repair == null || user == null) {
+            return;
+        }
+        boolean ownerOrAdmin = false;
+        if (user.getRoleId() != null) {
+            ownerOrAdmin = roleRepository.findById(user.getRoleId())
+                .map(role -> IdentityService.OWNER_ROLE_KEY.equalsIgnoreCase(role.getRoleKey())
+                    || IdentityService.ADMIN_ROLE_KEY.equalsIgnoreCase(role.getRoleKey()))
+                .orElse(false);
+        }
+        // Synchronously remember the current local sign-in so the dashboard's
+        // automatic repair can use it without waiting for the async pass. The
+        // password stays in memory only; a PIN sign-in stores no password.
+        repair.rememberLocalLogin(user.getId(), user.getEmail(), password, ownerOrAdmin);
+        repair.repairAfterLocalLogin(user.getId(), user.getEmail(), password, ownerOrAdmin);
+    }
+
+    private void maybeForgetDesktopCloudSession(String userId) {
+        var repair = desktopCloudSessionRepair.getIfAvailable();
+        if (repair != null && userId != null) {
+            repair.forgetLocalLogin(userId);
+        }
     }
 
     private ResponseStatusException invalidCredentials() {

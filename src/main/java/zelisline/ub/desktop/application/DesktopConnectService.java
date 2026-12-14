@@ -302,13 +302,20 @@ public class DesktopConnectService {
                 .filter(java.util.Objects::nonNull)
                 .filter(id -> !id.isBlank())
                 .toList();
-        cloudSyncSession.persist(
-            origin,
-            cloudBusinessId,
-            login.accessToken(),
-            refreshToken,
-            login.user() == null ? null : login.user().id(),
-            staffIds
+        cloudSyncSession.replaceSession(
+            new CloudSyncSession.Session(
+                origin,
+                cloudBusinessId,
+                login.accessToken(),
+                refreshToken,
+                login.user() == null ? null : login.user().id(),
+                staffIds,
+                null,
+                null,
+                null,
+                null,
+                null
+            )
         );
 
         // 5. Product photos are downloaded in the background after the session
@@ -424,7 +431,7 @@ public class DesktopConnectService {
                 "Signed in, but the online shop did not return a lasting session — try again"
             );
         }
-        cloudSyncSession.persist(
+        cloudSyncSession.replaceSession(
             new CloudSyncSession.Session(
                 origin,
                 cloudBusinessId,

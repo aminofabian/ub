@@ -40,6 +40,9 @@ class DesktopLicenseReadOnlyFilterTest {
         assertTrue(
             DesktopLicenseReadOnlyFilter.isWriteWhitelisted("/api/v1/desktop/reconnect/refresh")
         );
+        assertTrue(
+            DesktopLicenseReadOnlyFilter.isWriteWhitelisted("/api/v1/desktop/reconnect/auto")
+        );
     }
 
     @Test
@@ -74,6 +77,7 @@ class DesktopLicenseReadOnlyFilterTest {
         assertTrue(filter.shouldNotFilter(request("POST", "/api/v1/desktop/connect")));
         assertTrue(filter.shouldNotFilter(request("POST", "/api/v1/desktop/reconnect")));
         assertTrue(filter.shouldNotFilter(request("POST", "/api/v1/desktop/reconnect/refresh")));
+        assertTrue(filter.shouldNotFilter(request("POST", "/api/v1/desktop/reconnect/auto")));
     }
 
     @Test

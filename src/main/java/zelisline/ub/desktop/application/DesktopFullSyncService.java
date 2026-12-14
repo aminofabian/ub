@@ -1,5 +1,6 @@
 package zelisline.ub.desktop.application;
 
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import lombok.RequiredArgsConstructor;
@@ -32,6 +33,7 @@ public class DesktopFullSyncService {
     private final DesktopMessagePullService messagePullService;
     private final DesktopAuditPushService auditPushService;
     private final DesktopSyncProgressService syncProgress;
+    private final RestClient.Builder restClientBuilder;
 
     /** Guards against overlapping start races before the progress phase flips. */
     private final AtomicBoolean startGate = new AtomicBoolean(false);
@@ -87,7 +89,7 @@ public class DesktopFullSyncService {
                 return;
             }
             try {
-                RestClient client = RestClient.builder().baseUrl(session.origin().trim()).build();
+                RestClient client = restClientBuilder.baseUrl(session.origin().trim()).build();
                 cloudSyncSession.refresh(client, session).ifPresentOrElse(
                     refreshed -> log.info("[DesktopSync] refreshed online-shop session"),
                     () -> log.warn(
@@ -98,6 +100,22 @@ public class DesktopFullSyncService {
             } catch (Exception e) {
                 log.debug("[DesktopSync] session refresh skipped: {}", e.getMessage());
             }
+        });
+    }
+
+    /**
+     * Refresh only when the access JWT is close to expiring, so the frequent
+     * 2-minute flush does not exchange the refresh token on every tick.
+     */
+    public void ensureFreshSessionQuietly() {
+        cloudSyncSession.load().ifPresent(session -> {
+            if (session.origin() == null || session.origin().isBlank()) {
+                return;
+            }
+            if (cloudSyncSession.isAccessTokenUsable(session, Duration.ofMinutes(10))) {
+                return;
+            }
+            refreshSessionQuietly();
         });
     }
 
@@ -120,8 +138,14 @@ public class DesktopFullSyncService {
             // Each stream is isolated so one failure doesn't skip the rest
             // (WP-6): a wedged sales ingest no longer blocks supplies,
             // confirmations or messages.
-            DesktopSyncPullService.PullResult pull = stream(
-                "master-data", syncPullService::pullMasterData, null);
+            DesktopSyncPullService.PullResult pull = null;
+            String masterDataError = null;
+            try {
+                pull = syncPullService.pullMasterData();
+            } catch (Exception e) {
+                masterDataError = e.getMessage();
+                log.warn("[DesktopSync] full sync: master-data failed: {}", masterDataError);
+            }
             int pulled = streamCount("cloud sales", syncPullService::pullCloudSales);
             int suppliesPulled = streamCount("supplies", syncPullService::pullSupplies);
             int ordersPulled = streamCount("web orders", syncPullService::pullWebOrders);
@@ -137,8 +161,7 @@ public class DesktopFullSyncService {
                 new DesktopMessagePullService.MessagePullResult(0, 0));
 
             if (pull == null) {
-                syncProgress.failed(
-                    "Master data could not be refreshed — check the online-shop connection.");
+                syncProgress.failed(masterDataFailureMessage(masterDataError));
                 return;
             }
 
@@ -187,5 +210,26 @@ public class DesktopFullSyncService {
             log.warn("[DesktopSync] full sync: {} failed: {}", label, e.getMessage());
             return fallback;
         }
+    }
+
+    /** Safe, actionable wording for the master-data failure shown in Settings. */
+    private static String masterDataFailureMessage(String detail) {
+        String generic = "Master data could not be refreshed — check the online-shop connection.";
+        if (detail == null || detail.isBlank()) {
+            return generic;
+        }
+        if (zelisline.ub.pharmacy.application.DesktopTillPolicy.REFUSAL_MESSAGE.equals(detail)) {
+            return detail;
+        }
+        String lower = detail.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("session has expired")
+                || lower.contains("401")
+                || lower.contains("unauthorized")) {
+            return "The online-shop sign-in has expired — open Settings → Desktop → Reconnect.";
+        }
+        if (lower.contains("could not download shop data")) {
+            return "Could not download the shop data from the online shop — check the internet connection and try Sync now.";
+        }
+        return generic;
     }
 }

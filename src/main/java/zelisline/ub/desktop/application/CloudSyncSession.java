@@ -7,8 +7,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
@@ -20,7 +22,9 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 import zelisline.ub.identity.api.dto.LoginResponse;
 import zelisline.ub.identity.api.dto.RefreshRequest;
 import zelisline.ub.identity.application.RefreshTokenCookieSupport;
@@ -57,6 +61,13 @@ public class CloudSyncSession {
      * drop a rotated token or regress a cursor.
      */
     private final Object lock = new Object();
+
+    /**
+     * Serializes token exchanges. The file {@link #lock} protects read-merge-write;
+     * this one makes sure two 401s on the same stale access token cannot both
+     * spend the refresh token (and each invalidate the other's new access JWT).
+     */
+    private final Object refreshLock = new Object();
 
     @Value("${APP_DATA:${user.home}/.palmart}")
     private String appData;
@@ -134,6 +145,43 @@ public class CloudSyncSession {
             session.lastWebOrdersPullAt(),
             session.lastCustomersPullAt()
         );
+    }
+
+    /**
+     * Replace the online-shop identity/tokens after a connect or reconnect while
+     * keeping the freshest cursors and staff mapping already on disk. This is a
+     * fresh login, so its tokens win over an in-flight refresh (the refresh's
+     * post-check sees the token changed and discards its result).
+     */
+    public void replaceSession(Session incoming) {
+        synchronized (lock) {
+            synchronized (this) {
+                Session base = load().orElse(null);
+                Session next = incoming;
+                if (base != null && sameLink(base, incoming)) {
+                    next = new Session(
+                        incoming.origin(),
+                        incoming.cloudBusinessId(),
+                        incoming.accessToken(),
+                        incoming.refreshToken(),
+                        incoming.ownerUserId(),
+                        base.staffIds(),
+                        base.lastSalesPullAt(),
+                        base.lastMessagesPullAt(),
+                        base.lastSuppliesPullAt(),
+                        base.lastWebOrdersPullAt(),
+                        base.lastCustomersPullAt()
+                    );
+                }
+                persist(next);
+            }
+        }
+    }
+
+    private static boolean sameLink(Session a, Session b) {
+        return a != null && b != null
+            && java.util.Objects.equals(a.origin(), b.origin())
+            && java.util.Objects.equals(a.cloudBusinessId(), b.cloudBusinessId());
     }
 
     /** Re-persist the session with a fresh staff id list (after a pull). */
@@ -341,63 +389,160 @@ public class CloudSyncSession {
         }
     }
 
+    public enum RefreshFailure {
+        NONE,
+        NO_REFRESH_TOKEN,
+        UNAUTHORIZED,
+        UNREACHABLE,
+        OTHER
+    }
+
+    public record RefreshOutcome(Optional<Session> session, RefreshFailure failure) {
+        /** The cloud explicitly rejected (or we had no) refresh credential. */
+        public boolean rejected() {
+            return failure == RefreshFailure.UNAUTHORIZED || failure == RefreshFailure.NO_REFRESH_TOKEN;
+        }
+    }
+
     /**
      * Exchange the stored refresh token for a fresh access/refresh pair.
      * Returns an empty session when there is no refresh token or the cloud
      * rejects it (the owner must reconnect).
      */
     public Optional<Session> refresh(RestClient client, Session current) {
-        if (current.refreshToken() == null || current.refreshToken().isBlank()) {
-            return Optional.empty();
+        return refreshChecked(client, current).session();
+    }
+
+    /**
+     * Same exchange, with the reason a failure happened. Callers that may have
+     * a way to re-authenticate (the local owner sign-in) must only do so when
+     * {@link RefreshOutcome#rejected()} — never on an unreachable cloud, where
+     * a password attempt would just queue failed-login counters.
+     */
+    public RefreshOutcome refreshChecked(RestClient client, Session current) {
+        if (current == null) {
+            return new RefreshOutcome(Optional.empty(), RefreshFailure.OTHER);
+        }
+        synchronized (refreshLock) {
+            Session base;
+            synchronized (lock) {
+                base = load().orElse(current);
+                if (!sameLink(base, current)) {
+                    log.warn("[CloudSync] refusing to refresh a stale link ({} -> {})",
+                        current.origin(), base.origin());
+                    return new RefreshOutcome(Optional.empty(), RefreshFailure.OTHER);
+                }
+                if (base.refreshToken() == null || base.refreshToken().isBlank()) {
+                    return new RefreshOutcome(Optional.empty(), RefreshFailure.NO_REFRESH_TOKEN);
+                }
+                // Another thread already exchanged this exact stale token while
+                // we were arriving here. Use its fresh session instead of
+                // rotating again and invalidating its access JWT.
+                if (!java.util.Objects.equals(base.accessToken(), current.accessToken())
+                        && isAccessTokenUsable(base, Duration.ofSeconds(60))) {
+                    return new RefreshOutcome(Optional.of(base), RefreshFailure.NONE);
+                }
+            }
+            try {
+                // Platform apex hosts (palmart.co.ke, kiosk.zelisline.com) need the
+                // X-Tenant-Id header to route the refresh to the right tenant. The
+                // refresh token is sent in the body; when cookie-mode auth is on,
+                // the response rotates it via the httpOnly `ub.refresh` cookie.
+                ResponseEntity<LoginResponse> response = client
+                    .post()
+                    .uri("/api/v1/auth/refresh")
+                    .header("X-Tenant-Id", base.cloudBusinessId())
+                    .header("X-Kiosk-Client", "native")
+                    .header(SessionClientHeaders.SESSION_KIND_HEADER, SessionClientHeaders.DESKTOP_TILL)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(new RefreshRequest(base.refreshToken()))
+                    .retrieve()
+                    .toEntity(LoginResponse.class);
+                LoginResponse resp = response.getBody();
+                if (resp == null || resp.accessToken() == null || resp.accessToken().isBlank()) {
+                    return new RefreshOutcome(Optional.empty(), RefreshFailure.OTHER);
+                }
+                String refreshToken = resp.refreshToken();
+                if (refreshToken == null || refreshToken.isBlank()) {
+                    refreshToken = extractRefreshCookie(response.getHeaders());
+                }
+                if (refreshToken == null || refreshToken.isBlank()) {
+                    refreshToken = base.refreshToken();
+                }
+                synchronized (lock) {
+                    synchronized (this) {
+                        Session latest = load().orElse(base);
+                        if (!sameLink(latest, base)) {
+                            return new RefreshOutcome(Optional.empty(), RefreshFailure.OTHER);
+                        }
+                        boolean tokensChanged =
+                            !java.util.Objects.equals(latest.accessToken(), base.accessToken())
+                            || !java.util.Objects.equals(latest.refreshToken(), base.refreshToken());
+                        if (tokensChanged) {
+                            // A reconnect or another refresh won while this
+                            // exchange was in flight. Never overwrite it.
+                            return isAccessTokenUsable(latest, Duration.ofSeconds(60))
+                                ? new RefreshOutcome(Optional.of(latest), RefreshFailure.NONE)
+                                : new RefreshOutcome(Optional.empty(), RefreshFailure.OTHER);
+                        }
+                        // Cursors/staff may have advanced meanwhile: merge the
+                        // tokens onto the freshest session, not the snapshot.
+                        Session next = new Session(
+                            latest.origin(),
+                            latest.cloudBusinessId(),
+                            resp.accessToken(),
+                            refreshToken,
+                            latest.ownerUserId(),
+                            latest.staffIds(),
+                            latest.lastSalesPullAt(),
+                            latest.lastMessagesPullAt(),
+                            latest.lastSuppliesPullAt(),
+                            latest.lastWebOrdersPullAt(),
+                            latest.lastCustomersPullAt()
+                        );
+                        persist(next);
+                        log.info("[CloudSync] refreshed cloud session for {}", latest.origin());
+                        return new RefreshOutcome(Optional.of(next), RefreshFailure.NONE);
+                    }
+                }
+            } catch (RestClientResponseException e) {
+                int status = e.getStatusCode().value();
+                RefreshFailure failure = status == 401
+                    ? RefreshFailure.UNAUTHORIZED
+                    : RefreshFailure.OTHER;
+                log.warn("[CloudSync] token refresh got HTTP {} for {}", status, base.origin());
+                return new RefreshOutcome(Optional.empty(), failure);
+            } catch (ResourceAccessException e) {
+                log.warn("[CloudSync] token refresh could not reach {}: {}",
+                    base.origin(), e.getMessage());
+                return new RefreshOutcome(Optional.empty(), RefreshFailure.UNREACHABLE);
+            } catch (Exception e) {
+                log.warn("[CloudSync] token refresh failed: {}", e.getMessage());
+                return new RefreshOutcome(Optional.empty(), RefreshFailure.OTHER);
+            }
+        }
+    }
+
+    /**
+     * True when the access JWT still has at least {@code minValidity} left.
+     * An opaque/malformed token answers false so callers refresh it.
+     */
+    public boolean isAccessTokenUsable(Session session, Duration minValidity) {
+        if (session == null || session.accessToken() == null || session.accessToken().isBlank()) {
+            return false;
+        }
+        String[] parts = session.accessToken().split("\\.");
+        if (parts.length < 2) {
+            return false;
         }
         try {
-            // Platform apex hosts (palmart.co.ke, kiosk.zelisline.com) need the
-            // X-Tenant-Id header to route the refresh to the right tenant. The
-            // refresh token is sent in the body; when cookie-mode auth is on,
-            // the response rotates it via the httpOnly `ub.refresh` cookie.
-            ResponseEntity<LoginResponse> response = client
-                .post()
-                .uri("/api/v1/auth/refresh")
-                .header("X-Tenant-Id", current.cloudBusinessId())
-                .header("X-Kiosk-Client", "native")
-                .header(SessionClientHeaders.SESSION_KIND_HEADER, SessionClientHeaders.DESKTOP_TILL)
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(new RefreshRequest(current.refreshToken()))
-                .retrieve()
-                .toEntity(LoginResponse.class);
-            LoginResponse resp = response.getBody();
-            if (resp == null || resp.accessToken() == null || resp.accessToken().isBlank()) {
-                return Optional.empty();
-            }
-            String refreshToken = resp.refreshToken();
-            if (refreshToken == null || refreshToken.isBlank()) {
-                refreshToken = extractRefreshCookie(response.getHeaders());
-            }
-            if (refreshToken == null || refreshToken.isBlank()) {
-                refreshToken = current.refreshToken();
-            }
-            // Base on the freshest stored session so a cursor advanced by the
-            // scheduled flush meanwhile is not dropped by this token rotation.
-            Session base = load().orElse(current);
-            Session next = new Session(
-                base.origin(),
-                base.cloudBusinessId(),
-                resp.accessToken(),
-                refreshToken,
-                base.ownerUserId(),
-                base.staffIds(),
-                base.lastSalesPullAt(),
-                base.lastMessagesPullAt(),
-                base.lastSuppliesPullAt(),
-                base.lastWebOrdersPullAt(),
-                base.lastCustomersPullAt()
-            );
-            persist(next);
-            log.info("[CloudSync] refreshed cloud session for {}", current.origin());
-            return Optional.of(next);
+            byte[] payload = Base64.getUrlDecoder().decode(parts[1]);
+            JsonNode node = objectMapper.readTree(payload);
+            long exp = node.path("exp").asLong(0L);
+            return exp > 0
+                && Instant.now().plus(minValidity).isBefore(Instant.ofEpochSecond(exp));
         } catch (Exception e) {
-            log.warn("[CloudSync] token refresh failed: {}", e.getMessage());
-            return Optional.empty();
+            return false;
         }
     }
 

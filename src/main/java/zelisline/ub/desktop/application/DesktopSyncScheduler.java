@@ -78,6 +78,10 @@ public class DesktopSyncScheduler {
             fixedDelayString = "${app.desktop.sync.retry-interval-ms:120000}",
             initialDelayString = "${app.desktop.sync.retry-initial-delay-ms:15000}")
     public void scheduledFlush() {
+        // Keep the access JWT fresh proactively. Without this the first 401s
+        // after it expires arrive on several streams at once; the single-flight
+        // refresh makes that safe, but avoiding the storm is better.
+        fullSyncService.ensureFreshSessionQuietly();
         flush("scheduled");
     }
 
@@ -139,7 +143,7 @@ public class DesktopSyncScheduler {
         if (cloudSyncSession.load().isEmpty()) {
             return false;
         }
-        fullSyncService.refreshSessionQuietly();
+        fullSyncService.ensureFreshSessionQuietly();
         flush(reason);
         return true;
     }

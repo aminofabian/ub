@@ -16,6 +16,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.util.UriComponentsBuilder;
 
@@ -355,6 +356,12 @@ public class DesktopCustomerMovementSyncService {
     }
 
     private static boolean isUnauthorized(Exception e) {
+        if (e instanceof RestClientResponseException r) {
+            return r.getStatusCode().value() == 401;
+        }
+        if (e instanceof ResponseStatusException rse) {
+            return rse.getStatusCode().value() == 401;
+        }
         return e.getMessage() != null
                 && (e.getMessage().contains("401") || e.getMessage().contains("Unauthorized"));
     }

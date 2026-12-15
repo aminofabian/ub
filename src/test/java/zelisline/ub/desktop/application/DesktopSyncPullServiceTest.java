@@ -1241,7 +1241,9 @@ class DesktopSyncPullServiceTest {
         assertTrue(applied);
         assertEquals(0, item.getCurrentStock().compareTo(new BigDecimal("8")));
         verify(stockMovementRepository).save(argThat((StockMovement sm) ->
-            "mv-1".equals(sm.getId()) && "From cloud (desktop sync)".equals(sm.getNotes())));
+            "mv-1".equals(sm.getId())
+                && "From cloud (desktop sync)".equals(sm.getNotes())
+                && sm.getCloudSyncedAt() != null));
     }
 
     @Test

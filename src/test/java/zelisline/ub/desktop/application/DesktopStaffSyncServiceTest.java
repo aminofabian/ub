@@ -29,7 +29,9 @@ import zelisline.ub.audit.domain.AuditEventSeverity;
 import zelisline.ub.desktop.api.dto.MasterDataSnapshot;
 import zelisline.ub.identity.domain.Role;
 import zelisline.ub.identity.domain.User;
+import zelisline.ub.identity.domain.UserItemType;
 import zelisline.ub.identity.repository.RoleRepository;
+import zelisline.ub.identity.repository.UserItemTypeRepository;
 import zelisline.ub.identity.repository.UserRepository;
 
 /**
@@ -42,6 +44,8 @@ class DesktopStaffSyncServiceTest {
 
     private final UserRepository userRepository = mock(UserRepository.class);
     private final RoleRepository roleRepository = mock(RoleRepository.class);
+    private final UserItemTypeRepository userItemTypeRepository =
+        mock(UserItemTypeRepository.class);
     private final AuditEventPublisher auditEventPublisher = mock(AuditEventPublisher.class);
 
     private DesktopStaffSyncService service;
@@ -55,6 +59,7 @@ class DesktopStaffSyncServiceTest {
         service = new DesktopStaffSyncService(
             userRepository,
             roleRepository,
+            userItemTypeRepository,
             mock(PasswordEncoder.class),
             auditEventPublisher,
             new AuditEventBuilder(new ObjectMapper()));
@@ -63,7 +68,7 @@ class DesktopStaffSyncServiceTest {
     private static MasterDataSnapshot.StaffData cloudStaff(String passwordHash, String pinHash) {
         return new MasterDataSnapshot.StaffData(
             "u1", null, "Asha", "asha@shop.test", null, "ACTIVE", "cashier",
-            passwordHash, pinHash);
+            passwordHash, pinHash, List.of());
     }
 
     private static User localUser() {
@@ -90,7 +95,7 @@ class DesktopStaffSyncServiceTest {
         user.setPinEnc("local-cipher"); // marker: PIN was set on this install
         when(userRepository.findById("u1")).thenReturn(Optional.of(user));
 
-        service.upsertStaff("biz-1", List.of(cloudStaff("cloud-pass", "cloud-pin")), Set.of());
+        service.upsertStaff("biz-1", List.of(cloudStaff("cloud-pass", "cloud-pin")), Set.of(), Set.of());
 
         assertThat(user.getPinHash()).isEqualTo("local-pin");
         assertThat(user.getPinEnc()).isEqualTo("local-cipher");
@@ -105,7 +110,7 @@ class DesktopStaffSyncServiceTest {
         user.setPinEnc(null); // mirrored (or never set locally)
         when(userRepository.findById("u1")).thenReturn(Optional.of(user));
 
-        service.upsertStaff("biz-1", List.of(cloudStaff("cloud-pass", "cloud-pin")), Set.of());
+        service.upsertStaff("biz-1", List.of(cloudStaff("cloud-pass", "cloud-pin")), Set.of(), Set.of());
 
         assertThat(user.getPinHash()).isEqualTo("cloud-pin");
         assertThat(user.getPinEnc()).isNull();
@@ -122,7 +127,7 @@ class DesktopStaffSyncServiceTest {
         user.setPinEnc("local-cipher");
         when(userRepository.findById("u1")).thenReturn(Optional.of(user));
 
-        service.upsertStaff("biz-1", List.of(cloudStaff("cloud-pass", "cloud-pin")), Set.of());
+        service.upsertStaff("biz-1", List.of(cloudStaff("cloud-pass", "cloud-pin")), Set.of(), Set.of());
 
         ArgumentCaptor<AuditEventPayload> audit =
             ArgumentCaptor.forClass(AuditEventPayload.class);
@@ -158,7 +163,7 @@ class DesktopStaffSyncServiceTest {
         user.setPinEnc("local-cipher");
         when(userRepository.findById("u1")).thenReturn(Optional.of(user));
 
-        service.upsertStaff("biz-1", List.of(cloudStaff("cloud-pass", "shared-pin")), Set.of());
+        service.upsertStaff("biz-1", List.of(cloudStaff("cloud-pass", "shared-pin")), Set.of(), Set.of());
 
         AuditEventPayload audit = captureSingleAudit();
         assertThat(audit.eventType()).isEqualTo(AuditEventTypes.STAFF_PASSWORD_OVERRIDDEN);
@@ -175,12 +180,44 @@ class DesktopStaffSyncServiceTest {
         when(userRepository.findById("u1")).thenReturn(Optional.of(user));
 
         List<MasterDataSnapshot.StaffData> staff = List.of(cloudStaff("cloud-pass", "cloud-pin"));
-        service.upsertStaff("biz-1", staff, Set.of());
-        service.upsertStaff("biz-1", staff, Set.of());
+        service.upsertStaff("biz-1", staff, Set.of(), Set.of());
+        service.upsertStaff("biz-1", staff, Set.of(), Set.of());
 
         AuditEventPayload audit = captureSingleAudit();
         assertThat(audit.eventType()).isEqualTo(AuditEventTypes.STAFF_PIN_KEPT_LOCAL);
         assertThat(audit.severity()).isEqualTo(AuditEventSeverity.WARN);
         assertThat(audit.metadata()).contains("\"authority\":\"till\"");
+    }
+
+    @Test
+    void departmentAssignmentsAreMirroredAndUnknownIdsAreDropped() {
+        User user = localUser();
+        when(userRepository.findById("u1")).thenReturn(Optional.of(user));
+        MasterDataSnapshot.StaffData staff = new MasterDataSnapshot.StaffData(
+            "u1", null, "Asha", "asha@shop.test", null, "ACTIVE", "grocery_clerk",
+            "cloud-pass", "cloud-pin",
+            List.of("dept-grocery", "dept-retired", "dept-grocery"));
+
+        service.upsertStaff("biz-1", List.of(staff), Set.of(), Set.of("dept-grocery"));
+
+        verify(userItemTypeRepository).deleteAllByUserId("u1");
+        ArgumentCaptor<UserItemType> rows = ArgumentCaptor.forClass(UserItemType.class);
+        verify(userItemTypeRepository).save(rows.capture());
+        assertThat(rows.getValue().getId().getUserId()).isEqualTo("u1");
+        assertThat(rows.getValue().getId().getItemTypeId()).isEqualTo("dept-grocery");
+    }
+
+    @Test
+    void aMissingDepartmentListDoesNotClearLocalAssignments() {
+        User user = localUser();
+        when(userRepository.findById("u1")).thenReturn(Optional.of(user));
+        MasterDataSnapshot.StaffData staff = new MasterDataSnapshot.StaffData(
+            "u1", null, "Asha", "asha@shop.test", null, "ACTIVE", "grocery_clerk",
+            "cloud-pass", "cloud-pin", null);
+
+        service.upsertStaff("biz-1", List.of(staff), Set.of(), Set.of("dept-grocery"));
+
+        verify(userItemTypeRepository, never()).deleteAllByUserId(any());
+        verify(userItemTypeRepository, never()).save(any());
     }
 }

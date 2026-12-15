@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -2644,7 +2645,13 @@ public class DesktopSyncPullService {
             : snapshot.branches().stream()
                 .map(MasterDataSnapshot.BranchData::id)
                 .collect(java.util.stream.Collectors.toSet());
-        int staffCount = staffSyncService.upsertStaff(localId, staff, validBranchIds);
+        java.util.Set<String> validItemTypeIds = snapshot.itemTypes() == null
+            ? java.util.Set.of()
+            : snapshot.itemTypes().stream()
+                .map(MasterDataSnapshot.ItemTypeData::id)
+                .collect(java.util.stream.Collectors.toSet());
+        int staffCount = staffSyncService.upsertStaff(
+            localId, staff, validBranchIds, validItemTypeIds);
         // Clean up any buyer (storefront customer) rows a pre-fix sync already
         // mirrored — they are not till staff.
         staffSyncService.removeBuyerStaff(localId);
@@ -3223,6 +3230,8 @@ public class DesktopSyncPullService {
         mirror.setReferenceId(m.referenceId());
         mirror.setQuantityDelta(m.quantityDelta() == null ? BigDecimal.ZERO : m.quantityDelta());
         mirror.setNotes("From cloud (desktop sync)");
+        // Cloud-origin movements must never travel back up as local actions.
+        mirror.setCloudSyncedAt(Instant.now());
         stockMovementRepository.save(mirror);
         return true;
     }

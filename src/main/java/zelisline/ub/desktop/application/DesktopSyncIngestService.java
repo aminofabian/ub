@@ -1,5 +1,6 @@
 package zelisline.ub.desktop.application;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -10,6 +11,7 @@ import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -20,6 +22,10 @@ import zelisline.ub.audit.domain.AuditEventSeverity;
 import zelisline.ub.audit.repository.AuditEventRepository;
 import zelisline.ub.desktop.api.dto.AuditEventPushAck;
 import zelisline.ub.desktop.api.dto.AuditEventPushRequest;
+import zelisline.ub.desktop.api.dto.InventoryMovementPushAck;
+import zelisline.ub.desktop.api.dto.InventoryMovementPushRequest;
+import zelisline.ub.desktop.api.dto.OrderPadSyncAck;
+import zelisline.ub.desktop.api.dto.OrderPadSyncSnapshot;
 import zelisline.ub.desktop.api.dto.ShiftSyncAck;
 import zelisline.ub.desktop.api.dto.ShiftSyncRequest;
 import zelisline.ub.desktop.api.dto.StockReconcileSnapshot;
@@ -33,7 +39,13 @@ import zelisline.ub.credits.domain.CustomerPhone;
 import zelisline.ub.credits.repository.CreditAccountRepository;
 import zelisline.ub.credits.repository.CustomerPhoneRepository;
 import zelisline.ub.credits.repository.CustomerRepository;
+import zelisline.ub.catalog.domain.Item;
 import zelisline.ub.catalog.repository.ItemRepository;
+import zelisline.ub.identity.repository.UserRepository;
+import zelisline.ub.inventory.domain.OrderPadItem;
+import zelisline.ub.inventory.repository.OrderPadItemRepository;
+import zelisline.ub.tenancy.domain.Branch;
+import zelisline.ub.tenancy.repository.BranchRepository;
 import zelisline.ub.platform.realtime.RealtimeBridge;
 import zelisline.ub.sales.application.SaleTaxService;
 import zelisline.ub.sales.domain.Sale;
@@ -102,6 +114,9 @@ public class DesktopSyncIngestService {
     private final SupplierInvoiceRepository supplierInvoiceRepository;
     private final SupplierInvoiceLineRepository supplierInvoiceLineRepository;
     private final ItemRepository itemRepository;
+    private final OrderPadItemRepository orderPadItemRepository;
+    private final UserRepository userRepository;
+    private final BranchRepository branchRepository;
     private final StockMovementRepository stockMovementRepository;
     private final WebOrderFulfillmentService webOrderFulfillmentService;
     private final ApplicationEventPublisher eventPublisher;
@@ -252,6 +267,176 @@ public class DesktopSyncIngestService {
         }
         log.info("[DesktopSync] stock reconcile from till: {} item(s) adjusted", changed);
         return changed;
+    }
+
+    /**
+     * Adopt standalone stock actions the till recorded after the stock
+     * baseline: stock-level edits, stock-take results and spoilage/wastage.
+     * The till keeps the movement id; saving it here under the same id makes
+     * the cloud's movement replay idempotent and keeps the originating till
+     * from applying its own action a second time. Only item-level stock is
+     * moved; batch layers and stock-take sessions remain a separate follow-up.
+     */
+    @Transactional
+    public InventoryMovementPushAck ingestInventoryMovements(
+            String businessId,
+            InventoryMovementPushRequest request) {
+        if (request == null || request.movements() == null || request.movements().isEmpty()) {
+            throw new ResponseStatusException(
+                HttpStatus.BAD_REQUEST,
+                "Batch is empty — provide at least one stock movement"
+            );
+        }
+        List<String> accepted = new ArrayList<>();
+        List<String> rejected = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (InventoryMovementPushRequest.StockAction m : request.movements()) {
+            if (m == null || m.id() == null || m.id().isBlank()) {
+                rejected.add(m == null ? "" : String.valueOf(m.id()));
+                continue;
+            }
+            if (!seen.add(m.id())) {
+                rejected.add(m.id());
+                continue;
+            }
+            if (!DesktopStockActionRules.canPush(m.referenceType())
+                    || m.quantityDelta() == null) {
+                rejected.add(m.id());
+                continue;
+            }
+            var existing = stockMovementRepository.findById(m.id());
+            if (existing.isPresent()) {
+                if (businessId.equals(existing.get().getBusinessId())) {
+                    accepted.add(m.id());
+                } else {
+                    rejected.add(m.id());
+                }
+                continue;
+            }
+            Item item = itemRepository
+                .findByIdAndBusinessIdAndDeletedAtIsNull(m.itemId(), businessId)
+                .orElse(null);
+            if (item == null) {
+                rejected.add(m.id());
+                continue;
+            }
+            Branch branch = branchRepository
+                .findByIdAndBusinessIdAndDeletedAtIsNull(m.branchId(), businessId)
+                .orElse(null);
+            if (branch == null) {
+                rejected.add(m.id());
+                continue;
+            }
+
+            BigDecimal base = item.getCurrentStock() == null
+                ? BigDecimal.ZERO
+                : item.getCurrentStock();
+            item.setCurrentStock(base.add(m.quantityDelta()));
+            itemRepository.save(item);
+
+            StockMovement sm = new StockMovement();
+            sm.setId(m.id());
+            sm.setBusinessId(businessId);
+            sm.setBranchId(m.branchId());
+            sm.setItemId(m.itemId());
+            sm.setBatchId(null);
+            sm.setMovementType(m.movementType());
+            sm.setReferenceType(m.referenceType());
+            sm.setReferenceId(m.referenceId());
+            sm.setQuantityDelta(m.quantityDelta());
+            sm.setUnitCost(m.unitCost());
+            sm.setReason(m.reason());
+            sm.setWastageReason(m.wastageReason());
+            sm.setNotes(m.notes() == null || m.notes().isBlank()
+                ? "Standalone stock action from till (desktop sync)"
+                : m.notes());
+            stockMovementRepository.save(sm);
+            accepted.add(m.id());
+            eventPublisher.publishEvent(new RealtimeBridge.StockAdjustedEvent(
+                businessId,
+                m.branchId(),
+                m.itemId(),
+                item.getName(),
+                m.movementType(),
+                m.quantityDelta()
+            ));
+        }
+        return new InventoryMovementPushAck(accepted, rejected);
+    }
+
+    /**
+     * Adopt order-pad lines created, edited or tombstoned on the till. The till
+     * keeps the row id; the upsert is last-writer-wins, and rejected rows stay
+     * local for retry. A missing branch, user or linked item is rejected rather
+     * than pointed at the wrong record.
+     */
+    @Transactional
+    public OrderPadSyncAck ingestOrderPad(String businessId, OrderPadSyncSnapshot request) {
+        if (request == null || request.items() == null || request.items().isEmpty()) {
+            throw new ResponseStatusException(
+                HttpStatus.BAD_REQUEST,
+                "Batch is empty — provide at least one order-pad line"
+            );
+        }
+        List<String> accepted = new ArrayList<>();
+        List<String> rejected = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (OrderPadSyncSnapshot.OrderPadData d : request.items()) {
+            if (d == null || d.id() == null || d.id().isBlank()) {
+                rejected.add(d == null ? "" : String.valueOf(d.id()));
+                continue;
+            }
+            if (!seen.add(d.id())) {
+                rejected.add(d.id());
+                continue;
+            }
+            if (d.quantity() != null && d.quantity().signum() <= 0) {
+                rejected.add(d.id());
+                continue;
+            }
+            if (branchRepository.findByIdAndBusinessIdAndDeletedAtIsNull(d.branchId(), businessId).isEmpty()) {
+                rejected.add(d.id());
+                continue;
+            }
+            if (userRepository.findByIdAndBusinessIdAndDeletedAtIsNull(d.createdBy(), businessId).isEmpty()) {
+                rejected.add(d.id());
+                continue;
+            }
+            if (d.orderedBy() != null && !d.orderedBy().isBlank()
+                    && userRepository.findByIdAndBusinessIdAndDeletedAtIsNull(d.orderedBy(), businessId).isEmpty()) {
+                rejected.add(d.id());
+                continue;
+            }
+            if (d.itemId() != null && !d.itemId().isBlank()
+                    && itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull(d.itemId(), businessId).isEmpty()) {
+                rejected.add(d.id());
+                continue;
+            }
+            OrderPadItem row = orderPadItemRepository.findById(d.id()).orElse(null);
+            if (row != null && !businessId.equals(row.getBusinessId())) {
+                rejected.add(d.id());
+                continue;
+            }
+            if (row == null) {
+                row = new OrderPadItem();
+                row.setId(d.id());
+                row.setBusinessId(businessId);
+                row.setCreatedAt(d.createdAt() == null ? Instant.now() : d.createdAt());
+            }
+            row.setBranchId(d.branchId());
+            row.setItemId(d.itemId() == null || d.itemId().isBlank() ? null : d.itemId());
+            row.setItemName(d.itemName().trim());
+            row.setQuantity(d.quantity());
+            row.setNote(d.note());
+            row.setOrdered(d.ordered());
+            row.setOrderedBy(d.ordered() && d.orderedBy() != null && !d.orderedBy().isBlank() ? d.orderedBy() : null);
+            row.setOrderedAt(d.ordered() ? d.orderedAt() : null);
+            row.setCreatedBy(d.createdBy());
+            row.setDeletedAt(d.deletedAt());
+            orderPadItemRepository.save(row);
+            accepted.add(d.id());
+        }
+        return new OrderPadSyncAck(accepted, rejected);
     }
 
     private void upsertCustomer(String businessId, ShiftSyncRequest.CustomerData data, boolean movementMode) {

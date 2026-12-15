@@ -140,7 +140,8 @@ public record MasterDataSnapshot(
             String status,
             String roleKey,
             String passwordHash,
-            String pinHash
+            String pinHash,
+            List<String> itemTypeIds
     ) {}
 
     /**

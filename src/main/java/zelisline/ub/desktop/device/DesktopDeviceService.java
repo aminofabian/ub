@@ -33,6 +33,11 @@ public class DesktopDeviceService {
         deviceBridge.printEscPos(escpos);
     }
 
+    /** Send client-rendered ESC/POS (clerk invoice, forwarded slip, goods receipt). */
+    public void printRaw(byte[] escpos) {
+        deviceBridge.printEscPos(escpos);
+    }
+
     public void kickCashDrawer() {
         deviceBridge.openCashDrawer();
     }

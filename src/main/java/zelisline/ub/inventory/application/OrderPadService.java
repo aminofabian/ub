@@ -93,7 +93,7 @@ public class OrderPadService {
             String itemId,
             boolean ordered
     ) {
-        OrderPadItem row = orderPadItemRepository.findByIdAndBusinessId(itemId, businessId)
+        OrderPadItem row = orderPadItemRepository.findByIdAndBusinessIdAndDeletedAtIsNull(itemId, businessId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Order pad item not found"));
         if (ordered) {
             row.setOrdered(true);
@@ -104,13 +104,14 @@ public class OrderPadService {
             row.setOrderedBy(null);
             row.setOrderedAt(null);
         }
+        row.setCloudSyncedAt(null);
         orderPadItemRepository.save(row);
         return toResponses(List.of(row)).getFirst();
     }
 
     @Transactional
     public void delete(String businessId, String userId, boolean canManage, String itemId) {
-        OrderPadItem row = orderPadItemRepository.findByIdAndBusinessId(itemId, businessId)
+        OrderPadItem row = orderPadItemRepository.findByIdAndBusinessIdAndDeletedAtIsNull(itemId, businessId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Order pad item not found"));
         if (!canManage && !Objects.equals(row.getCreatedBy(), userId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You can only remove lines you added");
@@ -118,7 +119,11 @@ public class OrderPadService {
         if (!canManage && row.isOrdered()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Ordered lines can only be removed by a manager");
         }
-        orderPadItemRepository.delete(row);
+        // Tombstone rather than hard delete so the desktop sync can tell the
+        // other side this line was removed.
+        row.setDeletedAt(Instant.now());
+        row.setCloudSyncedAt(null);
+        orderPadItemRepository.save(row);
     }
 
     private OrderPadItem buildRow(

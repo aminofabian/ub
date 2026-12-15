@@ -1087,10 +1087,7 @@ public class TenancyService {
     }
 
     /** Selling, forwarding, the till, and the print switch are owner and admin only. */
-    private void guardClerkCounter(String actorRoleId, BranchReceiptSettingsPatch receipt) {
-        if (receipt == null || !receipt.touchesClerkCounter()) {
-            return;
-        }
+    public void assertMayChangeClerkCounter(String actorRoleId) {
         String key = "";
         if (actorRoleId != null && !actorRoleId.isBlank()) {
             Role role = roleRepository.findByIdAndDeletedAtIsNull(actorRoleId).orElse(null);
@@ -1104,6 +1101,13 @@ public class TenancyService {
                     "Only an owner or an admin can change how the clerk counter sells, forwards, and prints."
             );
         }
+    }
+
+    private void guardClerkCounter(String actorRoleId, BranchReceiptSettingsPatch receipt) {
+        if (receipt == null || !receipt.touchesClerkCounter()) {
+            return;
+        }
+        assertMayChangeClerkCounter(actorRoleId);
     }
 
     private String mergeClerkReceipt(String current, BranchReceiptSettingsPatch patch) {

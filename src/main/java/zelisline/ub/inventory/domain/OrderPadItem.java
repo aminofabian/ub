@@ -64,6 +64,21 @@ public class OrderPadItem {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
+    /**
+     * Tombstone: a removed line stays in the table so the other side of the
+     * desktop sync can learn it was removed instead of resurrecting it.
+     */
+    @Column(name = "deleted_at")
+    private Instant deletedAt;
+
+    /**
+     * Desktop sync: null on a local create/edit/delete until the online shop
+     * acknowledges it. Cloud-origin lines are mirrored with this stamped so
+     * they are never pushed back.
+     */
+    @Column(name = "cloud_synced_at")
+    private Instant cloudSyncedAt;
+
     @PrePersist
     void onCreate() {
         Instant now = Instant.now();

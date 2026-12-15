@@ -64,6 +64,14 @@ public class StockMovement {
     @Column(name = "created_by", length = 36)
     private String createdBy;
 
+    /**
+     * Desktop sync: set once this movement is already represented in the online
+     * shop's stock. Null on a standalone local action until it is pushed; set on
+     * movements mirrored down from the cloud so they are never pushed back.
+     */
+    @Column(name = "cloud_synced_at")
+    private Instant cloudSyncedAt;
+
     @PrePersist
     void onCreate() {
         if (id == null || id.isBlank()) {

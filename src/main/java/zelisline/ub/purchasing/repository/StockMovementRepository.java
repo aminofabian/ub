@@ -39,6 +39,28 @@ public interface StockMovementRepository extends JpaRepository<StockMovement, St
             Pageable pageable
     );
 
+    /**
+     * Standalone local stock actions (adjustments, stock-takes, wastage) that
+     * happened after the last one-time stock reconcile and have not been sent
+     * to the online shop. Movements covered by the sales, supplies or transfer
+     * streams are excluded by reference type so the cloud never counts twice.
+     */
+    @Query("""
+            SELECT m FROM StockMovement m
+             WHERE m.businessId = :businessId
+               AND m.cloudSyncedAt IS NULL
+               AND m.createdAt > :after
+               AND m.referenceType IN :referenceTypes
+               AND (m.notes IS NULL OR m.notes <> 'From cloud (desktop sync)')
+             ORDER BY m.createdAt ASC, m.id ASC
+            """)
+    List<StockMovement> findDesktopStockPushCandidates(
+            @Param("businessId") String businessId,
+            @Param("after") Instant after,
+            @Param("referenceTypes") Collection<String> referenceTypes,
+            Pageable pageable
+    );
+
     List<StockMovement> findByBatchIdAndMovementType(String batchId, String movementType);
 
     /**

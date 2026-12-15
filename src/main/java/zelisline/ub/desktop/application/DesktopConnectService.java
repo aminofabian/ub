@@ -778,7 +778,13 @@ public class DesktopConnectService {
             : snapshot.branches().stream()
                 .map(MasterDataSnapshot.BranchData::id)
                 .collect(java.util.stream.Collectors.toSet());
-        staffSyncService.upsertStaff(localId, snapshot.staff(), validBranchIds);
+        java.util.Set<String> validItemTypeIds = snapshot.itemTypes() == null
+            ? java.util.Set.of()
+            : snapshot.itemTypes().stream()
+                .map(MasterDataSnapshot.ItemTypeData::id)
+                .collect(java.util.stream.Collectors.toSet());
+        staffSyncService.upsertStaff(
+            localId, snapshot.staff(), validBranchIds, validItemTypeIds);
 
         // ── Supplier directory (cloud ids preserved; stamped synced so the
         // first push doesn't bounce the whole directory back up) ─────

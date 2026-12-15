@@ -89,6 +89,29 @@ public class DesktopStockCursor {
         return Files.exists(reconciledMarker());
     }
 
+    /**
+     * When the one-time stock reconcile ran. Local stock actions before this
+     * instant are already reflected in the adopted count; later standalone
+     * actions are pushed as movements. Older markers without a readable body
+     * fall back to the file's modification time.
+     */
+    public Optional<Instant> reconciledAt() {
+        Path marker = reconciledMarker();
+        if (!Files.exists(marker)) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(Instant.parse(Files.readString(marker, StandardCharsets.UTF_8).trim()));
+        } catch (IOException | RuntimeException e) {
+            try {
+                return Optional.of(Files.getLastModifiedTime(marker).toInstant());
+            } catch (IOException fallback) {
+                log.warn("[DesktopStock] could not read reconcile marker time: {}", fallback.getMessage());
+                return Optional.empty();
+            }
+        }
+    }
+
     public void markReconciled() {
         try {
             Files.createDirectories(Path.of(appData).resolve("conf"));

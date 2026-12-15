@@ -2,8 +2,10 @@ package zelisline.ub.desktop.application;
 
 import java.security.SecureRandom;
 import java.time.Instant;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
@@ -11,6 +13,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import zelisline.ub.audit.AuditEventTypes;
 import zelisline.ub.audit.application.AuditEventBuilder;
 import zelisline.ub.audit.application.AuditEventPublisher;
@@ -21,8 +24,10 @@ import zelisline.ub.desktop.api.dto.MasterDataSnapshot;
 import zelisline.ub.identity.application.IdentityService;
 import zelisline.ub.identity.domain.Role;
 import zelisline.ub.identity.domain.User;
+import zelisline.ub.identity.domain.UserItemType;
 import zelisline.ub.identity.domain.UserStatus;
 import zelisline.ub.identity.repository.RoleRepository;
+import zelisline.ub.identity.repository.UserItemTypeRepository;
 import zelisline.ub.identity.repository.UserRepository;
 
 /**
@@ -50,6 +55,7 @@ public class DesktopStaffSyncService {
 
     private final UserRepository userRepository;
     private final RoleRepository roleRepository;
+    private final UserItemTypeRepository userItemTypeRepository;
     private final PasswordEncoder passwordEncoder;
     private final AuditEventPublisher auditEventPublisher;
     private final AuditEventBuilder auditEventBuilder;
@@ -70,12 +76,17 @@ public class DesktopStaffSyncService {
      * @param validBranchIds branch ids present in the snapshot; staff assigned
      *     to a branch the cloud retired get a null branch instead of tripping
      *     the {@code users.branch_id} FK
+     * @param validItemTypeIds department ids present in the snapshot; a clerk
+     *     keeps only these assignments locally so the catalog scope matches the
+     *     online shop instead of showing an empty counter
      * @return the number of cloud staff ids mirrored locally
      */
+    @Transactional
     public int upsertStaff(
             String localId,
             java.util.List<MasterDataSnapshot.StaffData> staff,
-            java.util.Set<String> validBranchIds) {
+            java.util.Set<String> validBranchIds,
+            java.util.Set<String> validItemTypeIds) {
         if (staff == null) {
             return 0;
         }
@@ -118,6 +129,11 @@ public class DesktopStaffSyncService {
             applyCredentials(user, d, created);
             applyIdentity(user, d, validBranchIds);
             userRepository.save(user);
+            // Flush the user before writing the join rows: UserItemType has no
+            // JPA relationship to User, so a new staff row must exist before the
+            // composite-key insert can satisfy the FK.
+            userRepository.flush();
+            applyItemTypes(user, d, validItemTypeIds);
             count++;
         }
         log.info("[DesktopSync] mirrored {} staff member(s) onto local install", count);
@@ -294,6 +310,44 @@ public class DesktopStaffSyncService {
             : null);
         user.setRoleId(resolveRoleId(d.roleKey()));
         user.setStatus(safeStatus(d.status()));
+    }
+
+    /**
+     * Replace this user's department assignments with the cloud snapshot. The
+     * clerk's tile board is scoped by these rows; without them a
+     * {@code grocery_clerk} sees no departments and therefore no products. A
+     * department retired on the cloud is dropped rather than tripping the
+     * {@code user_item_types} FK.
+     */
+    private void applyItemTypes(
+            User user,
+            MasterDataSnapshot.StaffData d,
+            java.util.Set<String> validItemTypeIds) {
+        // Older online shops do not send the field at all. Leave the local
+        // assignments untouched in that case: treating the missing field as
+        // "no departments" would blank every clerk's catalog during a rolling
+        // cloud deploy. A present empty list is an intentional clear.
+        if (d.itemTypeIds() == null) {
+            return;
+        }
+        java.util.Set<String> known = validItemTypeIds == null
+            ? java.util.Set.of()
+            : validItemTypeIds;
+        List<String> requested = d.itemTypeIds();
+        List<String> ids = requested.stream()
+            .filter(Objects::nonNull)
+            .map(String::trim)
+            .filter(id -> !id.isEmpty())
+            .distinct()
+            .filter(known::contains)
+            .toList();
+        userItemTypeRepository.deleteAllByUserId(user.getId());
+        userItemTypeRepository.flush();
+        for (String itemTypeId : ids) {
+            UserItemType row = new UserItemType();
+            row.setId(new UserItemType.Id(user.getId(), itemTypeId));
+            userItemTypeRepository.save(row);
+        }
     }
 
     private static UserStatus safeStatus(String status) {

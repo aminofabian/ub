@@ -28,6 +28,8 @@ public class DesktopFullSyncService {
     private final CloudSyncSession cloudSyncSession;
     private final DesktopSyncPushService syncPushService;
     private final DesktopSyncPullService syncPullService;
+    private final DesktopStockPushService stockPushService;
+    private final DesktopOrderPadSyncService orderPadSyncService;
     private final DesktopTradeActionPushService tradeActionPushService;
     private final DesktopMessagePushService messagePushService;
     private final DesktopMessagePullService messagePullService;
@@ -169,6 +171,10 @@ public class DesktopFullSyncService {
             DesktopSyncPushService.SyncPushResult push = stream(
                 "push", syncPushService::pushPending,
                 new DesktopSyncPushService.SyncPushResult(0, 0, 0, 0, false));
+            int stockActionsPushed = streamCount("stock actions", stockPushService::pushPending);
+            DesktopOrderPadSyncService.Result orderPad = stream(
+                "order pad", orderPadSyncService::sync, new DesktopOrderPadSyncService.Result(0, 0));
+            int orderPadChanges = orderPad.pulled() + orderPad.pushed();
             DesktopMessagePushService.MessagePushResult messagePush = stream(
                 "message replies", messagePushService::pushPendingReplies,
                 new DesktopMessagePushService.MessagePushResult(0, false));
@@ -180,10 +186,12 @@ public class DesktopFullSyncService {
                     + "{} supply session(s) pulled, {} web order(s) pulled, {} stock movement(s) applied, "
                     + "{} customer(s) refreshed, {} sale(s) pushed, "
                     + "{} supply session(s) pushed, {} order confirmation(s) pushed, "
+                    + "{} stock action(s) pushed, {} order-pad change(s) synced, "
                     + "{} message(s) + {} reply(ies) pulled, {} reply(ies) relayed, {} audit event(s) forwarded",
                 pull.items(), pulled, suppliesPulled, ordersPulled, movementsApplied, customersPulled,
                 push.salesPushed(),
-                push.suppliesPushed(), push.orderConfirmationsPushed(),
+                push.suppliesPushed(), push.orderConfirmationsPushed(), stockActionsPushed,
+                orderPadChanges,
                 messagePull.messages(), messagePull.replies(), messagePush.repliesPushed(),
                 auditsPushed);
         } catch (Exception e) {

@@ -49,6 +49,20 @@ public record BranchReceiptSettingsPatch(
                 || clerkPrintUserId != null;
     }
 
+    /** The four clerk-counter switches; every other receipt field stays unchanged. */
+    public static BranchReceiptSettingsPatch clerkPolicy(
+            Boolean sellEnabled,
+            Boolean forwardEnabled,
+            Boolean printReceipt,
+            String printUserId
+    ) {
+        return new BranchReceiptSettingsPatch(
+                null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null,
+                sellEnabled, forwardEnabled, printReceipt, printUserId
+        );
+    }
+
     /** Shape from before the slip template. Missing slip fields stay unchanged. */
     public BranchReceiptSettingsPatch(
             String phone,

@@ -40,11 +40,15 @@ import zelisline.ub.desktop.api.dto.AuditEventPushAck;
 import zelisline.ub.desktop.api.dto.AuditEventPushRequest;
 import zelisline.ub.desktop.api.dto.CloudCustomerSyncSnapshot;
 import zelisline.ub.desktop.api.dto.CloudSalesSnapshot;
+import zelisline.ub.desktop.api.dto.InventoryMovementPushAck;
+import zelisline.ub.desktop.api.dto.InventoryMovementPushRequest;
 import zelisline.ub.desktop.api.dto.InventoryMovementSyncSnapshot;
 import zelisline.ub.desktop.api.dto.MasterDataSnapshot;
 import zelisline.ub.desktop.api.dto.MessageReplyPushAck;
 import zelisline.ub.desktop.api.dto.MessageReplyPushRequest;
 import zelisline.ub.desktop.api.dto.MessageSyncSnapshot;
+import zelisline.ub.desktop.api.dto.OrderPadSyncAck;
+import zelisline.ub.desktop.api.dto.OrderPadSyncSnapshot;
 import zelisline.ub.desktop.api.dto.ShiftSyncAck;
 import zelisline.ub.desktop.api.dto.ShiftSyncRequest;
 import zelisline.ub.desktop.api.dto.StockReconcileSnapshot;
@@ -55,6 +59,7 @@ import zelisline.ub.desktop.api.dto.WebOrderSyncSnapshot;
 import zelisline.ub.desktop.application.DesktopSyncIngestService;
 import zelisline.ub.identity.domain.User;
 import zelisline.ub.identity.repository.RoleRepository;
+import zelisline.ub.identity.repository.UserItemTypeRepository;
 import zelisline.ub.identity.repository.UserRepository;
 import zelisline.ub.messages.api.dto.ContactMessageReplyRequest;
 import zelisline.ub.messages.api.dto.ContactMessageReplyResponse;
@@ -73,6 +78,8 @@ import zelisline.ub.purchasing.domain.SupplierInvoiceLine;
 import zelisline.ub.purchasing.repository.RawPurchaseLineRepository;
 import zelisline.ub.purchasing.repository.RawPurchaseSessionRepository;
 import zelisline.ub.purchasing.repository.StockMovementRepository;
+import zelisline.ub.inventory.domain.OrderPadItem;
+import zelisline.ub.inventory.repository.OrderPadItemRepository;
 import zelisline.ub.purchasing.repository.SupplierInvoiceLineRepository;
 import zelisline.ub.purchasing.repository.SupplierInvoiceRepository;
 import zelisline.ub.sales.domain.Sale;
@@ -145,6 +152,7 @@ public class DesktopSyncController {
     private final TaxRateRepository taxRateRepository;
     private final UserRepository userRepository;
     private final RoleRepository roleRepository;
+    private final UserItemTypeRepository userItemTypeRepository;
     private final DesktopSyncIngestService ingestService;
     private final SaleRepository saleRepository;
     private final SaleItemRepository saleItemRepository;
@@ -173,6 +181,7 @@ public class DesktopSyncController {
     private final SalesReceiptRepository salesReceiptRepository;
     private final SalesCreditNoteRepository salesCreditNoteRepository;
     private final StockMovementRepository stockMovementRepository;
+    private final OrderPadItemRepository orderPadItemRepository;
     private final zelisline.ub.pharmacy.application.DesktopTillPolicy desktopTillPolicy;
 
     private static final Logger log = LoggerFactory.getLogger(DesktopSyncController.class);
@@ -350,6 +359,80 @@ public class DesktopSyncController {
         return ingestService.reconcileStock(businessId, body);
     }
 
+    /**
+     * Till → cloud: standalone stock actions the till recorded after the stock
+     * baseline (stock-level edits, stock-take results, spoilage/wastage).
+     * Idempotent on the till's movement id; returns accepted and rejected ids
+     * so the till can stamp only what the online shop actually adopted.
+     */
+    @PostMapping("/inventory-movements")
+    public InventoryMovementPushAck ingestInventoryMovements(
+            @Valid @RequestBody InventoryMovementPushRequest body,
+            HttpServletRequest request) {
+        String businessId = TenantRequestIds.resolveBusinessId(request);
+        return ingestService.ingestInventoryMovements(businessId, body);
+    }
+
+    /**
+     * Order-pad lines changed on the online shop since the till's cursor,
+     * including tombstones so a removed line is removed on the till too.
+     */
+    @GetMapping("/order-pad")
+    public OrderPadSyncSnapshot orderPad(
+            @RequestParam(defaultValue = "1970-01-01T00:00:00Z") String since,
+            @RequestParam(value = "sinceId", required = false, defaultValue = "") String sinceId,
+            @RequestParam(value = "limit", required = false, defaultValue = "500") int limit,
+            HttpServletRequest request) {
+        String businessId = TenantRequestIds.resolveBusinessId(request);
+        Instant cursor;
+        try {
+            cursor = Instant.parse(since);
+        } catch (RuntimeException e) {
+            throw new ResponseStatusException(
+                HttpStatus.BAD_REQUEST,
+                "since must be an ISO-8601 instant"
+            );
+        }
+        int size = Math.max(1, Math.min(limit, 1000));
+        List<OrderPadItem> rows = orderPadItemRepository.findForDesktopSync(
+            businessId,
+            cursor,
+            sinceId == null ? "" : sinceId,
+            PageRequest.of(0, size)
+        );
+        return new OrderPadSyncSnapshot(rows.stream().map(DesktopSyncController::toOrderPadData).toList());
+    }
+
+    /**
+     * Till → cloud order-pad lines (creates, edits and tombstones). Idempotent
+     * by the till's line id; returns accepted and rejected ids.
+     */
+    @PostMapping("/order-pad")
+    public OrderPadSyncAck ingestOrderPad(
+            @Valid @RequestBody OrderPadSyncSnapshot body,
+            HttpServletRequest request) {
+        String businessId = TenantRequestIds.resolveBusinessId(request);
+        return ingestService.ingestOrderPad(businessId, body);
+    }
+
+    private static OrderPadSyncSnapshot.OrderPadData toOrderPadData(OrderPadItem o) {
+        return new OrderPadSyncSnapshot.OrderPadData(
+            o.getId(),
+            o.getBranchId(),
+            o.getItemId(),
+            o.getItemName(),
+            o.getQuantity(),
+            o.getNote(),
+            o.isOrdered(),
+            o.getOrderedBy(),
+            o.getOrderedAt(),
+            o.getCreatedBy(),
+            o.getCreatedAt(),
+            o.getUpdatedAt(),
+            o.getDeletedAt()
+        );
+    }
+
     private static MasterDataSnapshot.CategoryData toCategory(Category c) {
         return new MasterDataSnapshot.CategoryData(
             c.getId(),
@@ -428,7 +511,8 @@ public class DesktopSyncController {
             u.getStatus(),
             roleKey,
             includeCredentialHashes ? u.getPasswordHash() : null,
-            includeCredentialHashes ? u.getPinHash() : null
+            includeCredentialHashes ? u.getPinHash() : null,
+            userItemTypeRepository.findItemTypeIdsByUserId(u.getId())
         );
     }
 

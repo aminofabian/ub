@@ -32,12 +32,20 @@ import zelisline.ub.audit.domain.AuditEventSeverity;
 import zelisline.ub.audit.repository.AuditEventRepository;
 import zelisline.ub.desktop.api.dto.AuditEventPushAck;
 import zelisline.ub.desktop.api.dto.AuditEventPushRequest;
+import zelisline.ub.desktop.api.dto.InventoryMovementPushAck;
+import zelisline.ub.desktop.api.dto.InventoryMovementPushRequest;
+import zelisline.ub.desktop.api.dto.OrderPadSyncAck;
+import zelisline.ub.desktop.api.dto.OrderPadSyncSnapshot;
 import zelisline.ub.desktop.api.dto.ShiftSyncAck;
 import zelisline.ub.desktop.api.dto.ShiftSyncRequest;
 import zelisline.ub.desktop.api.dto.WebOrderSyncAck;
 import zelisline.ub.desktop.api.dto.WebOrderSyncSnapshot;
 import zelisline.ub.catalog.domain.Item;
 import zelisline.ub.catalog.repository.ItemRepository;
+import zelisline.ub.identity.domain.User;
+import zelisline.ub.identity.repository.UserRepository;
+import zelisline.ub.inventory.domain.OrderPadItem;
+import zelisline.ub.inventory.repository.OrderPadItemRepository;
 import zelisline.ub.credits.repository.CreditAccountRepository;
 import zelisline.ub.credits.repository.CustomerPhoneRepository;
 import zelisline.ub.credits.repository.CustomerRepository;
@@ -59,6 +67,8 @@ import zelisline.ub.sales.repository.SaleRepository;
 import zelisline.ub.sales.repository.ShiftRepository;
 import zelisline.ub.suppliers.repository.SupplierContactRepository;
 import zelisline.ub.suppliers.repository.SupplierRepository;
+import zelisline.ub.tenancy.domain.Branch;
+import zelisline.ub.tenancy.repository.BranchRepository;
 
 /**
  * Cloud-side ingest of till-uploaded shifts: new sales are recorded and
@@ -82,6 +92,9 @@ class DesktopSyncIngestServiceTest {
     private final SupplierInvoiceRepository supplierInvoiceRepository = mock(SupplierInvoiceRepository.class);
     private final SupplierInvoiceLineRepository supplierInvoiceLineRepository = mock(SupplierInvoiceLineRepository.class);
     private final ItemRepository itemRepository = mock(ItemRepository.class);
+    private final OrderPadItemRepository orderPadItemRepository = mock(OrderPadItemRepository.class);
+    private final UserRepository userRepository = mock(UserRepository.class);
+    private final BranchRepository branchRepository = mock(BranchRepository.class);
     private final StockMovementRepository stockMovementRepository = mock(StockMovementRepository.class);
     private final zelisline.ub.storefront.application.WebOrderFulfillmentService webOrderFulfillmentService =
         mock(zelisline.ub.storefront.application.WebOrderFulfillmentService.class);
@@ -96,7 +109,8 @@ class DesktopSyncIngestServiceTest {
             creditAccountRepository, supplierRepository, supplierContactRepository,
             rawPurchaseSessionRepository, rawPurchaseLineRepository,
             supplierInvoiceRepository, supplierInvoiceLineRepository,
-            itemRepository, stockMovementRepository, webOrderFulfillmentService,
+            itemRepository, orderPadItemRepository, userRepository, branchRepository,
+            stockMovementRepository, webOrderFulfillmentService,
             eventPublisher, auditEventRepository, drawoutMirrorWriter);
     }
 
@@ -442,6 +456,177 @@ class DesktopSyncIngestServiceTest {
         verify(stockMovementRepository).save(argThat((StockMovement m) ->
             SalesConstants.STOCK_REFERENCE_TYPE_DESKTOP_RECONCILE.equals(m.getReferenceType())
                 && new BigDecimal("-6").compareTo(m.getQuantityDelta()) == 0));
+    }
+
+    @Test
+    void aStockActionFromTheTillMovesCloudStockAndKeepsTheTillId() {
+        Item item = new Item();
+        item.setId("item-1");
+        item.setBusinessId("cloud-biz");
+        item.setName("Milk");
+        item.setCurrentStock(new BigDecimal("10"));
+        when(itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull("item-1", "cloud-biz"))
+            .thenReturn(Optional.of(item));
+        when(branchRepository.findByIdAndBusinessIdAndDeletedAtIsNull("branch-1", "cloud-biz"))
+            .thenReturn(Optional.of(branch("branch-1")));
+        when(stockMovementRepository.findById("mv-1")).thenReturn(Optional.empty());
+
+        InventoryMovementPushAck ack = service().ingestInventoryMovements("cloud-biz",
+            new InventoryMovementPushRequest(List.of(stockAction("mv-1", InventoryConstants.REF_OPERATION,
+                new BigDecimal("-2")))));
+
+        assertEquals(List.of("mv-1"), ack.acceptedIds());
+        assertTrue(ack.rejectedIds().isEmpty());
+        verify(itemRepository).save(argThat((Item i) ->
+            new BigDecimal("8").compareTo(i.getCurrentStock()) == 0));
+        verify(stockMovementRepository).save(argThat((StockMovement m) ->
+            "mv-1".equals(m.getId())
+                && "cloud-biz".equals(m.getBusinessId())
+                && new BigDecimal("-2").compareTo(m.getQuantityDelta()) == 0));
+        verify(eventPublisher).publishEvent(any(RealtimeBridge.StockAdjustedEvent.class));
+    }
+
+    @Test
+    void aStockActionAlreadyKnownToTheCloudIsAcceptedButNotAppliedTwice() {
+        StockMovement known = new StockMovement();
+        known.setId("mv-1");
+        known.setBusinessId("cloud-biz");
+        when(stockMovementRepository.findById("mv-1")).thenReturn(Optional.of(known));
+
+        InventoryMovementPushAck ack = service().ingestInventoryMovements("cloud-biz",
+            new InventoryMovementPushRequest(List.of(stockAction("mv-1", InventoryConstants.REF_OPERATION,
+                new BigDecimal("-2")))));
+
+        assertEquals(List.of("mv-1"), ack.acceptedIds());
+        verify(itemRepository, never()).save(any());
+        verify(stockMovementRepository, never()).save(any());
+        verify(branchRepository, never()).findByIdAndBusinessIdAndDeletedAtIsNull(any(), any());
+    }
+
+    @Test
+    void aStockActionIdOwnedByAnotherTenantIsRejected() {
+        StockMovement foreign = new StockMovement();
+        foreign.setId("mv-1");
+        foreign.setBusinessId("other-biz");
+        when(stockMovementRepository.findById("mv-1")).thenReturn(Optional.of(foreign));
+
+        InventoryMovementPushAck ack = service().ingestInventoryMovements("cloud-biz",
+            new InventoryMovementPushRequest(List.of(stockAction("mv-1", InventoryConstants.REF_OPERATION,
+                new BigDecimal("-2")))));
+
+        assertTrue(ack.acceptedIds().isEmpty());
+        assertEquals(List.of("mv-1"), ack.rejectedIds());
+        verify(itemRepository, never()).save(any());
+        verify(stockMovementRepository, never()).save(any());
+    }
+
+    @Test
+    void aSaleReferenceIsNotAcceptedAsAStandaloneStockAction() {
+        InventoryMovementPushAck ack = service().ingestInventoryMovements("cloud-biz",
+            new InventoryMovementPushRequest(List.of(stockAction("mv-1",
+                SalesConstants.STOCK_REFERENCE_TYPE_SALE, new BigDecimal("-2")))));
+
+        assertTrue(ack.acceptedIds().isEmpty());
+        assertEquals(List.of("mv-1"), ack.rejectedIds());
+        verify(itemRepository, never()).findByIdAndBusinessIdAndDeletedAtIsNull(any(), any());
+    }
+
+    @Test
+    void anOrderPadLineFromTheTillIsUpsertedForTheOnlineList() {
+        when(branchRepository.findByIdAndBusinessIdAndDeletedAtIsNull("branch-1", "cloud-biz"))
+            .thenReturn(Optional.of(branch("branch-1")));
+        when(userRepository.findByIdAndBusinessIdAndDeletedAtIsNull("user-1", "cloud-biz"))
+            .thenReturn(Optional.of(new User()));
+        when(orderPadItemRepository.findById("op-1")).thenReturn(Optional.empty());
+        Instant now = Instant.parse("2026-12-15T09:00:00Z");
+
+        OrderPadSyncAck ack = service().ingestOrderPad("cloud-biz",
+            new OrderPadSyncSnapshot(List.of(orderPadLine("op-1", now))));
+
+        assertEquals(List.of("op-1"), ack.acceptedIds());
+        assertTrue(ack.rejectedIds().isEmpty());
+        verify(orderPadItemRepository).save(argThat((OrderPadItem o) ->
+            "op-1".equals(o.getId())
+                && "cloud-biz".equals(o.getBusinessId())
+                && "branch-1".equals(o.getBranchId())
+                && "Sugar".equals(o.getItemName())
+                && new BigDecimal("2").compareTo(o.getQuantity()) == 0));
+    }
+
+    @Test
+    void anOrderPadLineIdOwnedByAnotherTenantIsRejected() {
+        OrderPadItem foreign = new OrderPadItem();
+        foreign.setId("op-1");
+        foreign.setBusinessId("other-biz");
+        when(branchRepository.findByIdAndBusinessIdAndDeletedAtIsNull("branch-1", "cloud-biz"))
+            .thenReturn(Optional.of(branch("branch-1")));
+        when(userRepository.findByIdAndBusinessIdAndDeletedAtIsNull("user-1", "cloud-biz"))
+            .thenReturn(Optional.of(new User()));
+        when(orderPadItemRepository.findById("op-1")).thenReturn(Optional.of(foreign));
+
+        OrderPadSyncAck ack = service().ingestOrderPad("cloud-biz",
+            new OrderPadSyncSnapshot(List.of(orderPadLine("op-1", Instant.now()))));
+
+        assertTrue(ack.acceptedIds().isEmpty());
+        assertEquals(List.of("op-1"), ack.rejectedIds());
+        verify(orderPadItemRepository, never()).save(any());
+    }
+
+    @Test
+    void anOrderPadLineWithAnUnknownCreatorIsRejected() {
+        when(branchRepository.findByIdAndBusinessIdAndDeletedAtIsNull("branch-1", "cloud-biz"))
+            .thenReturn(Optional.of(branch("branch-1")));
+        when(userRepository.findByIdAndBusinessIdAndDeletedAtIsNull("user-1", "cloud-biz"))
+            .thenReturn(Optional.empty());
+
+        OrderPadSyncAck ack = service().ingestOrderPad("cloud-biz",
+            new OrderPadSyncSnapshot(List.of(orderPadLine("op-1", Instant.now()))));
+
+        assertTrue(ack.acceptedIds().isEmpty());
+        assertEquals(List.of("op-1"), ack.rejectedIds());
+        verify(orderPadItemRepository, never()).save(any());
+    }
+
+    private static OrderPadSyncSnapshot.OrderPadData orderPadLine(String id, Instant now) {
+        return new OrderPadSyncSnapshot.OrderPadData(
+            id,
+            "branch-1",
+            null,
+            "Sugar",
+            new BigDecimal("2"),
+            "for the shelf",
+            false,
+            null,
+            null,
+            "user-1",
+            now,
+            now,
+            null
+        );
+    }
+
+    private static Branch branch(String id) {
+        Branch b = new Branch();
+        b.setId(id);
+        b.setBusinessId("cloud-biz");
+        return b;
+    }
+
+    private static InventoryMovementPushRequest.StockAction stockAction(
+            String id, String referenceType, BigDecimal delta) {
+        return new InventoryMovementPushRequest.StockAction(
+            id,
+            "item-1",
+            "branch-1",
+            "adjustment",
+            referenceType,
+            "op-1",
+            delta,
+            new BigDecimal("2.00"),
+            "count correction",
+            null,
+            "Stock-take result"
+        );
     }
 
     private static WebOrderSyncSnapshot.OrderData webOrder(String id) {

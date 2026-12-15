@@ -40,6 +40,7 @@ public class DesktopSyncScheduler {
     private final DesktopSyncPullService syncPullService;
     private final DesktopStockPushService stockPushService;
     private final DesktopOrderPadSyncService orderPadSyncService;
+    private final DesktopGroceryInvoiceSyncService groceryInvoiceSyncService;
     private final DesktopTradeActionPushService tradeActionPushService;
     private final DesktopMessagePushService messagePushService;
     private final DesktopMessagePullService messagePullService;
@@ -105,6 +106,14 @@ public class DesktopSyncScheduler {
         } catch (Exception e) {
             // Offline or refused: the regular flush reports it on the sync pill.
             log.debug("[DesktopSync] quick sales poll failed: {}", e.getMessage());
+            return;
+        }
+        try {
+            // Web-created forwarded invoices reach the desktop cashier within
+            // seconds, after the sales pull above made a paid bill's sale local.
+            groceryInvoiceSyncService.pullCloud();
+        } catch (Exception e) {
+            log.debug("[DesktopSync] quick forwarded-invoice poll failed: {}", e.getMessage());
         }
     }
 
@@ -224,7 +233,7 @@ public class DesktopSyncScheduler {
         // Each stream is isolated: one failure is logged and the rest still
         // run, so a wedged sales ingest can no longer block supplies, web-order
         // confirmations or message replies on every cycle (WP-6).
-        final int streams = 18;
+        final int streams = 19;
         int failures = 0;
         String firstError = null;
 
@@ -234,6 +243,7 @@ public class DesktopSyncScheduler {
         int movementsApplied = 0;
         int stockActionsPushed = 0;
         int orderPadChanges = 0;
+        int groceryInvoiceChanges = 0;
         int customersPulled = 0;
         int auditsPushed = 0;
         DesktopMessagePullService.MessagePullResult messages =
@@ -367,6 +377,15 @@ public class DesktopSyncScheduler {
             failures++;
             firstError = firstError == null ? "order pad: " + e.getMessage() : firstError;
         }
+        try {
+            // Forwarded invoices travel in both directions. Sales went up above, so a
+            // paid local invoice's sale exists before its invoice is pushed.
+            DesktopGroceryInvoiceSyncService.Result invoices = groceryInvoiceSyncService.sync();
+            groceryInvoiceChanges = invoices.pulled() + invoices.pushed();
+        } catch (Exception e) {
+            failures++;
+            firstError = firstError == null ? "forwarded invoices: " + e.getMessage() : firstError;
+        }
         DesktopCustomerMovementSyncService.Result customerMoney = new DesktopCustomerMovementSyncService.Result(0, 0);
         try {
             // Tabs, wallets and points as movements (ADR 0078), after this till's sales and customers
@@ -395,7 +414,7 @@ public class DesktopSyncScheduler {
         announce(suppliesPulled, "supply");
 
         boolean anyWork = pulled > 0 || suppliesPulled > 0 || ordersPulled > 0 || movementsApplied > 0
-            || stockActionsPushed > 0 || orderPadChanges > 0
+            || stockActionsPushed > 0 || orderPadChanges > 0 || groceryInvoiceChanges > 0
             || customersPulled > 0 || auditsPushed > 0
             || customerMoney.pushed() > 0 || customerMoney.applied() > 0
             || messages.messages() > 0 || messages.replies() > 0
@@ -409,12 +428,13 @@ public class DesktopSyncScheduler {
                         + "{} web order(s), {} stock movement(s), {} customer(s), {} message(s) + {} reply(ies); "
                         + "pushed {} sale(s) in {} shift(s), {} supply session(s), "
                         + "{} order confirmation(s), {} stock action(s), {} order-pad change(s), "
-                        + "relayed {} message reply(ies), forwarded {} audit event(s)",
+                        + "{} forwarded invoice(s), relayed {} message reply(ies), "
+                        + "forwarded {} audit event(s)",
                     reason, pulled, suppliesPulled, ordersPulled, movementsApplied, customersPulled,
                     messages.messages(), messages.replies(),
                     push.salesPushed(), push.shiftsPushed(), push.suppliesPushed(),
                     push.orderConfirmationsPushed(), stockActionsPushed, orderPadChanges,
-                    replies.repliesPushed(), auditsPushed);
+                    groceryInvoiceChanges, replies.repliesPushed(), auditsPushed);
             } else if (push.configured()) {
                 log.debug("[DesktopSync] {} flush: nothing pending", reason);
             }

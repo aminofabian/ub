@@ -30,6 +30,7 @@ public class DesktopFullSyncService {
     private final DesktopSyncPullService syncPullService;
     private final DesktopStockPushService stockPushService;
     private final DesktopOrderPadSyncService orderPadSyncService;
+    private final DesktopGroceryInvoiceSyncService groceryInvoiceSyncService;
     private final DesktopTradeActionPushService tradeActionPushService;
     private final DesktopMessagePushService messagePushService;
     private final DesktopMessagePullService messagePullService;
@@ -175,6 +176,10 @@ public class DesktopFullSyncService {
             DesktopOrderPadSyncService.Result orderPad = stream(
                 "order pad", orderPadSyncService::sync, new DesktopOrderPadSyncService.Result(0, 0));
             int orderPadChanges = orderPad.pulled() + orderPad.pushed();
+            DesktopGroceryInvoiceSyncService.Result invoices = stream(
+                "forwarded invoices", groceryInvoiceSyncService::sync,
+                new DesktopGroceryInvoiceSyncService.Result(0, 0));
+            int groceryInvoiceChanges = invoices.pulled() + invoices.pushed();
             DesktopMessagePushService.MessagePushResult messagePush = stream(
                 "message replies", messagePushService::pushPendingReplies,
                 new DesktopMessagePushService.MessagePushResult(0, false));
@@ -187,11 +192,12 @@ public class DesktopFullSyncService {
                     + "{} customer(s) refreshed, {} sale(s) pushed, "
                     + "{} supply session(s) pushed, {} order confirmation(s) pushed, "
                     + "{} stock action(s) pushed, {} order-pad change(s) synced, "
+                    + "{} forwarded invoice(s) synced, "
                     + "{} message(s) + {} reply(ies) pulled, {} reply(ies) relayed, {} audit event(s) forwarded",
                 pull.items(), pulled, suppliesPulled, ordersPulled, movementsApplied, customersPulled,
                 push.salesPushed(),
                 push.suppliesPushed(), push.orderConfirmationsPushed(), stockActionsPushed,
-                orderPadChanges,
+                orderPadChanges, groceryInvoiceChanges,
                 messagePull.messages(), messagePull.replies(), messagePush.repliesPushed(),
                 auditsPushed);
         } catch (Exception e) {

@@ -34,6 +34,7 @@ import zelisline.ub.desktop.api.dto.AuditEventPushAck;
 import zelisline.ub.desktop.api.dto.AuditEventPushRequest;
 import zelisline.ub.desktop.api.dto.InventoryMovementPushAck;
 import zelisline.ub.desktop.api.dto.InventoryMovementPushRequest;
+import zelisline.ub.desktop.api.dto.GroceryInvoiceSyncSnapshot;
 import zelisline.ub.desktop.api.dto.OrderPadSyncAck;
 import zelisline.ub.desktop.api.dto.OrderPadSyncSnapshot;
 import zelisline.ub.desktop.api.dto.ShiftSyncAck;
@@ -42,6 +43,10 @@ import zelisline.ub.desktop.api.dto.WebOrderSyncAck;
 import zelisline.ub.desktop.api.dto.WebOrderSyncSnapshot;
 import zelisline.ub.catalog.domain.Item;
 import zelisline.ub.catalog.repository.ItemRepository;
+import zelisline.ub.grocery.domain.GroceryInvoice;
+import zelisline.ub.grocery.domain.GroceryInvoiceLine;
+import zelisline.ub.grocery.repository.GroceryInvoiceLineRepository;
+import zelisline.ub.grocery.repository.GroceryInvoiceRepository;
 import zelisline.ub.identity.domain.User;
 import zelisline.ub.identity.repository.UserRepository;
 import zelisline.ub.inventory.domain.OrderPadItem;
@@ -69,6 +74,7 @@ import zelisline.ub.suppliers.repository.SupplierContactRepository;
 import zelisline.ub.suppliers.repository.SupplierRepository;
 import zelisline.ub.tenancy.domain.Branch;
 import zelisline.ub.tenancy.repository.BranchRepository;
+import zelisline.ub.wholesale.repository.TradeAccountRepository;
 
 /**
  * Cloud-side ingest of till-uploaded shifts: new sales are recorded and
@@ -83,6 +89,7 @@ class DesktopSyncIngestServiceTest {
     private final SalePaymentRepository salePaymentRepository = mock(SalePaymentRepository.class);
     private final SaleTaxService saleTaxService = mock(SaleTaxService.class);
     private final CustomerRepository customerRepository = mock(CustomerRepository.class);
+    private final TradeAccountRepository tradeAccountRepository = mock(TradeAccountRepository.class);
     private final CustomerPhoneRepository customerPhoneRepository = mock(CustomerPhoneRepository.class);
     private final CreditAccountRepository creditAccountRepository = mock(CreditAccountRepository.class);
     private final SupplierRepository supplierRepository = mock(SupplierRepository.class);
@@ -93,6 +100,8 @@ class DesktopSyncIngestServiceTest {
     private final SupplierInvoiceLineRepository supplierInvoiceLineRepository = mock(SupplierInvoiceLineRepository.class);
     private final ItemRepository itemRepository = mock(ItemRepository.class);
     private final OrderPadItemRepository orderPadItemRepository = mock(OrderPadItemRepository.class);
+    private final GroceryInvoiceRepository groceryInvoiceRepository = mock(GroceryInvoiceRepository.class);
+    private final GroceryInvoiceLineRepository groceryInvoiceLineRepository = mock(GroceryInvoiceLineRepository.class);
     private final UserRepository userRepository = mock(UserRepository.class);
     private final BranchRepository branchRepository = mock(BranchRepository.class);
     private final StockMovementRepository stockMovementRepository = mock(StockMovementRepository.class);
@@ -105,11 +114,12 @@ class DesktopSyncIngestServiceTest {
     private DesktopSyncIngestService service() {
         return new DesktopSyncIngestService(
             shiftRepository, saleRepository, saleItemRepository,
-            salePaymentRepository, saleTaxService, customerRepository, customerPhoneRepository,
-            creditAccountRepository, supplierRepository, supplierContactRepository,
+            salePaymentRepository, saleTaxService, customerRepository, tradeAccountRepository,
+            customerPhoneRepository, creditAccountRepository, supplierRepository, supplierContactRepository,
             rawPurchaseSessionRepository, rawPurchaseLineRepository,
             supplierInvoiceRepository, supplierInvoiceLineRepository,
-            itemRepository, orderPadItemRepository, userRepository, branchRepository,
+            itemRepository, orderPadItemRepository, groceryInvoiceRepository,
+            groceryInvoiceLineRepository, userRepository, branchRepository,
             stockMovementRepository, webOrderFulfillmentService,
             eventPublisher, auditEventRepository, drawoutMirrorWriter);
     }
@@ -602,6 +612,134 @@ class DesktopSyncIngestServiceTest {
             now,
             now,
             null
+        );
+    }
+
+    @Test
+    void aForwardedInvoiceFromTheTillIsAdoptedAndAnnounced() {
+        when(branchRepository.findByIdAndBusinessIdAndDeletedAtIsNull("branch-1", "cloud-biz"))
+            .thenReturn(Optional.of(branch("branch-1")));
+        when(userRepository.findByIdAndBusinessIdAndDeletedAtIsNull("user-1", "cloud-biz"))
+            .thenReturn(Optional.of(new User()));
+        when(itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull("item-1", "cloud-biz"))
+            .thenReturn(Optional.of(new Item()));
+        when(groceryInvoiceRepository.findByBarcodeCode("BC-inv-1")).thenReturn(Optional.empty());
+        when(groceryInvoiceRepository.findById("inv-1")).thenReturn(Optional.empty());
+        when(groceryInvoiceLineRepository.findByInvoiceIdOrderByLineIndex("inv-1"))
+            .thenReturn(List.of());
+
+        var ack = service().ingestGroceryInvoices("cloud-biz",
+            new GroceryInvoiceSyncSnapshot(List.of(groceryInvoice("inv-1", "pending_payment", null))));
+
+        assertEquals(List.of("inv-1"), ack.acceptedIds());
+        verify(groceryInvoiceRepository).save(argThat((GroceryInvoice i) ->
+            "inv-1".equals(i.getId())
+                && "cloud-biz".equals(i.getBusinessId())
+                && "pending_payment".equals(i.getStatus())));
+        verify(groceryInvoiceLineRepository).saveAll(any());
+        verify(eventPublisher).publishEvent(any(RealtimeBridge.GroceryInvoiceCreatedEvent.class));
+    }
+
+    @Test
+    void aLatePendingCopyCannotReopenATerminalForwardedInvoice() {
+        GroceryInvoice paid = new GroceryInvoice();
+        paid.setId("inv-1");
+        paid.setBusinessId("cloud-biz");
+        paid.setStatus("paid");
+        when(branchRepository.findByIdAndBusinessIdAndDeletedAtIsNull("branch-1", "cloud-biz"))
+            .thenReturn(Optional.of(branch("branch-1")));
+        when(userRepository.findByIdAndBusinessIdAndDeletedAtIsNull("user-1", "cloud-biz"))
+            .thenReturn(Optional.of(new User()));
+        when(itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull("item-1", "cloud-biz"))
+            .thenReturn(Optional.of(new Item()));
+        when(groceryInvoiceRepository.findByBarcodeCode("BC-inv-1")).thenReturn(Optional.of(paid));
+        when(groceryInvoiceRepository.findById("inv-1")).thenReturn(Optional.of(paid));
+
+        var ack = service().ingestGroceryInvoices("cloud-biz",
+            new GroceryInvoiceSyncSnapshot(List.of(groceryInvoice("inv-1", "pending_payment", null))));
+
+        assertEquals(List.of("inv-1"), ack.acceptedIds());
+        verify(groceryInvoiceRepository, never()).save(any());
+        verify(eventPublisher, never()).publishEvent(any(RealtimeBridge.GroceryInvoiceCreatedEvent.class));
+    }
+
+    @Test
+    void aForwardedInvoiceOwnedByAnotherBusinessIsRejected() {
+        GroceryInvoice foreign = new GroceryInvoice();
+        foreign.setId("inv-1");
+        foreign.setBusinessId("other-biz");
+        foreign.setStatus("pending_payment");
+        when(branchRepository.findByIdAndBusinessIdAndDeletedAtIsNull("branch-1", "cloud-biz"))
+            .thenReturn(Optional.of(branch("branch-1")));
+        when(userRepository.findByIdAndBusinessIdAndDeletedAtIsNull("user-1", "cloud-biz"))
+            .thenReturn(Optional.of(new User()));
+        when(itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull("item-1", "cloud-biz"))
+            .thenReturn(Optional.of(new Item()));
+        when(groceryInvoiceRepository.findByBarcodeCode("BC-inv-1")).thenReturn(Optional.empty());
+        when(groceryInvoiceRepository.findById("inv-1")).thenReturn(Optional.of(foreign));
+
+        var ack = service().ingestGroceryInvoices("cloud-biz",
+            new GroceryInvoiceSyncSnapshot(List.of(groceryInvoice("inv-1", "pending_payment", null))));
+
+        assertEquals(List.of("inv-1"), ack.rejectedIds());
+        verify(groceryInvoiceRepository, never()).save(any());
+    }
+
+    @Test
+    void aPaidForwardedInvoiceWithoutItsCloudSaleIsRejected() {
+        when(branchRepository.findByIdAndBusinessIdAndDeletedAtIsNull("branch-1", "cloud-biz"))
+            .thenReturn(Optional.of(branch("branch-1")));
+        when(userRepository.findByIdAndBusinessIdAndDeletedAtIsNull("user-1", "cloud-biz"))
+            .thenReturn(Optional.of(new User()));
+        when(itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull("item-1", "cloud-biz"))
+            .thenReturn(Optional.of(new Item()));
+        when(groceryInvoiceRepository.findByBarcodeCode("BC-inv-1")).thenReturn(Optional.empty());
+        when(groceryInvoiceRepository.findById("inv-1")).thenReturn(Optional.empty());
+        when(saleRepository.findByIdAndBusinessId("sale-1", "cloud-biz")).thenReturn(Optional.empty());
+
+        var ack = service().ingestGroceryInvoices("cloud-biz",
+            new GroceryInvoiceSyncSnapshot(List.of(groceryInvoice("inv-1", "paid", "sale-1"))));
+
+        assertEquals(List.of("inv-1"), ack.rejectedIds());
+        verify(groceryInvoiceRepository, never()).save(any());
+    }
+
+    private static GroceryInvoiceSyncSnapshot.InvoiceData groceryInvoice(
+            String id, String status, String saleId) {
+        Instant now = Instant.parse("2026-12-15T09:00:00Z");
+        return new GroceryInvoiceSyncSnapshot.InvoiceData(
+            id,
+            "branch-1",
+            status,
+            "BC-" + id,
+            new BigDecimal("10"),
+            new BigDecimal("10"),
+            "user-1",
+            null,
+            null,
+            null,
+            "paid".equals(status) ? "user-1" : null,
+            "paid".equals(status) ? now : null,
+            saleId,
+            null,
+            null,
+            null,
+            Instant.parse("2026-12-16T09:00:00Z"),
+            null,
+            null,
+            null,
+            null,
+            now,
+            now,
+            List.of(new GroceryInvoiceSyncSnapshot.LineData(
+                "line-1",
+                "item-1",
+                "Sugar",
+                0,
+                new BigDecimal("1"),
+                "each",
+                new BigDecimal("10"),
+                new BigDecimal("10")))
         );
     }
 

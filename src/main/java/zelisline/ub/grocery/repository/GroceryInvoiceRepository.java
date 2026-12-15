@@ -18,6 +18,42 @@ public interface GroceryInvoiceRepository extends JpaRepository<GroceryInvoice, 
 
     Optional<GroceryInvoice> findByBarcodeCodeAndBusinessId(String barcodeCode, String businessId);
 
+    /** Barcode is globally unique in the table; used when adopting a forwarded invoice. */
+    Optional<GroceryInvoice> findByBarcodeCode(String barcodeCode);
+
+    /**
+     * Forwarded invoices (non-remote) changed since the till's cursor. Invoices
+     * have no delete/tombstone state; status changes and updatedAt carry the
+     * lifecycle. The tuple keeps paging exact.
+     */
+    @Query("""
+            select gi from GroceryInvoice gi
+             where gi.businessId = :businessId
+               and gi.remote = false
+               and (gi.updatedAt > :since
+                    or (gi.updatedAt = :since and gi.id > :sinceId))
+             order by gi.updatedAt asc, gi.id asc
+            """)
+    List<GroceryInvoice> findForDesktopSync(
+            @Param("businessId") String businessId,
+            @Param("since") Instant since,
+            @Param("sinceId") String sinceId,
+            Pageable pageable
+    );
+
+    /** Local forwarded invoices not yet accepted by the online shop. */
+    @Query("""
+            select gi from GroceryInvoice gi
+             where gi.businessId = :businessId
+               and gi.remote = false
+               and gi.cloudSyncedAt is null
+             order by gi.updatedAt asc, gi.id asc
+            """)
+    List<GroceryInvoice> findUnsyncedForDesktop(
+            @Param("businessId") String businessId,
+            Pageable pageable
+    );
+
     /**
      * Pending remote bills for Daraja C2B BillRef settle (barcode may be truncated / punctuation-stripped).
      */

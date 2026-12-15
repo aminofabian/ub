@@ -165,6 +165,7 @@ public class CounterOrderService {
         if (invoice.getCustomerPhone() == null || invoice.getCustomerPhone().isBlank()) {
             invoice.setCustomerPhone(account.getBuyerPhone());
         }
+        invoice.setCloudSyncedAt(null);
         groceryInvoiceRepository.save(invoice);
         return new CounterInvoiceAccountResponse(
                 true, account.getId(), account.getBuyerName(), account.getBusinessName(), invoice.getCustomerPhone());

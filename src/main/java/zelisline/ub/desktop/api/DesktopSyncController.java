@@ -40,6 +40,8 @@ import zelisline.ub.desktop.api.dto.AuditEventPushAck;
 import zelisline.ub.desktop.api.dto.AuditEventPushRequest;
 import zelisline.ub.desktop.api.dto.CloudCustomerSyncSnapshot;
 import zelisline.ub.desktop.api.dto.CloudSalesSnapshot;
+import zelisline.ub.desktop.api.dto.GroceryInvoiceSyncAck;
+import zelisline.ub.desktop.api.dto.GroceryInvoiceSyncSnapshot;
 import zelisline.ub.desktop.api.dto.InventoryMovementPushAck;
 import zelisline.ub.desktop.api.dto.InventoryMovementPushRequest;
 import zelisline.ub.desktop.api.dto.InventoryMovementSyncSnapshot;
@@ -80,6 +82,10 @@ import zelisline.ub.purchasing.repository.RawPurchaseSessionRepository;
 import zelisline.ub.purchasing.repository.StockMovementRepository;
 import zelisline.ub.inventory.domain.OrderPadItem;
 import zelisline.ub.inventory.repository.OrderPadItemRepository;
+import zelisline.ub.grocery.domain.GroceryInvoice;
+import zelisline.ub.grocery.domain.GroceryInvoiceLine;
+import zelisline.ub.grocery.repository.GroceryInvoiceLineRepository;
+import zelisline.ub.grocery.repository.GroceryInvoiceRepository;
 import zelisline.ub.purchasing.repository.SupplierInvoiceLineRepository;
 import zelisline.ub.purchasing.repository.SupplierInvoiceRepository;
 import zelisline.ub.sales.domain.Sale;
@@ -182,6 +188,8 @@ public class DesktopSyncController {
     private final SalesCreditNoteRepository salesCreditNoteRepository;
     private final StockMovementRepository stockMovementRepository;
     private final OrderPadItemRepository orderPadItemRepository;
+    private final GroceryInvoiceRepository groceryInvoiceRepository;
+    private final GroceryInvoiceLineRepository groceryInvoiceLineRepository;
     private final zelisline.ub.pharmacy.application.DesktopTillPolicy desktopTillPolicy;
 
     private static final Logger log = LoggerFactory.getLogger(DesktopSyncController.class);
@@ -430,6 +438,91 @@ public class DesktopSyncController {
             o.getCreatedAt(),
             o.getUpdatedAt(),
             o.getDeletedAt()
+        );
+    }
+
+    /**
+     * Forwarded (non-remote) grocery invoices changed on the online shop since
+     * the till's cursor. The same bill can then be paid on the desktop.
+     */
+    @GetMapping("/grocery-invoices")
+    public GroceryInvoiceSyncSnapshot groceryInvoices(
+            @RequestParam(defaultValue = "1970-01-01T00:00:00Z") String since,
+            @RequestParam(value = "sinceId", required = false, defaultValue = "") String sinceId,
+            @RequestParam(value = "limit", required = false, defaultValue = "200") int limit,
+            HttpServletRequest request) {
+        String businessId = TenantRequestIds.resolveBusinessId(request);
+        Instant cursor;
+        try {
+            cursor = Instant.parse(since);
+        } catch (RuntimeException e) {
+            throw new ResponseStatusException(
+                HttpStatus.BAD_REQUEST,
+                "since must be an ISO-8601 instant"
+            );
+        }
+        int size = Math.max(1, Math.min(limit, 200));
+        List<GroceryInvoice> rows = groceryInvoiceRepository.findForDesktopSync(
+            businessId,
+            cursor,
+            sinceId == null ? "" : sinceId,
+            PageRequest.of(0, size)
+        );
+        List<GroceryInvoiceSyncSnapshot.InvoiceData> data = rows.stream()
+            .map(inv -> toGroceryInvoiceData(
+                inv,
+                groceryInvoiceLineRepository.findByInvoiceIdOrderByLineIndex(inv.getId())))
+            .toList();
+        return new GroceryInvoiceSyncSnapshot(data);
+    }
+
+    /** Till → cloud forwarded invoices (pending, locks, paid, cancelled, expired). */
+    @PostMapping("/grocery-invoices")
+    public GroceryInvoiceSyncAck ingestGroceryInvoices(
+            @Valid @RequestBody GroceryInvoiceSyncSnapshot body,
+            HttpServletRequest request) {
+        String businessId = TenantRequestIds.resolveBusinessId(request);
+        return ingestService.ingestGroceryInvoices(businessId, body);
+    }
+
+    private static GroceryInvoiceSyncSnapshot.InvoiceData toGroceryInvoiceData(
+            GroceryInvoice inv,
+            List<GroceryInvoiceLine> lines) {
+        return new GroceryInvoiceSyncSnapshot.InvoiceData(
+            inv.getId(),
+            inv.getBranchId(),
+            inv.getStatus(),
+            inv.getBarcodeCode(),
+            inv.getSubtotal(),
+            inv.getGrandTotal(),
+            inv.getCreatedBy(),
+            inv.getCancelledBy(),
+            inv.getCancelledAt(),
+            inv.getCancelledReason(),
+            inv.getPaidBy(),
+            inv.getPaidAt(),
+            inv.getSaleId(),
+            inv.getLockedBy(),
+            inv.getLockedAt(),
+            inv.getLockExpiresAt(),
+            inv.getExpiresAt(),
+            inv.getNotes(),
+            inv.getCustomerPhone(),
+            inv.getCustomerId(),
+            inv.getTradeAccountId(),
+            inv.getCreatedAt(),
+            inv.getUpdatedAt(),
+            lines.stream()
+                .map(l -> new GroceryInvoiceSyncSnapshot.LineData(
+                    l.getId(),
+                    l.getItemId(),
+                    l.getItemName(),
+                    l.getLineIndex(),
+                    l.getQuantity(),
+                    l.getUnitName(),
+                    l.getUnitPrice(),
+                    l.getLineTotal()))
+                .toList()
         );
     }
 

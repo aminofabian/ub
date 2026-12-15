@@ -457,6 +457,7 @@ public class GroceryInvoiceService {
         invoice.setLockedBy(null);
         invoice.setLockedAt(null);
         invoice.setLockExpiresAt(null);
+        invoice.setCloudSyncedAt(null);
         invoiceRepository.save(invoice);
 
         List<GroceryInvoiceLine> lines = lineRepository.findByInvoiceIdOrderByLineIndex(invoiceId);
@@ -635,6 +636,7 @@ public class GroceryInvoiceService {
         invoice.setLockedBy(null);
         invoice.setLockedAt(null);
         invoice.setLockExpiresAt(null);
+        invoice.setCloudSyncedAt(null);
         invoiceRepository.save(invoice);
 
         try {
@@ -682,6 +684,7 @@ public class GroceryInvoiceService {
         // If already locked by this user, extend the lock
         if (invoice.getLockedBy() != null && invoice.getLockedBy().equals(userId)) {
             invoice.setLockExpiresAt(Instant.now().plus(GroceryConstants.LOCK_EXPIRY_MINUTES, ChronoUnit.MINUTES));
+            invoice.setCloudSyncedAt(null);
             invoiceRepository.save(invoice);
             List<GroceryInvoiceLine> lines = lineRepository.findByInvoiceIdOrderByLineIndex(invoiceId);
             return toResponse(invoice, lines);
@@ -700,6 +703,7 @@ public class GroceryInvoiceService {
         invoice.setLockedBy(userId);
         invoice.setLockedAt(Instant.now());
         invoice.setLockExpiresAt(Instant.now().plus(GroceryConstants.LOCK_EXPIRY_MINUTES, ChronoUnit.MINUTES));
+        invoice.setCloudSyncedAt(null);
         invoiceRepository.save(invoice);
 
         List<GroceryInvoiceLine> lines = lineRepository.findByInvoiceIdOrderByLineIndex(invoiceId);
@@ -734,6 +738,7 @@ public class GroceryInvoiceService {
         invoice.setLockedBy(null);
         invoice.setLockedAt(null);
         invoice.setLockExpiresAt(null);
+        invoice.setCloudSyncedAt(null);
         invoiceRepository.save(invoice);
 
         List<GroceryInvoiceLine> lines = lineRepository.findByInvoiceIdOrderByLineIndex(invoiceId);
@@ -764,6 +769,7 @@ public class GroceryInvoiceService {
             invoice.setLockedBy(null);
             invoice.setLockedAt(null);
             invoice.setLockExpiresAt(null);
+            invoice.setCloudSyncedAt(null);
             invoiceRepository.save(invoice);
             count++;
 

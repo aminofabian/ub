@@ -104,6 +104,14 @@ public class GroceryInvoice {
     @Column(name = "last_stk_at")
     private Instant lastStkAt;
 
+    /**
+     * Desktop sync: null on a local forwarded invoice until the online shop
+     * accepts it; stamped on cloud-origin invoices pulled to the till and on
+     * local changes once uploaded. The column exists from V460.
+     */
+    @Column(name = "cloud_synced_at")
+    private Instant cloudSyncedAt;
+
     @Version
     @Column(name = "version", nullable = false)
     private long version;

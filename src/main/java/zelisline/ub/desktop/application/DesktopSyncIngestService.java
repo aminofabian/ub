@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
@@ -26,6 +27,8 @@ import zelisline.ub.desktop.api.dto.InventoryMovementPushAck;
 import zelisline.ub.desktop.api.dto.InventoryMovementPushRequest;
 import zelisline.ub.desktop.api.dto.OrderPadSyncAck;
 import zelisline.ub.desktop.api.dto.OrderPadSyncSnapshot;
+import zelisline.ub.desktop.api.dto.GroceryInvoiceSyncAck;
+import zelisline.ub.desktop.api.dto.GroceryInvoiceSyncSnapshot;
 import zelisline.ub.desktop.api.dto.ShiftSyncAck;
 import zelisline.ub.desktop.api.dto.ShiftSyncRequest;
 import zelisline.ub.desktop.api.dto.StockReconcileSnapshot;
@@ -41,6 +44,11 @@ import zelisline.ub.credits.repository.CustomerPhoneRepository;
 import zelisline.ub.credits.repository.CustomerRepository;
 import zelisline.ub.catalog.domain.Item;
 import zelisline.ub.catalog.repository.ItemRepository;
+import zelisline.ub.grocery.GroceryConstants;
+import zelisline.ub.grocery.domain.GroceryInvoice;
+import zelisline.ub.grocery.domain.GroceryInvoiceLine;
+import zelisline.ub.grocery.repository.GroceryInvoiceLineRepository;
+import zelisline.ub.grocery.repository.GroceryInvoiceRepository;
 import zelisline.ub.identity.repository.UserRepository;
 import zelisline.ub.inventory.domain.OrderPadItem;
 import zelisline.ub.inventory.repository.OrderPadItemRepository;
@@ -57,6 +65,7 @@ import zelisline.ub.sales.repository.SaleItemRepository;
 import zelisline.ub.sales.repository.SalePaymentRepository;
 import zelisline.ub.sales.repository.SaleRepository;
 import zelisline.ub.sales.repository.ShiftRepository;
+import zelisline.ub.wholesale.repository.TradeAccountRepository;
 import zelisline.ub.suppliers.application.SupplierPayoutPhoneVerificationService;
 import zelisline.ub.suppliers.domain.Supplier;
 import zelisline.ub.suppliers.domain.SupplierContact;
@@ -105,6 +114,7 @@ public class DesktopSyncIngestService {
     private final SalePaymentRepository salePaymentRepository;
     private final SaleTaxService saleTaxService;
     private final CustomerRepository customerRepository;
+    private final TradeAccountRepository tradeAccountRepository;
     private final CustomerPhoneRepository customerPhoneRepository;
     private final CreditAccountRepository creditAccountRepository;
     private final SupplierRepository supplierRepository;
@@ -115,6 +125,8 @@ public class DesktopSyncIngestService {
     private final SupplierInvoiceLineRepository supplierInvoiceLineRepository;
     private final ItemRepository itemRepository;
     private final OrderPadItemRepository orderPadItemRepository;
+    private final GroceryInvoiceRepository groceryInvoiceRepository;
+    private final GroceryInvoiceLineRepository groceryInvoiceLineRepository;
     private final UserRepository userRepository;
     private final BranchRepository branchRepository;
     private final StockMovementRepository stockMovementRepository;
@@ -437,6 +449,257 @@ public class DesktopSyncIngestService {
             accepted.add(d.id());
         }
         return new OrderPadSyncAck(accepted, rejected);
+    }
+
+    /**
+     * Adopt non-remote forwarded invoices from the till: pending bills, locks,
+     * payments, cancellations and expiry. The till's sale, if the invoice is
+     * paid, must already exist in the cloud; the till pushes sales before these.
+     * This method records the state and announces it to the web UI; it does not
+     * create the sale or deduct stock (the sales and stock streams do that).
+     */
+    @Transactional
+    public GroceryInvoiceSyncAck ingestGroceryInvoices(
+            String businessId,
+            GroceryInvoiceSyncSnapshot request) {
+        if (request == null || request.invoices() == null || request.invoices().isEmpty()) {
+            throw new ResponseStatusException(
+                HttpStatus.BAD_REQUEST,
+                "Batch is empty — provide at least one forwarded invoice"
+            );
+        }
+        List<String> accepted = new ArrayList<>();
+        List<String> rejected = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (GroceryInvoiceSyncSnapshot.InvoiceData d : request.invoices()) {
+            if (d == null || d.id() == null || d.id().isBlank()) {
+                rejected.add(d == null ? "" : String.valueOf(d.id()));
+                continue;
+            }
+            if (!seen.add(d.id())) {
+                rejected.add(d.id());
+                continue;
+            }
+            if (!isGroceryStatus(d.status())) {
+                rejected.add(d.id());
+                continue;
+            }
+            if (branchRepository.findByIdAndBusinessIdAndDeletedAtIsNull(d.branchId(), businessId).isEmpty()) {
+                rejected.add(d.id());
+                continue;
+            }
+            if (!userExists(businessId, d.createdBy())
+                    || (d.paidBy() != null && !userExists(businessId, d.paidBy()))
+                    || (d.cancelledBy() != null && !userExists(businessId, d.cancelledBy()))
+                    || (d.lockedBy() != null && !userExists(businessId, d.lockedBy()))) {
+                rejected.add(d.id());
+                continue;
+            }
+            if ((d.customerId() != null
+                    && customerRepository.findByIdAndBusinessIdAndDeletedAtIsNull(d.customerId(), businessId).isEmpty())
+                    || (d.tradeAccountId() != null
+                    && tradeAccountRepository.findByIdAndBusinessId(d.tradeAccountId(), businessId).isEmpty())) {
+                rejected.add(d.id());
+                continue;
+            }
+            boolean paid = GroceryConstants.STATUS_PAID.equals(d.status());
+            if (paid) {
+                if (d.paidBy() == null || d.saleId() == null
+                        || saleRepository.findByIdAndBusinessId(d.saleId(), businessId).isEmpty()) {
+                    rejected.add(d.id());
+                    continue;
+                }
+            }
+            if (d.lines() == null || d.lines().isEmpty()) {
+                rejected.add(d.id());
+                continue;
+            }
+            boolean invalidLine = false;
+            for (GroceryInvoiceSyncSnapshot.LineData line : d.lines()) {
+                if (line == null || line.itemId() == null || line.quantity() == null
+                        || line.quantity().signum() <= 0
+                        || itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull(line.itemId(), businessId).isEmpty()) {
+                    invalidLine = true;
+                    break;
+                }
+            }
+            if (invalidLine) {
+                rejected.add(d.id());
+                continue;
+            }
+            var barcodeOwner = groceryInvoiceRepository.findByBarcodeCode(d.barcodeCode());
+            if (barcodeOwner.isPresent() && !barcodeOwner.get().getId().equals(d.id())) {
+                rejected.add(d.id());
+                continue;
+            }
+            GroceryInvoice invoice = groceryInvoiceRepository.findById(d.id()).orElse(null);
+            if (invoice != null && !businessId.equals(invoice.getBusinessId())) {
+                rejected.add(d.id());
+                continue;
+            }
+            if (invoice != null && invoice.isRemote()) {
+                rejected.add(d.id());
+                continue;
+            }
+            boolean isNew = invoice == null;
+            String oldStatus = isNew ? null : invoice.getStatus();
+            String oldLockedBy = isNew ? null : invoice.getLockedBy();
+            if (!isNew && isTerminalGroceryStatus(oldStatus)) {
+                // Once paid, cancelled or expired, a late till copy must not
+                // reopen it. Acknowledge it so the till stops retrying; the
+                // authoritative terminal row comes back on the next pull.
+                accepted.add(d.id());
+                continue;
+            }
+            if (isNew) {
+                invoice = new GroceryInvoice();
+                invoice.setId(d.id());
+                invoice.setBusinessId(businessId);
+                invoice.setCreatedAt(d.createdAt() == null ? Instant.now() : d.createdAt());
+            }
+            invoice.setBranchId(d.branchId());
+            invoice.setStatus(d.status());
+            invoice.setBarcodeCode(d.barcodeCode());
+            invoice.setSubtotal(d.subtotal());
+            invoice.setGrandTotal(d.grandTotal());
+            invoice.setCreatedBy(d.createdBy());
+            boolean cancelled = GroceryConstants.STATUS_CANCELLED.equals(d.status());
+            invoice.setCancelledBy(cancelled ? d.cancelledBy() : null);
+            invoice.setCancelledAt(cancelled ? d.cancelledAt() : null);
+            invoice.setCancelledReason(cancelled ? d.cancelledReason() : null);
+            invoice.setPaidBy(paid ? d.paidBy() : null);
+            invoice.setPaidAt(paid ? d.paidAt() : null);
+            invoice.setSaleId(paid ? d.saleId() : null);
+            boolean pending = GroceryConstants.STATUS_PENDING_PAYMENT.equals(d.status());
+            boolean locked = pending && d.lockedBy() != null && !d.lockedBy().isBlank();
+            invoice.setLockedBy(locked ? d.lockedBy() : null);
+            invoice.setLockedAt(locked ? d.lockedAt() : null);
+            invoice.setLockExpiresAt(locked ? d.lockExpiresAt() : null);
+            invoice.setExpiresAt(d.expiresAt());
+            invoice.setNotes(d.notes());
+            invoice.setCustomerPhone(d.customerPhone());
+            invoice.setCustomerId(d.customerId());
+            invoice.setTradeAccountId(d.tradeAccountId());
+            invoice.setRemote(false);
+            invoice.setCloudSyncedAt(null);
+            groceryInvoiceRepository.save(invoice);
+
+            List<GroceryInvoiceLine> oldLines =
+                groceryInvoiceLineRepository.findByInvoiceIdOrderByLineIndex(d.id());
+            if (!oldLines.isEmpty()) {
+                groceryInvoiceLineRepository.deleteAll(oldLines);
+                groceryInvoiceLineRepository.flush();
+            }
+            List<GroceryInvoiceLine> lines = new ArrayList<>();
+            for (GroceryInvoiceSyncSnapshot.LineData l : d.lines()) {
+                GroceryInvoiceLine line = new GroceryInvoiceLine();
+                line.setId(l.id());
+                line.setInvoiceId(d.id());
+                line.setItemId(l.itemId());
+                line.setItemName(l.itemName());
+                line.setLineIndex(l.lineIndex());
+                line.setQuantity(l.quantity());
+                line.setUnitName(l.unitName());
+                line.setUnitPrice(l.unitPrice());
+                line.setLineTotal(l.lineTotal());
+                lines.add(line);
+            }
+            groceryInvoiceLineRepository.saveAll(lines);
+            publishSyncedGroceryInvoice(businessId, invoice, isNew, oldStatus, oldLockedBy, lines.size());
+            accepted.add(d.id());
+        }
+        return new GroceryInvoiceSyncAck(accepted, rejected);
+    }
+
+    private boolean userExists(String businessId, String userId) {
+        return userId != null
+            && userRepository.findByIdAndBusinessIdAndDeletedAtIsNull(userId, businessId).isPresent();
+    }
+
+    private static boolean isGroceryStatus(String status) {
+        return GroceryConstants.STATUS_PENDING_PAYMENT.equals(status)
+            || GroceryConstants.STATUS_PAID.equals(status)
+            || GroceryConstants.STATUS_CANCELLED.equals(status)
+            || GroceryConstants.STATUS_EXPIRED.equals(status);
+    }
+
+    private static boolean isTerminalGroceryStatus(String status) {
+        return GroceryConstants.STATUS_PAID.equals(status)
+            || GroceryConstants.STATUS_CANCELLED.equals(status)
+            || GroceryConstants.STATUS_EXPIRED.equals(status);
+    }
+
+    private void publishSyncedGroceryInvoice(
+            String businessId,
+            GroceryInvoice invoice,
+            boolean isNew,
+            String oldStatus,
+            String oldLockedBy,
+            int lineCount) {
+        String barcode = invoice.getBarcodeCode();
+        if (isNew) {
+            if (GroceryConstants.STATUS_PENDING_PAYMENT.equals(invoice.getStatus())) {
+                eventPublisher.publishEvent(new RealtimeBridge.GroceryInvoiceCreatedEvent(
+                    businessId, invoice.getBranchId(), invoice.getId(), barcode,
+                    invoice.getGrandTotal(), lineCount, invoice.getCreatedBy(),
+                    userName(businessId, invoice.getCreatedBy(), "Clerk"), false,
+                    invoice.getCustomerPhone()));
+                if (invoice.getLockedBy() != null) {
+                    eventPublisher.publishEvent(new RealtimeBridge.GroceryInvoiceLockedEvent(
+                        businessId, invoice.getBranchId(), invoice.getId(), barcode,
+                        invoice.getLockedBy(),
+                        userName(businessId, invoice.getLockedBy(), "Cashier")));
+                }
+            } else if (GroceryConstants.STATUS_PAID.equals(invoice.getStatus())) {
+                eventPublisher.publishEvent(new RealtimeBridge.GroceryInvoicePaidEvent(
+                    businessId, invoice.getBranchId(), invoice.getId(), barcode,
+                    invoice.getSaleId(), invoice.getPaidBy(),
+                    userName(businessId, invoice.getPaidBy(), "Cashier")));
+            } else if (GroceryConstants.STATUS_CANCELLED.equals(invoice.getStatus())) {
+                eventPublisher.publishEvent(new RealtimeBridge.GroceryInvoiceCancelledEvent(
+                    businessId, invoice.getBranchId(), invoice.getId(), barcode));
+            } else if (GroceryConstants.STATUS_EXPIRED.equals(invoice.getStatus())) {
+                eventPublisher.publishEvent(new RealtimeBridge.GroceryInvoiceExpiredEvent(
+                    businessId, invoice.getBranchId(), invoice.getId(), barcode));
+            }
+            return;
+        }
+        if (!Objects.equals(oldStatus, invoice.getStatus())) {
+            if (GroceryConstants.STATUS_PAID.equals(invoice.getStatus())) {
+                eventPublisher.publishEvent(new RealtimeBridge.GroceryInvoicePaidEvent(
+                    businessId, invoice.getBranchId(), invoice.getId(), barcode,
+                    invoice.getSaleId(), invoice.getPaidBy(),
+                    userName(businessId, invoice.getPaidBy(), "Cashier")));
+            } else if (GroceryConstants.STATUS_CANCELLED.equals(invoice.getStatus())) {
+                eventPublisher.publishEvent(new RealtimeBridge.GroceryInvoiceCancelledEvent(
+                    businessId, invoice.getBranchId(), invoice.getId(), barcode));
+            } else if (GroceryConstants.STATUS_EXPIRED.equals(invoice.getStatus())) {
+                eventPublisher.publishEvent(new RealtimeBridge.GroceryInvoiceExpiredEvent(
+                    businessId, invoice.getBranchId(), invoice.getId(), barcode));
+            }
+            return;
+        }
+        if (GroceryConstants.STATUS_PENDING_PAYMENT.equals(invoice.getStatus())) {
+            if (oldLockedBy == null && invoice.getLockedBy() != null) {
+                eventPublisher.publishEvent(new RealtimeBridge.GroceryInvoiceLockedEvent(
+                    businessId, invoice.getBranchId(), invoice.getId(), barcode,
+                    invoice.getLockedBy(),
+                    userName(businessId, invoice.getLockedBy(), "Cashier")));
+            } else if (oldLockedBy != null && invoice.getLockedBy() == null) {
+                eventPublisher.publishEvent(new RealtimeBridge.GroceryInvoiceUnlockedEvent(
+                    businessId, invoice.getBranchId(), invoice.getId(), barcode));
+            }
+        }
+    }
+
+    private String userName(String businessId, String userId, String fallback) {
+        if (userId == null || userId.isBlank()) {
+            return fallback;
+        }
+        return userRepository.findByIdAndBusinessIdAndDeletedAtIsNull(userId, businessId)
+            .map(u -> u.getName())
+            .filter(n -> n != null && !n.isBlank())
+            .orElse(fallback);
     }
 
     private void upsertCustomer(String businessId, ShiftSyncRequest.CustomerData data, boolean movementMode) {

@@ -54,6 +54,7 @@ import zelisline.ub.tenancy.api.TenantRequestIds;
 import zelisline.ub.tenancy.api.dto.PublicSignInDestinationResponse;
 import zelisline.ub.tenancy.application.BusinessOwnerClaimService;
 import zelisline.ub.tenancy.application.PublicSignInDestinationService;
+import zelisline.ub.tenancy.application.SignupBlacklistService;
 import zelisline.ub.tenancy.domain.Business;
 import zelisline.ub.tenancy.repository.BusinessRepository;
 
@@ -91,6 +92,7 @@ public class GoogleOAuthService {
     private final PasswordEncoder passwordEncoder;
     private final RefreshTokenCookieSupport refreshTokenCookieSupport;
     private final ObjectMapper objectMapper;
+    private final SignupBlacklistService signupBlacklistService;
 
     @Value("${app.public.frontend-base-url:http://localhost:3000}")
     private String frontendBaseUrl;
@@ -684,6 +686,8 @@ public class GoogleOAuthService {
                 || OAuthLoginState.INTENT_SHOP_PICK.equals(row.getIntent())) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "No shop for this Google account");
         }
+
+        signupBlacklistService.assertEmailAllowed(email);
 
         User user = new User();
         user.setId(UUID.randomUUID().toString());

@@ -63,6 +63,7 @@ public class PublicHostResolverService {
     private final RegionDefaults regionDefaults;
     private final RegionCatalogAuditService regionCatalogAuditService;
     private final SubscriptionAccessPolicy subscriptionAccessPolicy;
+    private final SignupBlacklistService signupBlacklistService;
 
     /** Absent in unit tests that construct the service by hand. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -81,7 +82,8 @@ public class PublicHostResolverService {
             UserRepository userRepository,
             RegionDefaults regionDefaults,
             RegionCatalogAuditService regionCatalogAuditService,
-            SubscriptionAccessPolicy subscriptionAccessPolicy) {
+            SubscriptionAccessPolicy subscriptionAccessPolicy,
+            SignupBlacklistService signupBlacklistService) {
         this.domainMappingRepository = domainMappingRepository;
         this.businessRepository = businessRepository;
         this.branchRepository = branchRepository;
@@ -95,6 +97,7 @@ public class PublicHostResolverService {
         this.regionDefaults = regionDefaults;
         this.regionCatalogAuditService = regionCatalogAuditService;
         this.subscriptionAccessPolicy = subscriptionAccessPolicy;
+        this.signupBlacklistService = signupBlacklistService;
     }
 
     /**
@@ -191,6 +194,7 @@ public class PublicHostResolverService {
     @Transactional
     public PublicHostResolveResponse onboardBusiness(
             String name, String rawHost, String countryCode, String requestedSlug) {
+        signupBlacklistService.assertBusinessNameAllowed(name);
         String lookup = TenantHostParsing.hostnameOnly(rawHost);
         if (lookup == null) {
             throw new ResponseStatusException(

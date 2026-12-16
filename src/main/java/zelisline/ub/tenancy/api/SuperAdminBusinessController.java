@@ -41,6 +41,7 @@ import zelisline.ub.tenancy.api.dto.UpdateSaBusinessUserStatusRequest;
 import zelisline.ub.tenancy.api.dto.AddDomainRequest;
 import zelisline.ub.tenancy.application.BusinessDeletionService;
 import zelisline.ub.tenancy.application.TenancyService;
+import zelisline.ub.tenancy.application.TenantBlockService;
 import zelisline.ub.till.api.dto.SaBusinessPrintersResponse;
 import zelisline.ub.till.api.dto.SaPrinterSummaryResponse;
 import zelisline.ub.till.application.SaPrinterOverviewService;
@@ -53,6 +54,7 @@ import zelisline.ub.till.application.TillPrinterStatusService;
 public class SuperAdminBusinessController {
 
     private final TenancyService tenancyService;
+    private final TenantBlockService tenantBlockService;
     private final BusinessDeletionService businessDeletionService;
     private final SuperAdminImpersonationService superAdminImpersonationService;
     private final MerchantOnboardingSequenceService onboardingSequenceService;
@@ -88,6 +90,16 @@ public class SuperAdminBusinessController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteBusiness(@PathVariable String businessId) {
         businessDeletionService.deleteBusinessAndUsers(businessId);
+    }
+
+    /**
+     * Permanently block this tenant and blacklist its shop name plus owner
+     * emails and phones from signing up again. Repeating the call is safe.
+     */
+    @PostMapping("/{businessId}/block")
+    public BusinessResponse blockBusiness(@PathVariable String businessId) {
+        tenantBlockService.blockTenant(businessId, requireSuperAdminId());
+        return tenancyService.getBusiness(businessId);
     }
 
     /**

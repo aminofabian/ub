@@ -2,6 +2,8 @@ package zelisline.ub.storeroom.application;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -31,36 +33,59 @@ public class StoreItemService {
 
     @Transactional(readOnly = true)
     public List<StoreItemResponse> list(String businessId, String branchId) {
-        List<StoreItem> rows = storeItemRepository.findByBusinessIdOrderByNameAsc(businessId);
+        String branch = requireBranch(branchId);
+        List<StoreItem> rows = storeItemRepository
+                .findByBusinessIdAndBranchIdOrderByNameAsc(businessId, branch);
         StoreRoomMode mode = storeRoomSettingsService.currentMode(businessId);
-        Map<String, LinkedStock> stock = liveStockFor(businessId, mode, rows, branchId);
+        Map<String, LinkedStock> stock = liveStockFor(businessId, mode, rows, branch);
         return rows.stream().map(row -> toResponse(row, stock)).toList();
+    }
+
+    /**
+     * Drops register rows that mirror products which have been deleted, so the store
+     * room does not keep links to products the catalogue no longer has.
+     *
+     * @return how many register rows were removed
+     */
+    @Transactional
+    public int deleteLinkedToItems(String businessId, Collection<String> itemIds) {
+        if (itemIds == null || itemIds.isEmpty()) {
+            return 0;
+        }
+        return storeItemRepository.deleteByBusinessIdAndItemIdIn(
+                businessId, new LinkedHashSet<>(itemIds));
     }
 
     @Transactional
     public StoreItemResponse create(String businessId, CreateStoreItemRequest request, String branchId) {
+        String branch = requireBranch(branchId);
         String barcode = normalizeBarcode(request.barcode());
-        assertBarcodeAvailable(businessId, barcode, null);
+        assertBarcodeAvailable(businessId, branch, barcode, null);
 
         StoreRoomMode mode = storeRoomSettingsService.currentMode(businessId);
         Item linked = request.itemId() == null || request.itemId().isBlank()
                 ? null
                 : storeRoomSettingsService.requireLinkableItem(businessId, request.itemId());
+        if (linked == null && mode == StoreRoomMode.CONNECTED && barcode != null) {
+            linked = storeRoomSettingsService.findProductByBarcode(businessId, barcode)
+                    .orElse(null);
+        }
 
         StoreItem row = new StoreItem();
         row.setBusinessId(businessId);
+        row.setBranchId(branch);
         row.setName(request.name().trim());
         row.setBarcode(
                 barcode != null
                         ? barcode
-                        : borrowedBarcode(businessId, linked, null));
+                        : borrowedBarcode(businessId, branch, linked, null));
         row.setItemId(linked == null ? null : linked.getId());
         row.setQuantity(request.quantity());
         row.setExpiryDate(request.expiryDate());
         row.setBuyingPrice(normalizeMoney(request.buyingPrice()));
         storeItemRepository.save(row);
 
-        return toResponse(row, liveStockFor(businessId, mode, List.of(row), branchId));
+        return toResponse(row, liveStockFor(businessId, mode, List.of(row), branch));
     }
 
     @Transactional
@@ -70,7 +95,8 @@ public class StoreItemService {
             PatchStoreItemRequest request,
             String branchId
     ) {
-        StoreItem row = storeItemRepository.findByIdAndBusinessId(id, businessId)
+        String branch = requireBranch(branchId);
+        StoreItem row = storeItemRepository.findByIdAndBusinessIdAndBranchId(id, businessId, branch)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Store item not found"));
 
         StoreRoomMode mode = storeRoomSettingsService.currentMode(businessId);
@@ -84,7 +110,7 @@ public class StoreItemService {
         }
         if (request.barcode() != null) {
             String barcode = normalizeBarcode(request.barcode());
-            assertBarcodeAvailable(businessId, barcode, id);
+            assertBarcodeAvailable(businessId, branch, barcode, id);
             row.setBarcode(barcode);
         }
         if (request.quantity() != null) {
@@ -107,17 +133,18 @@ public class StoreItemService {
             Item linked = storeRoomSettingsService.requireLinkableItem(businessId, request.itemId());
             row.setItemId(linked.getId());
             if (row.getBarcode() == null) {
-                row.setBarcode(borrowedBarcode(businessId, linked, id));
+                row.setBarcode(borrowedBarcode(businessId, branch, linked, id));
             }
         }
 
         storeItemRepository.save(row);
-        return toResponse(row, liveStockFor(businessId, mode, List.of(row), branchId));
+        return toResponse(row, liveStockFor(businessId, mode, List.of(row), branch));
     }
 
     @Transactional
-    public void delete(String businessId, String id) {
-        StoreItem row = storeItemRepository.findByIdAndBusinessId(id, businessId)
+    public void delete(String businessId, String id, String branchId) {
+        String branch = requireBranch(branchId);
+        StoreItem row = storeItemRepository.findByIdAndBusinessIdAndBranchId(id, businessId, branch)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Store item not found"));
         storeItemRepository.delete(row);
     }
@@ -146,10 +173,10 @@ public class StoreItemService {
     }
 
     /**
-     * A linked product's barcode, but only when no other store-room row already
-     * claims it — {@code uq_store_items_business_barcode} would reject the insert.
+     * A linked product's barcode, but only when no other row in this branch's store
+     * room already claims it — {@code uq_store_items_branch_barcode} would reject the insert.
      */
-    private String borrowedBarcode(String businessId, Item linked, String excludeId) {
+    private String borrowedBarcode(String businessId, String branchId, Item linked, String excludeId) {
         if (linked == null) {
             return null;
         }
@@ -158,8 +185,10 @@ public class StoreItemService {
             return null;
         }
         boolean taken = excludeId == null
-                ? storeItemRepository.existsByBusinessIdAndBarcode(businessId, productBarcode)
-                : storeItemRepository.existsByBusinessIdAndBarcodeAndIdNot(businessId, productBarcode, excludeId);
+                ? storeItemRepository.existsByBusinessIdAndBranchIdAndBarcode(
+                        businessId, branchId, productBarcode)
+                : storeItemRepository.existsByBusinessIdAndBranchIdAndBarcodeAndIdNot(
+                        businessId, branchId, productBarcode, excludeId);
         return taken ? null : productBarcode;
     }
 
@@ -173,16 +202,28 @@ public class StoreItemService {
         }
     }
 
-    private void assertBarcodeAvailable(String businessId, String barcode, String excludeId) {
+    private void assertBarcodeAvailable(
+            String businessId, String branchId, String barcode, String excludeId) {
         if (barcode == null) {
             return;
         }
         boolean taken = excludeId == null
-                ? storeItemRepository.existsByBusinessIdAndBarcode(businessId, barcode)
-                : storeItemRepository.existsByBusinessIdAndBarcodeAndIdNot(businessId, barcode, excludeId);
+                ? storeItemRepository.existsByBusinessIdAndBranchIdAndBarcode(
+                        businessId, branchId, barcode)
+                : storeItemRepository.existsByBusinessIdAndBranchIdAndBarcodeAndIdNot(
+                        businessId, branchId, barcode, excludeId);
         if (taken) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Barcode already in use");
         }
+    }
+
+    private static String requireBranch(String branchId) {
+        if (branchId == null || branchId.isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "This shop has no branch yet. Add a branch first.");
+        }
+        return branchId.trim();
     }
 
     private static String normalizeBarcode(String raw) {
@@ -202,6 +243,12 @@ public class StoreItemService {
 
     private StoreItemResponse toResponse(StoreItem row, Map<String, LinkedStock> stock) {
         LinkedStock linked = row.getItemId() == null ? null : stock.get(row.getItemId());
+        LocalDate earliestExpiry = linked != null && linked.earliestExpiryDate() != null
+                ? linked.earliestExpiryDate()
+                : row.getExpiryDate();
+        BigDecimal stockValue = linked != null
+                ? linked.stockValue()
+                : stockValueFor(row);
         return new StoreItemResponse(
                 row.getId(),
                 row.getName(),
@@ -210,9 +257,20 @@ public class StoreItemService {
                 row.getQuantity(),
                 row.getExpiryDate(),
                 row.getBuyingPrice(),
+                linked == null ? null : linked.minStockLevel(),
+                linked == null ? null : linked.reorderLevel(),
+                earliestExpiry,
+                linked != null ? linked.lowStock() : row.getQuantity() <= 0,
+                stockValue,
                 linked == null ? null : linked.quantity(),
                 linked == null ? null : linked.itemName(),
                 row.getCreatedAt(),
                 row.getUpdatedAt());
+    }
+
+    private static BigDecimal stockValueFor(StoreItem row) {
+        BigDecimal cost = row.getBuyingPrice() == null ? BigDecimal.ZERO : row.getBuyingPrice();
+        return BigDecimal.valueOf(row.getQuantity()).multiply(cost)
+                .setScale(2, RoundingMode.HALF_UP);
     }
 }

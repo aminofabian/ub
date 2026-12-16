@@ -41,8 +41,12 @@ public class StoreRoomInheritOrderController {
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
+        TenantPrincipal actor = CurrentTenantUser.optionalHuman(request).orElse(null);
         return inheritOrderService.preview(
-                TenantRequestIds.resolveBusinessId(request), purchaseOrderId);
+                TenantRequestIds.resolveBusinessId(request),
+                purchaseOrderId,
+                actor == null ? null : actor.branchId(),
+                actor == null ? null : actor.roleId());
     }
 
     @PostMapping

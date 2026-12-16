@@ -100,6 +100,15 @@ public class DataPermissionEvaluator implements PermissionEvaluator {
                     tenant.roleId()
             );
         }
+        if ("suppliers.order.generate".equals(perm)) {
+            // The feature's own key is the existing purchase-order write grant,
+            // plus cashier delegation when the owner enabled it.
+            return permissions.hasPermission(tenant.roleId(), "purchasing.path_a.write")
+                    || inventoryAccess.grantsDelegatedSupplierOrderGeneration(
+                            tenant.businessId(),
+                            tenant.roleId()
+                    );
+        }
         if ("suppliers.read".equals(perm)) {
             return inventoryAccess.grantsDelegatedPathAAccess(
                     tenant.businessId(),

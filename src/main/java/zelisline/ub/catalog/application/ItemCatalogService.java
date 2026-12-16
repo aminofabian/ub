@@ -84,6 +84,7 @@ import zelisline.ub.purchasing.repository.InventoryBatchRepository;
 import zelisline.ub.suppliers.application.SupplierLinkProvisioner;
 import zelisline.ub.sync.application.SyncConflictService;
 import zelisline.ub.sales.repository.SaleItemRepository;
+import zelisline.ub.storeroom.application.StoreItemService;
 import zelisline.ub.tenancy.repository.BranchRepository;
 
 @Service
@@ -117,6 +118,7 @@ public class ItemCatalogService {
     private final SyncConflictService syncConflictService;
     private final PackageVariantStockResolver packageVariantStockResolver;
     private final SaleItemRepository saleItemRepository;
+    private final StoreItemService storeItemService;
     private final AuditEventPublisher auditEventPublisher;
     private final AuditEventBuilder auditEventBuilder;
     private final ObjectProvider<zelisline.ub.onboarding.sequence.application.MerchantOnboardingSequenceService>
@@ -1331,12 +1333,14 @@ public class ItemCatalogService {
     public void deleteItem(String businessId, String itemId, boolean cascadeVariants, String actorUserId) {
         Item item = itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull(itemId, businessId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Item not found"));
+        List<String> deletedItemIds = new ArrayList<>();
         if (cascadeVariants && item.getVariantOfItemId() == null) {
             List<Item> children = itemRepository.findByBusinessIdAndVariantOfItemIdAndDeletedAtIsNullOrderBySkuAsc(
                     businessId, item.getId());
             for (Item child : children) {
                 softDeleteItem(child);
                 removeFromStockTakeChecklist(businessId, child.getId());
+                deletedItemIds.add(child.getId());
                 publishItemEvent(businessId, child, actorUserId, AuditEventTypes.ITEM_DELETED, null);
             }
             itemRepository.saveAll(children);
@@ -1344,6 +1348,11 @@ public class ItemCatalogService {
         softDeleteItem(item);
         itemRepository.save(item);
         removeFromStockTakeChecklist(businessId, item.getId());
+        deletedItemIds.add(item.getId());
+        // A store-room row mirrors its product; leaving it pointing at a tombstone makes
+        // the row open a product that no longer exists. Movement history stays (the FK
+        // nulls store_item_id rather than cascading).
+        storeItemService.deleteLinkedToItems(businessId, deletedItemIds);
         publishItemEvent(businessId, item, actorUserId, AuditEventTypes.ITEM_DELETED, null);
     }
 
@@ -1371,6 +1380,8 @@ public class ItemCatalogService {
             removeFromStockTakeChecklist(businessId, item.getId());
         }
         itemRepository.saveAll(items);
+        storeItemService.deleteLinkedToItems(
+                businessId, items.stream().map(Item::getId).toList());
         AuditEventActorType actorType = actorUserId != null && !actorUserId.isBlank()
                 ? AuditEventActorType.USER
                 : AuditEventActorType.SYSTEM;

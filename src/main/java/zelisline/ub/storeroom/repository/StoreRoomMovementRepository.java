@@ -14,6 +14,9 @@ public interface StoreRoomMovementRepository extends JpaRepository<StoreRoomMove
     /** Business-scoped load — never trust an id from the client on its own. */
     Optional<StoreRoomMovement> findByIdAndBusinessId(String id, String businessId);
 
+    Optional<StoreRoomMovement> findByBusinessIdAndIdempotencyKey(
+            String businessId, String idempotencyKey);
+
     /**
      * Movements created inside {@code [from, to)}, newest first. The caller supplies
      * the window (the dashboard computes its own local-day boundaries) and a
@@ -21,6 +24,14 @@ public interface StoreRoomMovementRepository extends JpaRepository<StoreRoomMove
      */
     List<StoreRoomMovement> findByBusinessIdAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtDesc(
             String businessId,
+            Instant from,
+            Instant to,
+            Pageable pageable
+    );
+
+    List<StoreRoomMovement> findByBusinessIdAndBranchIdAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtDesc(
+            String businessId,
+            String branchId,
             Instant from,
             Instant to,
             Pageable pageable

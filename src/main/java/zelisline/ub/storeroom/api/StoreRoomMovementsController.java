@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -24,6 +25,7 @@ import zelisline.ub.storeroom.api.dto.CreateStoreRoomMovementRequest;
 import zelisline.ub.storeroom.api.dto.DecideStoreRoomMovementRequest;
 import zelisline.ub.storeroom.api.dto.StoreRoomActivityResponse;
 import zelisline.ub.storeroom.api.dto.StoreRoomMovementResponse;
+import zelisline.ub.storeroom.application.StoreRoomBranchResolver;
 import zelisline.ub.storeroom.application.StoreRoomMovementService;
 import zelisline.ub.tenancy.api.TenantRequestIds;
 
@@ -44,6 +46,7 @@ import zelisline.ub.tenancy.api.TenantRequestIds;
 public class StoreRoomMovementsController {
 
     private final StoreRoomMovementService storeRoomMovementService;
+    private final StoreRoomBranchResolver branchResolver;
 
     /**
      * @param from      window start (ISO-8601 instant); defaults to 24h before {@code to}
@@ -53,6 +56,7 @@ public class StoreRoomMovementsController {
      * @param createdBy filter to one actor's user id
      * @param direction {@code in} or {@code out}
      * @param status    {@code applied}, {@code pending}, or {@code rejected}
+     * @param branchId  store room branch; defaults to the signed-in user's branch or the shop default
      */
     @GetMapping
     @PreAuthorize("hasPermission(null, 'catalog.items.read')")
@@ -64,13 +68,21 @@ public class StoreRoomMovementsController {
             @RequestParam(required = false) String createdBy,
             @RequestParam(required = false) String direction,
             @RequestParam(required = false) String status,
+            @RequestParam(required = false) String branchId,
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
+        String businessId = TenantRequestIds.resolveBusinessId(request);
+        TenantPrincipal actor = CurrentTenantUser.optionalHuman(request).orElse(null);
+        String branch = branchResolver.resolve(
+                businessId,
+                branchId,
+                actor == null ? null : actor.branchId(),
+                actor == null ? null : actor.roleId());
         return storeRoomMovementService.activity(
-                TenantRequestIds.resolveBusinessId(request),
+                businessId,
                 new StoreRoomMovementService.ActivityQuery(
-                        from, to, limit, reason, createdBy, direction, status));
+                        from, to, limit, reason, createdBy, direction, status, branch));
     }
 
     @PostMapping
@@ -78,6 +90,7 @@ public class StoreRoomMovementsController {
     @ResponseStatus(HttpStatus.CREATED)
     public StoreRoomMovementResponse record(
             @Valid @RequestBody CreateStoreRoomMovementRequest body,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             HttpServletRequest request
     ) {
         // Humans only: this writes stock and must be attributable to a person.
@@ -87,7 +100,8 @@ public class StoreRoomMovementsController {
                 actor.userId(),
                 actor.roleId(),
                 actor.branchId(),
-                body);
+                body,
+                idempotencyKey);
     }
 
     /** Applies a pending movement's stock effect. */

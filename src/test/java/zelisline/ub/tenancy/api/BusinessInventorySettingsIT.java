@@ -129,6 +129,8 @@ class BusinessInventorySettingsIT {
                         .value(false))
                 .andExpect(jsonPath("$.inventory.suppliers.allowSupplierWriteForCashier")
                         .value(false))
+                .andExpect(jsonPath("$.inventory.suppliers.allowSupplierOrderGenerationForCashier")
+                        .value(false))
                 // Linking and adding products are on by default for floor roles (ADR 0070).
                 .andExpect(jsonPath("$.inventory.suppliers.allowLinkProductsForStockManager")
                         .value(true))
@@ -258,7 +260,8 @@ class BusinessInventorySettingsIT {
                         .content("""
                                 {"inventory":{"suppliers":{
                                   "allowSupplierWriteForStockManager":true,
-                                  "allowLinkProductsForCashier":true
+                                  "allowLinkProductsForCashier":true,
+                                  "allowSupplierOrderGenerationForCashier":true
                                 }}}
                                 """))
                 .andExpect(status().isOk())
@@ -267,7 +270,9 @@ class BusinessInventorySettingsIT {
                 .andExpect(jsonPath("$.inventory.suppliers.allowLinkProductsForCashier")
                         .value(true))
                 .andExpect(jsonPath("$.inventory.suppliers.allowSupplierWriteForCashier")
-                        .value(false));
+                        .value(false))
+                .andExpect(jsonPath("$.inventory.suppliers.allowSupplierOrderGenerationForCashier")
+                        .value(true));
 
         entityManager.clear();
 
@@ -279,6 +284,8 @@ class BusinessInventorySettingsIT {
                 .andExpect(jsonPath("$.inventory.suppliers.allowSupplierWriteForStockManager")
                         .value(true))
                 .andExpect(jsonPath("$.inventory.suppliers.allowLinkProductsForCashier")
+                        .value(true))
+                .andExpect(jsonPath("$.inventory.suppliers.allowSupplierOrderGenerationForCashier")
                         .value(true));
     }
 

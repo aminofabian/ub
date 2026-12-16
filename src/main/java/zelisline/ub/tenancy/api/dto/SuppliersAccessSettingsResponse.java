@@ -15,9 +15,11 @@ public record SuppliersAccessSettingsResponse(
         boolean allowLinkProductsForGroceryClerk,
         boolean allowCreateProductsForStockManager,
         boolean allowCreateProductsForCashier,
-        boolean allowCreateProductsForGroceryClerk
+        boolean allowCreateProductsForGroceryClerk,
+        /** Whether cashiers may press "Generate Order" on a supplier (draft only). */
+        boolean allowSupplierOrderGenerationForCashier
 ) {
     public static SuppliersAccessSettingsResponse defaults() {
-        return new SuppliersAccessSettingsResponse(false, false, true, true, true, true, true, true);
+        return new SuppliersAccessSettingsResponse(false, false, true, true, true, true, true, true, false);
     }
 }

@@ -9,6 +9,7 @@ import zelisline.ub.identity.domain.StaffPhoneRequest;
 import zelisline.ub.identity.domain.User;
 import zelisline.ub.identity.repository.StaffPhoneRequestRepository;
 import zelisline.ub.payroll.repository.StaffProfileRepository;
+import zelisline.ub.tenancy.application.SignupBlacklistService;
 
 /**
  * The one place that changes {@code users.phone}: an admin edit, or an approved staff phone
@@ -20,12 +21,14 @@ public class UserPhoneWriter {
 
     private final StaffProfileRepository staffProfileRepository;
     private final StaffPhoneRequestRepository staffPhoneRequestRepository;
+    private final SignupBlacklistService signupBlacklistService;
 
     /**
      * Sets the phone on {@code user} (caller saves it), re-syncs the staff profile, and closes
      * any still-pending phone request so an older one cannot later overwrite this number.
      */
     public void apply(String businessId, User user, String newPhone) {
+        signupBlacklistService.assertPhoneAllowed(newPhone);
         String previousPhone = user.getPhone();
         user.setPhone(newPhone);
         syncProfilePhone(businessId, user, previousPhone);

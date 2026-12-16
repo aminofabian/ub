@@ -83,6 +83,16 @@ public class Business {
     @Column(name = "deleted_at")
     private Instant deletedAt;
 
+    /**
+     * Set once by a super-admin block. A blocked tenant is permanently unable to
+     * be reactivated; its name and owner identities are also sign-up blacklisted.
+     */
+    @Column(name = "blocked_at")
+    private Instant blockedAt;
+
+    @Column(name = "blocked_by", length = 36)
+    private String blockedBy;
+
     @PrePersist
     void onCreate() {
         Instant now = Instant.now();

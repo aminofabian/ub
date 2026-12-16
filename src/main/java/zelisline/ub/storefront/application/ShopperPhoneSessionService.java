@@ -28,6 +28,7 @@ import zelisline.ub.identity.repository.RoleRepository;
 import zelisline.ub.identity.repository.UserRepository;
 import zelisline.ub.platform.pageseal.api.dto.PageSealUnlockResponse;
 import zelisline.ub.platform.pageseal.application.PageSealService;
+import zelisline.ub.tenancy.application.SignupBlacklistService;
 
 @Service
 @RequiredArgsConstructor
@@ -45,6 +46,7 @@ public class ShopperPhoneSessionService {
     private final PasswordEncoder passwordEncoder;
     private final AuthService authService;
     private final ShopperAccountService shopperAccountService;
+    private final SignupBlacklistService signupBlacklistService;
 
     @Transactional
     public ShopperPhoneSessionResponse complete(
@@ -109,6 +111,8 @@ public class ShopperPhoneSessionService {
             }
             return userRepository.save(existing);
         }
+
+        signupBlacklistService.assertPhoneAllowed(local07);
 
         User user = new User();
         user.setId(UUID.randomUUID().toString());

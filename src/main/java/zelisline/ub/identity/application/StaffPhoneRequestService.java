@@ -29,6 +29,7 @@ import zelisline.ub.notifications.NotificationTypes;
 import zelisline.ub.notifications.application.NotificationService;
 import zelisline.ub.notifications.application.NotificationTemplateRenderer;
 import zelisline.ub.payments.application.StkPhoneNormalizer;
+import zelisline.ub.tenancy.application.SignupBlacklistService;
 import zelisline.ub.tenancy.domain.Business;
 import zelisline.ub.tenancy.repository.BusinessRepository;
 
@@ -54,6 +55,7 @@ public class StaffPhoneRequestService {
     private final NotificationService notificationService;
     private final NotificationTemplateRenderer templateRenderer;
     private final ObjectMapper objectMapper;
+    private final SignupBlacklistService signupBlacklistService;
 
     public enum Outcome { PENDING, APPLIED, UNCHANGED }
 
@@ -106,6 +108,7 @@ public class StaffPhoneRequestService {
                     HttpStatus.BAD_REQUEST, "Ask an admin to remove your phone number");
         }
         String phone = normalizeOrReject(rawPhone);
+        signupBlacklistService.assertPhoneAllowed(phone);
         User user = requireUser(businessId, userId);
         if (phone.equals(normalizeLenient(user.getPhone()))) {
             // Asking for the number already on file withdraws any other pending one.

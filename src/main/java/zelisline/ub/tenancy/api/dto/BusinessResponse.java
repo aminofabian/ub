@@ -53,6 +53,11 @@ public record BusinessResponse(
         /**
          * Subscription billing lifecycle ({@code ACTIVE}, {@code GRACE}, {@code SUSPENDED}).
          */
-        String subscriptionBillingStatus
+        String subscriptionBillingStatus,
+        /**
+         * When a super-admin permanently blocked this tenant, or null when it was
+         * never blocked. A blocked tenant cannot be reactivated.
+         */
+        Instant blockedAt
 ) {
 }

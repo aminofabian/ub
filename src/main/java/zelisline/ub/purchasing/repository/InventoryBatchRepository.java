@@ -240,6 +240,25 @@ public interface InventoryBatchRepository extends JpaRepository<InventoryBatch, 
             @Param("itemIds") Collection<String> itemIds
     );
 
+    /** Earliest active batch expiry per item at a branch — the store room's use-first hint. */
+    @Query("""
+            select b.itemId, min(b.expiryDate)
+             from InventoryBatch b
+             where b.businessId = :businessId
+               and b.branchId = :branchId
+               and b.status = :status
+               and b.quantityRemaining > 0
+               and b.itemId in :itemIds
+               and b.expiryDate is not null
+             group by b.itemId
+            """)
+    List<Object[]> earliestExpiryForItemsAtBranch(
+            @Param("businessId") String businessId,
+            @Param("branchId") String branchId,
+            @Param("status") String status,
+            @Param("itemIds") Collection<String> itemIds
+    );
+
     /**
      * Usable on-hand for the restock engine: batches expiring before {@code usableFrom}
      * (run date + cover window) don't count — stock that will spoil before it sells is

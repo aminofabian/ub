@@ -21,12 +21,14 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import zelisline.ub.platform.security.CurrentTenantUser;
+import zelisline.ub.platform.security.TenantPrincipal;
 import zelisline.ub.storeroom.api.dto.CreateStoreItemRequest;
 import zelisline.ub.storeroom.api.dto.PatchStoreItemRequest;
 import zelisline.ub.storeroom.api.dto.StoreItemResponse;
 import zelisline.ub.storeroom.api.dto.StoreRoomSettingsResponse;
 import zelisline.ub.storeroom.api.dto.UpdateStoreRoomSettingsRequest;
 import zelisline.ub.storeroom.application.StoreItemService;
+import zelisline.ub.storeroom.application.StoreRoomBranchResolver;
 import zelisline.ub.storeroom.application.StoreRoomSettingsService;
 import zelisline.ub.tenancy.api.TenantRequestIds;
 
@@ -38,16 +40,23 @@ public class StoreItemsController {
 
     private final StoreItemService storeItemService;
     private final StoreRoomSettingsService storeRoomSettingsService;
+    private final StoreRoomBranchResolver branchResolver;
 
     /**
      * Whether this business's store room stands alone or follows inventory.
-     * {@code mode} is null until the merchant answers the first-run prompt.
+     * {@code mode} is null until the merchant answers the first-run prompt. The
+     * counts describe the selected branch's store room.
      */
     @GetMapping("/settings")
     @PreAuthorize("hasPermission(null, 'catalog.items.read')")
-    public StoreRoomSettingsResponse settings(HttpServletRequest request) {
+    public StoreRoomSettingsResponse settings(
+            @RequestParam(required = false) String branchId,
+            HttpServletRequest request
+    ) {
         CurrentTenantUser.require(request);
-        return storeRoomSettingsService.settings(TenantRequestIds.resolveBusinessId(request));
+        String businessId = TenantRequestIds.resolveBusinessId(request);
+        return storeRoomSettingsService.settings(
+                businessId, resolveBranch(businessId, branchId, request));
     }
 
     /**
@@ -59,11 +68,13 @@ public class StoreItemsController {
     @PreAuthorize("hasPermission(null, 'catalog.items.write')")
     public StoreRoomSettingsResponse updateSettings(
             @Valid @RequestBody UpdateStoreRoomSettingsRequest body,
+            @RequestParam(required = false) String branchId,
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
+        String businessId = TenantRequestIds.resolveBusinessId(request);
         return storeRoomSettingsService.updateSettings(
-                TenantRequestIds.resolveBusinessId(request), body);
+                businessId, resolveBranch(businessId, branchId, request), body);
     }
 
     @GetMapping
@@ -73,7 +84,9 @@ public class StoreItemsController {
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
-        return storeItemService.list(TenantRequestIds.resolveBusinessId(request), branchId);
+        String businessId = TenantRequestIds.resolveBusinessId(request);
+        return storeItemService.list(
+                businessId, resolveBranch(businessId, branchId, request));
     }
 
     @PostMapping
@@ -85,8 +98,9 @@ public class StoreItemsController {
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
+        String businessId = TenantRequestIds.resolveBusinessId(request);
         return storeItemService.create(
-                TenantRequestIds.resolveBusinessId(request), body, branchId);
+                businessId, body, resolveBranch(businessId, branchId, request));
     }
 
     @PatchMapping("/{id}")
@@ -98,15 +112,31 @@ public class StoreItemsController {
             HttpServletRequest request
     ) {
         CurrentTenantUser.require(request);
+        String businessId = TenantRequestIds.resolveBusinessId(request);
         return storeItemService.update(
-                TenantRequestIds.resolveBusinessId(request), id, body, branchId);
+                businessId, id, body, resolveBranch(businessId, branchId, request));
     }
 
     @DeleteMapping("/{id}")
     @PreAuthorize("hasPermission(null, 'catalog.items.write')")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void delete(@PathVariable String id, HttpServletRequest request) {
+    public void delete(
+            @PathVariable String id,
+            @RequestParam(required = false) String branchId,
+            HttpServletRequest request
+    ) {
         CurrentTenantUser.require(request);
-        storeItemService.delete(TenantRequestIds.resolveBusinessId(request), id);
+        String businessId = TenantRequestIds.resolveBusinessId(request);
+        storeItemService.delete(
+                businessId, id, resolveBranch(businessId, branchId, request));
+    }
+
+    private String resolveBranch(String businessId, String requested, HttpServletRequest request) {
+        TenantPrincipal actor = CurrentTenantUser.optionalHuman(request).orElse(null);
+        return branchResolver.resolve(
+                businessId,
+                requested,
+                actor == null ? null : actor.branchId(),
+                actor == null ? null : actor.roleId());
     }
 }

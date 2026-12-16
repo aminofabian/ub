@@ -47,6 +47,7 @@ import zelisline.ub.platform.security.SignupRateLimiter;
 import zelisline.ub.tenancy.api.TenantRequestIds;
 import zelisline.ub.tenancy.application.BusinessOwnerClaimService;
 import zelisline.ub.tenancy.application.PublicHostResolverService;
+import zelisline.ub.tenancy.application.SignupBlacklistService;
 import zelisline.ub.tenancy.repository.BusinessRepository;
 
 /**
@@ -88,6 +89,7 @@ public class AuthRegistrationService {
     private final BusinessOwnerClaimService businessOwnerClaimService;
     private final SignupRateLimiter signupRateLimiter;
     private final EmailVerificationOtpAttempts emailVerificationOtpAttempts;
+    private final SignupBlacklistService signupBlacklistService;
 
     /** Wrong 6-digit codes allowed per issued code before it stops working (ADR 0069). */
     @Value("${app.auth.email-verification-otp-max-attempts:5}")
@@ -122,6 +124,7 @@ public class AuthRegistrationService {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Business not found");
         }
         String email = normaliseEmail(request.email());
+        signupBlacklistService.assertEmailAllowed(email);
         requireWithinEmailLimit(SignupRateLimiter.Bucket.REGISTER_EMAIL, email);
         log.info("[register] checking for existing user: businessId={} email={}", businessId, email);
         userRepository.findByBusinessIdAndEmailAndDeletedAtIsNull(businessId, email).ifPresent(u -> {

@@ -96,6 +96,20 @@ public class InventoryRoleAccessService {
     }
 
     /**
+     * Delegates {@code suppliers.order.generate}: cashiers may generate a draft
+     * supplier order from history + stock when the owner turns the toggle on.
+     * The feature's own permission falls back to {@code purchasing.path_a.write},
+     * so owner / admin / manager / stock manager keep it either way.
+     */
+    public boolean grantsDelegatedSupplierOrderGeneration(String businessId, String roleId) {
+        String key = resolveRoleKey(roleId);
+        if (!CASHIER.equals(key) && !BUTCHER_CASHIER.equals(key)) {
+            return false;
+        }
+        return readSuppliers(businessId).allowSupplierOrderGenerationForCashier();
+    }
+
+    /**
      * Grocery clerks may set min / reorder levels when the admin toggle is on
      * — used only by the stock-thresholds endpoint (not full catalog write).
      * Also grants the endpoint when only the par (order-up-to) toggle is on, so

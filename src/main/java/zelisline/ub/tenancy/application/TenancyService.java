@@ -83,6 +83,7 @@ public class TenancyService {
     private final BusinessProfileSettingsService businessProfileSettingsService;
     private final BusinessOnboardingSettingsService businessOnboardingSettingsService;
     private final BusinessMobileSettingsService businessMobileSettingsService;
+    private final SignupBlacklistService signupBlacklistService;
     private final BranchReceiptSettingsService branchReceiptSettingsService;
     private final MediaStore cloudinaryImageService;
     private final UserRepository userRepository;
@@ -211,6 +212,9 @@ public class TenancyService {
             OnboardingPatchRequest patch
     ) {
         Business business = requireTenantBusiness(tenantBusinessId);
+        if (patch.answers() != null) {
+            signupBlacklistService.assertPhoneAllowed(patch.answers().ownerPhone());
+        }
         String settings = businessOnboardingSettingsService.merge(
                 business.getSettings(),
                 patch
@@ -588,6 +592,11 @@ public class TenancyService {
             );
         }
         if (request.active() != null && !tenantSelfServe) {
+            if (request.active() && business.getBlockedAt() != null) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "This tenant is permanently blocked and cannot be reactivated");
+            }
             boolean nextActive = request.active();
             boolean deactivated = business.isActive() && !nextActive;
             business.setActive(nextActive);
@@ -1239,7 +1248,8 @@ public class TenancyService {
             business.getTenantStatus() == null ? "ACTIVE" : business.getTenantStatus().name(),
             business.getSubscriptionBillingStatus() == null
                 ? "ACTIVE"
-                : business.getSubscriptionBillingStatus().name()
+                : business.getSubscriptionBillingStatus().name(),
+            business.getBlockedAt()
         );
     }
 

@@ -27,6 +27,13 @@ public class StoreItem {
     @Column(name = "business_id", nullable = false, length = 36)
     private String businessId;
 
+    /**
+     * Branch whose back room this row belongs to. Existing rows are assigned to the
+     * business's default branch by V492; a business with no branch yet can hold null.
+     */
+    @Column(name = "branch_id", length = 36)
+    private String branchId;
+
     @Column(name = "name", nullable = false, length = 255)
     private String name;
 

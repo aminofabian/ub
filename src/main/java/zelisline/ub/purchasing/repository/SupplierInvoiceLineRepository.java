@@ -1,5 +1,7 @@
 package zelisline.ub.purchasing.repository;
 
+import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 
@@ -68,5 +70,34 @@ public interface SupplierInvoiceLineRepository extends JpaRepository<SupplierInv
             @Param("businessId") String businessId,
             @Param("itemIds") Collection<String> itemIds,
             Pageable pageable
+    );
+
+    /** Items this supplier has actually invoiced the shop for, newest first. */
+    interface SupplierInvoiceHistoryRow {
+        String getItemId();
+
+        BigDecimal getQty();
+
+        BigDecimal getUnitCost();
+
+        LocalDate getInvoicedOn();
+    }
+
+    @Query("""
+            select sil.itemId as itemId,
+                   sil.qty as qty,
+                   sil.unitCost as unitCost,
+                   inv.invoiceDate as invoicedOn
+              from SupplierInvoiceLine sil
+              join SupplierInvoice inv on inv.id = sil.invoiceId
+             where inv.businessId = :businessId
+               and inv.supplierId = :supplierId
+               and lower(inv.status) = 'posted'
+               and sil.itemId is not null
+             order by inv.invoiceDate desc, inv.createdAt desc
+            """)
+    List<SupplierInvoiceHistoryRow> findSupplierInvoiceHistory(
+            @Param("businessId") String businessId,
+            @Param("supplierId") String supplierId
     );
 }

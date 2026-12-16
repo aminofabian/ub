@@ -44,6 +44,7 @@ public enum StoreRoomReason {
     THEFT("theft", StoreRoomDirection.OUT, StoreRoomStockEffect.DECREASE, WastageReason.THEFT, false),
     STAFF_USE("staff_use", StoreRoomDirection.OUT, StoreRoomStockEffect.DECREASE, WastageReason.PERSONAL_USE, false),
     COUNT_CORRECTION("count_correction", StoreRoomDirection.OUT, StoreRoomStockEffect.DECREASE, WastageReason.COUNTING_ERROR, false),
+    COUNT_SURPLUS("count_surplus", StoreRoomDirection.IN, StoreRoomStockEffect.INCREASE, null, false),
     OTHER("other", StoreRoomDirection.OUT, StoreRoomStockEffect.DECREASE, WastageReason.OTHER, false),
 
     // ---- Put-in: brought back / found, so on-hand goes up -----------------

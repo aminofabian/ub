@@ -51,6 +51,8 @@ import zelisline.ub.identity.repository.RolePermissionRepository;
 import zelisline.ub.identity.repository.RoleRepository;
 import zelisline.ub.identity.repository.UserRepository;
 import zelisline.ub.platform.security.TestAuthenticationFilter;
+import zelisline.ub.storeroom.domain.StoreItem;
+import zelisline.ub.storeroom.repository.StoreItemRepository;
 import zelisline.ub.suppliers.repository.SupplierContactRepository;
 import zelisline.ub.suppliers.repository.SupplierProductRepository;
 import zelisline.ub.suppliers.repository.SupplierRepository;
@@ -122,6 +124,9 @@ class ItemCatalogIT {
     @Autowired
     private SupplierProductRepository supplierProductRepository;
 
+    @Autowired
+    private StoreItemRepository storeItemRepository;
+
     @MockitoBean
     @SuppressWarnings("unused")
     private DomainMappingRepository domainMappingRepository;
@@ -130,6 +135,7 @@ class ItemCatalogIT {
 
     @BeforeEach
     void seed() {
+        storeItemRepository.deleteAll();
         itemImageRepository.deleteAll();
         supplierProductRepository.deleteAll();
         supplierContactRepository.deleteAll();
@@ -1144,6 +1150,42 @@ class ItemCatalogIT {
         assertThat(itemRepository.findById(id)).isPresent();
         assertThat(itemRepository.findById(id).orElseThrow().getBarcode()).isNull();
         assertThat(itemRepository.findById(id).orElseThrow().getDeletedAt()).isNotNull();
+    }
+
+    @Test
+    void deleteRemovesStoreRoomRowsLinkedToThatProduct() throws Exception {
+        String gid = goodsTypeId(TENANT_A);
+        String id = createItemViaService(TENANT_A, gid, "SKU-STORE", "Milk", "444555666");
+        StoreItem linked = new StoreItem();
+        linked.setBusinessId(TENANT_A);
+        linked.setName("Milk");
+        linked.setQuantity(0);
+        linked.setItemId(id);
+        storeItemRepository.save(linked);
+        StoreItem standalone = new StoreItem();
+        standalone.setBusinessId(TENANT_A);
+        standalone.setName("Cleaning cloths");
+        standalone.setQuantity(4);
+        storeItemRepository.save(standalone);
+
+        String otherGid = goodsTypeId(TENANT_B);
+        String otherItem = createItemViaService(TENANT_B, otherGid, "SKU-OTHER", "Other milk", "777888999");
+        StoreItem otherTenant = new StoreItem();
+        otherTenant.setBusinessId(TENANT_B);
+        otherTenant.setName("Other milk");
+        otherTenant.setQuantity(0);
+        otherTenant.setItemId(otherItem);
+        storeItemRepository.save(otherTenant);
+
+        mockMvc.perform(delete("/api/v1/items/" + id)
+                        .header("X-Tenant-Id", TENANT_A)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, ownerA.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isNoContent());
+
+        assertThat(storeItemRepository.findById(linked.getId())).isEmpty();
+        assertThat(storeItemRepository.findById(standalone.getId())).isPresent();
+        assertThat(storeItemRepository.findById(otherTenant.getId())).isPresent();
     }
 
     @Test

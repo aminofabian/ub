@@ -49,7 +49,8 @@ public class TillPrintController {
             "hasPermission(null, 'purchasing.path_a.read') or hasPermission(null, 'purchasing.path_a.write')"
                     + " or hasPermission(null, 'purchasing.path_b.read') or hasPermission(null, 'purchasing.path_b.write')"
                     + " or hasPermission(null, 'purchasing.payment.read') or hasPermission(null, 'purchasing.payment.write')"
-                    + " or hasPermission(null, 'grocery.invoices.create')")
+                    + " or hasPermission(null, 'grocery.invoices.create')"
+                    + " or hasPermission(null, 'suppliers.order.generate')")
     public List<TillPrintCashierResponse> listCashiers(
             @RequestParam(required = false) String branchId,
             HttpServletRequest request

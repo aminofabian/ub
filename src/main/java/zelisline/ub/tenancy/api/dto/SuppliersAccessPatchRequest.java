@@ -8,6 +8,7 @@ public record SuppliersAccessPatchRequest(
         Boolean allowLinkProductsForGroceryClerk,
         Boolean allowCreateProductsForStockManager,
         Boolean allowCreateProductsForCashier,
-        Boolean allowCreateProductsForGroceryClerk
+        Boolean allowCreateProductsForGroceryClerk,
+        Boolean allowSupplierOrderGenerationForCashier
 ) {
 }

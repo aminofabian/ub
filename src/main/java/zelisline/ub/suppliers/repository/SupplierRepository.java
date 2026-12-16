@@ -8,8 +8,11 @@ import java.math.BigDecimal;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+
+import jakarta.persistence.LockModeType;
 
 import zelisline.ub.suppliers.domain.Supplier;
 
@@ -102,6 +105,19 @@ public interface SupplierRepository extends JpaRepository<Supplier, String> {
     );
 
     Optional<Supplier> findByIdAndBusinessIdAndDeletedAtIsNull(String id, String businessId);
+
+    /**
+     * Serialises order generation for one supplier: two simultaneous Generate Order
+     * presses wait on this row instead of each creating its own draft.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT s FROM Supplier s
+             WHERE s.id = :id
+               AND s.businessId = :businessId
+               AND s.deletedAt IS NULL
+            """)
+    Optional<Supplier> findForUpdate(@Param("id") String id, @Param("businessId") String businessId);
 
     Optional<Supplier> findByIdAndBusinessId(String id, String businessId);
 

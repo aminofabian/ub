@@ -25,6 +25,8 @@ public record StoreRoomActivityResponse(
             int putIns,
             /** Applied quantity that actually left the shop (Class B, not pending). */
             BigDecimal stockLossQuantity,
+            /** Estimated cost of those applied losses (quantity × buying price). */
+            BigDecimal stockLossValue,
             /** Waiting on an approval decision — stock has NOT moved for these. */
             int pending
     ) {
@@ -37,9 +39,20 @@ public record StoreRoomActivityResponse(
     ) {
     }
 
-    public record ActorFacet(String userId, String name, int count) {
+    public record ActorFacet(
+            String userId,
+            String name,
+            int count,
+            /** Estimated cost of applied stock losses in this facet. */
+            BigDecimal lossValue
+    ) {
     }
 
-    public record ReasonFacet(String reason, int count) {
+    public record ReasonFacet(
+            String reason,
+            int count,
+            /** Estimated cost of applied stock losses for this reason. */
+            BigDecimal lossValue
+    ) {
     }
 }

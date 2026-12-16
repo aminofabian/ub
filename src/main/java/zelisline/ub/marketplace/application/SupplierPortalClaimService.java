@@ -59,6 +59,7 @@ import zelisline.ub.platform.domain.PlatformSupplierPortalSettings;
 import zelisline.ub.suppliers.domain.Supplier;
 import zelisline.ub.suppliers.domain.SupplierSlug;
 import zelisline.ub.suppliers.repository.SupplierRepository;
+import zelisline.ub.tenancy.application.SignupBlacklistService;
 
 @Service
 public class SupplierPortalClaimService {
@@ -90,6 +91,7 @@ public class SupplierPortalClaimService {
     private final AuditEventBuilder auditEventBuilder;
     private final SupplierPortalShopLinkService shopLinkService;
     private final TransactionTemplate claimAccountTransaction;
+    private final SignupBlacklistService signupBlacklistService;
 
     @Value("${app.supplier-portal.claim.return-otp-when-stubbed:true}")
     private boolean returnOtpWhenStubbed;
@@ -112,7 +114,8 @@ public class SupplierPortalClaimService {
             AuditEventPublisher auditEventPublisher,
             AuditEventBuilder auditEventBuilder,
             SupplierPortalShopLinkService shopLinkService,
-            PlatformTransactionManager transactionManager
+            PlatformTransactionManager transactionManager,
+            SignupBlacklistService signupBlacklistService
     ) {
         this.verificationRepository = verificationRepository;
         this.inviteRepository = inviteRepository;
@@ -132,6 +135,7 @@ public class SupplierPortalClaimService {
         this.auditEventBuilder = auditEventBuilder;
         this.shopLinkService = shopLinkService;
         this.claimAccountTransaction = new TransactionTemplate(transactionManager);
+        this.signupBlacklistService = signupBlacklistService;
     }
 
     @Transactional(readOnly = true)
@@ -165,6 +169,7 @@ public class SupplierPortalClaimService {
         }
 
         String phone = normalizePhoneOrThrow(rawPhone);
+        signupBlacklistService.assertPhoneAllowed(phone);
         if (supplierUserRepository.existsByPhone(phone)) {
             return new SupplierPortalClaimSendCodeResponse(
                     phone, maskPhone(phone), null, null, true, null);
@@ -257,6 +262,7 @@ public class SupplierPortalClaimService {
         int digits = settings.getCodeLength();
 
         String phone = normalizePhoneOrThrow(rawPhone);
+        signupBlacklistService.assertPhoneAllowed(phone);
         String code = rawCode == null ? "" : rawCode.trim();
         if (!code.matches("\\d{" + digits + "}")) {
             throw new ResponseStatusException(
@@ -352,6 +358,9 @@ public class SupplierPortalClaimService {
             invite.setAttempts(invite.getAttempts() + 1);
             inviteRepository.save(invite);
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Phone does not match this invitation");
+        }
+        if (phone != null) {
+            signupBlacklistService.assertPhoneAllowed(phone);
         }
         if (phone != null && supplierUserRepository.existsByPhone(phone)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This phone already has an account — sign in");
@@ -460,6 +469,7 @@ public class SupplierPortalClaimService {
         }
 
         String phone = resolveCompletePhone(request.phone(), invite.getPhone());
+        signupBlacklistService.assertPhoneAllowed(phone);
         if (supplierUserRepository.existsByPhone(phone)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This phone already has an account — sign in");
         }
@@ -468,6 +478,7 @@ public class SupplierPortalClaimService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invitation is invalid"));
 
         String email = normalizeEmailOrNull(request.email());
+        signupBlacklistService.assertEmailAllowed(email);
         String displayName = blankToNull(request.name());
         if (displayName == null) {
             displayName = marketplace.getName() != null ? marketplace.getName() : suggestName(phone);
@@ -523,6 +534,7 @@ public class SupplierPortalClaimService {
         portalSettingsService.requireSelfClaimAllowed();
 
         String phone = normalizePhoneOrThrow(request.phone());
+        signupBlacklistService.assertPhoneAllowed(phone);
         if (supplierUserRepository.existsByPhone(phone)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This phone already has an account — sign in");
         }
@@ -543,6 +555,7 @@ public class SupplierPortalClaimService {
         }
 
         String email = normalizeEmailOrNull(request.email());
+        signupBlacklistService.assertEmailAllowed(email);
         String displayName = blankToNull(request.name());
         if (displayName == null) {
             displayName = suggestName(phone);

@@ -11,6 +11,7 @@ import java.time.Instant;
  * @param stockEffect    {@code none} | {@code decrease} | {@code increase}
  * @param status         {@code applied} | {@code pending} | {@code rejected}. Only
  *                       {@code pending} means stock has <em>not</em> moved yet.
+ * @param value          estimated cost of the applied stock movement, when a cost is known
  * @param movementId     the {@code stock_movements.id} this produced, if any
  * @param movementCount  how many ledger rows were written (a wastage can split)
  * @param createdByName  who did it, resolved for display
@@ -27,6 +28,7 @@ public record StoreRoomMovementResponse(
         String stockEffect,
         String status,
         BigDecimal quantity,
+        BigDecimal value,
         String note,
         String movementId,
         int movementCount,

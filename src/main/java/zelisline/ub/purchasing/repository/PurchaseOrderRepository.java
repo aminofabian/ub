@@ -18,6 +18,14 @@ public interface PurchaseOrderRepository extends JpaRepository<PurchaseOrder, St
     List<PurchaseOrder> findByBusinessIdAndSupplierIdAndStatusOrderByCreatedAtDesc(
             String businessId, String supplierId, String status);
 
+    /** A reviewed-but-not-sent generated order for this supplier and branch, if one is waiting. */
+    Optional<PurchaseOrder> findFirstByBusinessIdAndSupplierIdAndBranchIdAndSourceAndStatusOrderByCreatedAtDesc(
+            String businessId, String supplierId, String branchId, String source, String status);
+
+    /** The generated-order history for one supplier (newest first). */
+    List<PurchaseOrder> findByBusinessIdAndSupplierIdAndSourceOrderByCreatedAtDesc(
+            String businessId, String supplierId, String source);
+
     /** Several board columns in one query — the buy desk reads sent + drafts together. */
     List<PurchaseOrder> findByBusinessIdAndStatusInOrderByCreatedAtDesc(
             String businessId, List<String> statuses);

@@ -49,15 +49,24 @@ public class StoreRoomInheritOrderService {
     private final StoreRoomMovementRepository movementRepository;
     private final StoreRoomSettingsService storeRoomSettingsService;
     private final StoreRoomMovementService storeRoomMovementService;
+    private final StoreRoomBranchResolver branchResolver;
     private final CurrentUserPermissions permissions;
 
     @Transactional(readOnly = true)
-    public InheritOrderPreviewResponse preview(String businessId, String purchaseOrderId) {
+    public InheritOrderPreviewResponse preview(
+            String businessId,
+            String purchaseOrderId,
+            String actorBranchId,
+            String actorRoleId
+    ) {
         PurchaseOrder po = loadEligiblePo(businessId, purchaseOrderId);
+        String storeBranch = po.getBranchId();
+        branchResolver.requireAccessToBranch(storeBranch, actorBranchId, actorRoleId);
         List<PurchaseOrderLine> poLines =
                 purchaseOrderLineRepository.findByPurchaseOrderIdOrderBySortOrderAscIdAsc(po.getId());
         Map<String, Item> products = loadProducts(businessId, poLines);
-        List<StoreItem> register = storeItemRepository.findByBusinessIdOrderByNameAsc(businessId);
+        List<StoreItem> register = storeItemRepository
+                .findByBusinessIdAndBranchIdOrderByNameAsc(businessId, storeBranch);
         return toPreview(businessId, po, poLines, products, register);
     }
 
@@ -72,6 +81,8 @@ public class StoreRoomInheritOrderService {
         permissions.requireAny("catalog.items.write", "inventory.write");
 
         PurchaseOrder po = loadEligiblePo(businessId, request.purchaseOrderId());
+        String storeBranch = po.getBranchId();
+        branchResolver.requireAccessToBranch(storeBranch, sessionBranchId, actorRoleId);
         boolean already = alreadyInherited(businessId, po.getId());
         if (already && !Boolean.TRUE.equals(request.confirmDuplicate())) {
             throw new ResponseStatusException(
@@ -106,7 +117,7 @@ public class StoreRoomInheritOrderService {
                         HttpStatus.BAD_REQUEST,
                         "Product missing for a line on " + po.getPoNumber() + ".");
             }
-            MatchedRow matched = matchOrCreate(businessId, product);
+            MatchedRow matched = matchOrCreate(businessId, storeBranch, product);
             if (matched.created()) {
                 created++;
             }
@@ -124,7 +135,8 @@ public class StoreRoomInheritOrderService {
                             "from_purchase_order",
                             incoming.quantity(),
                             note,
-                            po.getBranchId())));
+                            storeBranch),
+                    null));
         }
 
         return new InheritOrderApplyResponse(
@@ -182,8 +194,9 @@ public class StoreRoomInheritOrderService {
                 lines);
     }
 
-    private MatchedRow matchOrCreate(String businessId, Item product) {
-        List<StoreItem> register = storeItemRepository.findByBusinessIdOrderByNameAsc(businessId);
+    private MatchedRow matchOrCreate(String businessId, String branchId, Item product) {
+        List<StoreItem> register = storeItemRepository
+                .findByBusinessIdAndBranchIdOrderByNameAsc(businessId, branchId);
         StoreItem existing = match(register, product);
         if (existing != null) {
             if (existing.getItemId() == null) {
@@ -194,8 +207,9 @@ public class StoreRoomInheritOrderService {
         }
         StoreItem row = new StoreItem();
         row.setBusinessId(businessId);
+        row.setBranchId(branchId);
         row.setName(product.getName());
-        row.setBarcode(borrowedBarcode(businessId, product));
+        row.setBarcode(borrowedBarcode(businessId, branchId, product));
         row.setItemId(product.getId());
         row.setQuantity(0);
         if (product.getBuyingPrice() != null) {
@@ -223,13 +237,14 @@ public class StoreRoomInheritOrderService {
         return null;
     }
 
-    private String borrowedBarcode(String businessId, Item product) {
+    private String borrowedBarcode(String businessId, String branchId, Item product) {
         String barcode = product.getBarcode();
         if (barcode == null || barcode.isBlank()) {
             return null;
         }
         String trimmed = barcode.trim();
-        return storeItemRepository.existsByBusinessIdAndBarcode(businessId, trimmed) ? null : trimmed;
+        return storeItemRepository.existsByBusinessIdAndBranchIdAndBarcode(
+                businessId, branchId, trimmed) ? null : trimmed;
     }
 
     private void applyLocalIncrease(StoreItem item, BigDecimal quantity) {

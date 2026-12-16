@@ -64,7 +64,7 @@ public class NotificationPresenter {
                  "onboarding.close_shift", "onboarding.web_order", "till.slip",
                  "shift.opened", "shift.closed", "supply.posted", "sales.milestone",
                  "credit.payment", "sale.voided", "drawout.recorded",
-                 "drawout.approval_requested" -> true;
+                 "drawout.approval_requested", "store_room.approval_requested" -> true;
             default -> false;
         };
     }
@@ -99,6 +99,7 @@ public class NotificationPresenter {
             case "sale.voided" -> "Sale voided";
             case "drawout.recorded" -> "Cash taken from the till";
             case "drawout.approval_requested" -> "Cash drawout needs approval";
+            case "store_room.approval_requested" -> "Store room take-out needs approval";
             default -> type;
         };
     }

@@ -33,6 +33,10 @@ public class StoreRoomMovement {
     @Column(name = "id", nullable = false, length = 36)
     private String id;
 
+    /** Client attempt key, so an offline retry returns this row instead of moving stock again. */
+    @Column(name = "idempotency_key", length = 80)
+    private String idempotencyKey;
+
     @Column(name = "business_id", nullable = false, length = 36)
     private String businessId;
 

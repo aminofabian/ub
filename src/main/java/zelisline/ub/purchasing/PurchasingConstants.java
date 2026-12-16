@@ -25,6 +25,8 @@ public final class PurchasingConstants {
 
     public static final String PO_SOURCE_MANUAL = "manual";
     public static final String PO_SOURCE_RESTOCK = "restock";
+    /** Auto-generated from a supplier's own supply history and current stock, waiting for review. */
+    public static final String PO_SOURCE_REPLENISHMENT = "replenishment";
     public static final String PO_SOURCE_MARKETPLACE = "marketplace";
     /** Proposed by the supplier from the portal; stays a draft until the shop sends it (ADR 0038, P0.3). */
     public static final String PO_SOURCE_SUPPLIER_PORTAL = "supplier_portal";

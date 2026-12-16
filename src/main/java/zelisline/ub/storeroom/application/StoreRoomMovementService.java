@@ -1,6 +1,7 @@
 package zelisline.ub.storeroom.application;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -18,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import lombok.RequiredArgsConstructor;
+import zelisline.ub.catalog.application.PackageVariantStockResolver;
 import zelisline.ub.catalog.domain.Item;
 import zelisline.ub.catalog.repository.ItemRepository;
 import zelisline.ub.identity.domain.User;
@@ -44,7 +46,6 @@ import zelisline.ub.storeroom.domain.StoreRoomSettings;
 import zelisline.ub.storeroom.domain.StoreRoomStockEffect;
 import zelisline.ub.storeroom.repository.StoreItemRepository;
 import zelisline.ub.storeroom.repository.StoreRoomMovementRepository;
-import zelisline.ub.tenancy.application.BranchResolutionService;
 
 /**
  * Records take-outs and put-ins from the store room, and decides on the ones that
@@ -77,12 +78,14 @@ public class StoreRoomMovementService {
     private final InventoryBatchPickerService batchPickerService;
     private final InventoryLedgerService inventoryLedgerService;
     private final StockMovementRepository stockMovementRepository;
-    private final BranchResolutionService branchResolutionService;
+    private final StoreRoomBranchResolver branchResolver;
     private final ItemRepository itemRepository;
+    private final PackageVariantStockResolver packageVariantStockResolver;
     private final UserRepository userRepository;
     private final CurrentUserPermissions permissions;
+    private final StoreRoomApprovalNotifier approvalNotifier;
 
-    /** Filters for the activity read. All optional. */
+    /** Filters for the activity read. All optional apart from the branch scope. */
     public record ActivityQuery(
             Instant from,
             Instant to,
@@ -90,7 +93,8 @@ public class StoreRoomMovementService {
             String reason,
             String createdBy,
             String direction,
-            String status
+            String status,
+            String branchId
     ) {
     }
 
@@ -100,11 +104,9 @@ public class StoreRoomMovementService {
             String actorId,
             String actorRoleId,
             String sessionBranchId,
-            CreateStoreRoomMovementRequest request
+            CreateStoreRoomMovementRequest request,
+            String idempotencyKey
     ) {
-        StoreItem item = storeItemRepository.findByIdAndBusinessId(request.storeItemId(), businessId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Store item not found"));
-
         StoreRoomDirection direction = StoreRoomDirection.fromWire(request.direction());
         StoreRoomReason reason = StoreRoomReason.fromWire(request.reason());
         if (reason.direction() != direction) {
@@ -113,6 +115,27 @@ public class StoreRoomMovementService {
                     "The reason \"" + reason.wireValue() + "\" cannot be used for a "
                             + direction.wireValue() + " movement.");
         }
+        String key = normalizeIdempotencyKey(idempotencyKey);
+        if (key != null) {
+            var existing = movementRepository.findByBusinessIdAndIdempotencyKey(businessId, key);
+            if (existing.isPresent()) {
+                StoreRoomMovement previous = existing.get();
+                branchResolver.requireAccessToBranch(
+                        previous.getBranchId(), sessionBranchId, actorRoleId);
+                if (!matchesMovementRequest(previous, request, direction, reason)) {
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT,
+                            "Idempotency key already used with a different movement");
+                }
+                return decorate(businessId, List.of(previous)).get(0);
+            }
+        }
+
+        String branchId = branchResolver.resolve(
+                businessId, request.branchId(), sessionBranchId, actorRoleId);
+        StoreItem item = storeItemRepository
+                .findByIdAndBusinessIdAndBranchId(request.storeItemId(), businessId, branchId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Store item not found"));
 
         BigDecimal quantity = request.quantity();
         String note = normalizeNote(request.note());
@@ -140,6 +163,8 @@ public class StoreRoomMovementService {
 
         StoreRoomMovement row = new StoreRoomMovement();
         row.setBusinessId(businessId);
+        row.setIdempotencyKey(key);
+        row.setBranchId(branchId);
         row.setStoreItemId(item.getId());
         row.setItemId(item.getItemId());
         row.setDirection(direction);
@@ -154,22 +179,18 @@ public class StoreRoomMovementService {
             // Nothing moves until somebody says yes. The reason class still records the
             // intent, so an approver can see what they are approving.
             row.setStatus(StoreRoomMovementStatus.PENDING);
-            row.setBranchId(resolveBranch(
-                    businessId, sessionBranchId, actorRoleId, request.branchId()));
         } else if (decreasesStock) {
             if (linked) {
                 applyInventoryDecrease(
                         businessId,
+                        branchId,
                         item.getItemId(),
                         item.getName(),
                         item.getBuyingPrice(),
                         quantity,
                         reason,
-                        request.branchId(),
                         note,
                         actorId,
-                        actorRoleId,
-                        sessionBranchId,
                         row);
             } else {
                 applyLocalDecrease(item, quantity);
@@ -178,15 +199,13 @@ public class StoreRoomMovementService {
             if (linked) {
                 applyInventoryIncrease(
                         businessId,
+                        branchId,
                         item.getItemId(),
                         item.getBuyingPrice(),
                         quantity,
                         reason,
-                        request.branchId(),
                         note,
                         actorId,
-                        actorRoleId,
-                        sessionBranchId,
                         row);
             } else {
                 applyLocalIncrease(item, quantity);
@@ -194,6 +213,9 @@ public class StoreRoomMovementService {
         }
 
         movementRepository.save(row);
+        if (row.getStatus() == StoreRoomMovementStatus.PENDING) {
+            approvalNotifier.notifyPending(businessId, row, item.getName(), actorId);
+        }
         return decorate(businessId, List.of(row)).get(0);
     }
 
@@ -224,6 +246,7 @@ public class StoreRoomMovementService {
 
         StoreRoomMovement row = movementRepository.findByIdAndBusinessId(movementId, businessId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Movement not found"));
+        branchResolver.requireAccessToBranch(row.getBranchId(), sessionBranchId, actorRoleId);
         if (row.getStatus() != StoreRoomMovementStatus.PENDING) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT,
@@ -248,20 +271,26 @@ public class StoreRoomMovementService {
                     ? null
                     : storeItemRepository.findByIdAndBusinessId(row.getStoreItemId(), businessId)
                             .orElse(null);
+            String approvalBranch = row.getBranchId();
+            if (approvalBranch == null && item != null) {
+                approvalBranch = item.getBranchId();
+            }
+            if (approvalBranch == null) {
+                approvalBranch = branchResolver.resolve(
+                        businessId, null, sessionBranchId, actorRoleId);
+            }
             // Post to the branch the take-out was raised against, so approval cannot
             // silently move the stock to a different shop.
             applyInventoryDecrease(
                     businessId,
+                    approvalBranch,
                     row.getItemId(),
                     item == null ? null : item.getName(),
                     item == null ? null : item.getBuyingPrice(),
                     row.getQuantity(),
                     row.getReason(),
-                    row.getBranchId(),
                     row.getNote(),
                     actorId,
-                    actorRoleId,
-                    sessionBranchId,
                     row);
             row.setStatus(StoreRoomMovementStatus.APPLIED);
         } else {
@@ -295,41 +324,55 @@ public class StoreRoomMovementService {
                 ? DEFAULT_PAGE
                 : Math.min(query.limit(), MAX_PAGE);
 
-        List<StoreRoomMovement> window = movementRepository
-                .findByBusinessIdAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtDesc(
-                        businessId, start, end, PageRequest.of(0, MAX_PAGE));
+        List<StoreRoomMovement> window = query.branchId() == null || query.branchId().isBlank()
+                ? movementRepository
+                        .findByBusinessIdAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtDesc(
+                                businessId, start, end, PageRequest.of(0, MAX_PAGE))
+                : movementRepository
+                        .findByBusinessIdAndBranchIdAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtDesc(
+                                businessId, query.branchId(), start, end, PageRequest.of(0, MAX_PAGE));
+
+        List<StoreRoomMovementResponse> all = decorate(businessId, window);
 
         int takeOuts = 0;
         int putIns = 0;
         int pending = 0;
         BigDecimal stockLoss = ZERO;
+        BigDecimal stockLossValue = ZERO;
         Map<String, Integer> actorsSeen = new LinkedHashMap<>();
         Map<String, Integer> reasonsSeen = new LinkedHashMap<>();
-        for (StoreRoomMovement row : window) {
-            if (row.getDirection() == StoreRoomDirection.OUT) {
+        Map<String, BigDecimal> actorLossValues = new LinkedHashMap<>();
+        Map<String, BigDecimal> reasonLossValues = new LinkedHashMap<>();
+        for (StoreRoomMovementResponse row : all) {
+            if ("out".equals(row.direction())) {
                 takeOuts++;
             } else {
                 putIns++;
             }
-            if (row.getStatus() == StoreRoomMovementStatus.PENDING) {
+            if ("pending".equals(row.status())) {
                 pending++;
             }
             // Pending stock has not left the shop, so it is not a loss yet.
-            if (row.getStockEffect() == StoreRoomStockEffect.DECREASE
-                    && row.getStatus() == StoreRoomMovementStatus.APPLIED) {
-                stockLoss = stockLoss.add(row.getQuantity());
+            if ("decrease".equals(row.stockEffect()) && "applied".equals(row.status())) {
+                stockLoss = stockLoss.add(row.quantity());
+                BigDecimal rowValue = row.value() == null ? ZERO : row.value();
+                stockLossValue = stockLossValue.add(rowValue);
+                if (row.createdBy() != null) {
+                    actorLossValues.merge(row.createdBy(), rowValue, BigDecimal::add);
+                }
+                reasonLossValues.merge(row.reason(), rowValue, BigDecimal::add);
             }
-            if (row.getCreatedBy() != null) {
-                actorsSeen.merge(row.getCreatedBy(), 1, Integer::sum);
+            if (row.createdBy() != null) {
+                actorsSeen.merge(row.createdBy(), 1, Integer::sum);
             }
-            reasonsSeen.merge(row.getReason().wireValue(), 1, Integer::sum);
+            reasonsSeen.merge(row.reason(), 1, Integer::sum);
         }
 
-        List<StoreRoomMovement> filtered = window.stream()
-                .filter(row -> matches(query.reason(), row.getReason().wireValue()))
-                .filter(row -> matches(query.direction(), row.getDirection().wireValue()))
-                .filter(row -> matches(query.status(), row.getStatus().wireValue()))
-                .filter(row -> matches(query.createdBy(), row.getCreatedBy()))
+        List<StoreRoomMovementResponse> filtered = all.stream()
+                .filter(row -> matches(query.reason(), row.reason()))
+                .filter(row -> matches(query.direction(), row.direction()))
+                .filter(row -> matches(query.status(), row.status()))
+                .filter(row -> matches(query.createdBy(), row.createdBy()))
                 .limit(page)
                 .toList();
 
@@ -338,20 +381,23 @@ public class StoreRoomMovementService {
                 .map(entry -> new StoreRoomActivityResponse.ActorFacet(
                         entry.getKey(),
                         userNames.getOrDefault(entry.getKey(), "Unknown"),
-                        entry.getValue()))
+                        entry.getValue(),
+                        actorLossValues.getOrDefault(entry.getKey(), ZERO)))
                 .toList();
         List<StoreRoomActivityResponse.ReasonFacet> reasons = reasonsSeen.entrySet().stream()
                 .map(entry -> new StoreRoomActivityResponse.ReasonFacet(
-                        entry.getKey(), entry.getValue()))
+                        entry.getKey(),
+                        entry.getValue(),
+                        reasonLossValues.getOrDefault(entry.getKey(), ZERO)))
                 .toList();
 
         return new StoreRoomActivityResponse(
                 start,
                 end,
                 new StoreRoomActivityResponse.Summary(
-                        window.size(), takeOuts, putIns, stockLoss, pending),
+                        window.size(), takeOuts, putIns, stockLoss, stockLossValue, pending),
                 new StoreRoomActivityResponse.Facets(actors, reasons),
-                decorate(businessId, filtered));
+                filtered);
     }
 
     private static boolean matches(String filter, String value) {
@@ -408,18 +454,15 @@ public class StoreRoomMovementService {
      */
     private void applyInventoryIncrease(
             String businessId,
+            String branchId,
             String catalogItemId,
             BigDecimal preferredUnitCost,
             BigDecimal quantity,
             StoreRoomReason reason,
-            String requestedBranchId,
             String note,
             String actorId,
-            String actorRoleId,
-            String sessionBranchId,
             StoreRoomMovement row
     ) {
-        String branchId = resolveBranch(businessId, sessionBranchId, actorRoleId, requestedBranchId);
         BigDecimal unitCost = preferredUnitCost != null && preferredUnitCost.signum() > 0
                 ? preferredUnitCost
                 : NOMINAL_UNIT_COST;
@@ -447,20 +490,16 @@ public class StoreRoomMovementService {
      */
     private void applyInventoryDecrease(
             String businessId,
+            String branchId,
             String catalogItemId,
             String itemName,
             BigDecimal preferredUnitCost,
             BigDecimal quantity,
             StoreRoomReason reason,
-            String requestedBranchId,
             String note,
             String actorId,
-            String actorRoleId,
-            String sessionBranchId,
             StoreRoomMovement row
     ) {
-        String branchId = resolveBranch(businessId, sessionBranchId, actorRoleId, requestedBranchId);
-
         // Preview first: it both proves there is enough stock at this shop and gives
         // the per-batch allocation a plain decrease needs.
         List<BatchAllocationLine> lines =
@@ -553,27 +592,6 @@ public class StoreRoomMovementService {
         return note == null ? reason.ledgerLabel() : reason.ledgerLabel() + " — " + note;
     }
 
-    /**
-     * The store room is business-wide but inventory is branch-scoped, and the ledger
-     * rejects a missing branch. Resolve server-side so the write never depends on
-     * client state: requested shop → the operator's own branch → the shop's default.
-     */
-    private String resolveBranch(String businessId, String sessionBranchId, String actorRoleId, String requested) {
-        String requestedBranch = normalizeNote(requested);
-        String effective = branchResolutionService.resolveEffectiveBranch(
-                businessId, requestedBranch, actorRoleId);
-        String branch = effective != null && !effective.isBlank() ? effective : sessionBranchId;
-        if (branch == null || branch.isBlank()) {
-            branch = branchResolutionService.resolveDefaultBranch(businessId);
-        }
-        if (branch == null || branch.isBlank()) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "This shop has no location to post stock against. Add a branch first.");
-        }
-        return branch;
-    }
-
     // ------------------------------------------------------------------
     // Read decoration
     // ------------------------------------------------------------------
@@ -600,33 +618,36 @@ public class StoreRoomMovementService {
             }
         }
 
-        Map<String, String> storeItemNames = new HashMap<>();
+        Map<String, StoreItem> storeItemsById = new HashMap<>();
         for (StoreItem item : storeItemRepository.findAllById(storeItemIds)) {
             if (businessId.equals(item.getBusinessId())) {
-                storeItemNames.put(item.getId(), item.getName());
+                storeItemsById.put(item.getId(), item);
             }
         }
-        Map<String, String> itemNames = new HashMap<>();
+        Map<String, Item> itemsById = new HashMap<>();
         for (Item item : itemRepository.findAllById(itemIds)) {
             if (businessId.equals(item.getBusinessId())) {
-                itemNames.put(item.getId(), item.getName());
+                itemsById.put(item.getId(), item);
             }
         }
         Map<String, String> userNames = userNames(userIds);
 
         List<StoreRoomMovementResponse> out = new ArrayList<>(rows.size());
         for (StoreRoomMovement row : rows) {
+            StoreItem storeItem = storeItemsById.get(row.getStoreItemId());
+            Item item = itemsById.get(row.getItemId());
             out.add(new StoreRoomMovementResponse(
                     row.getId(),
                     row.getStoreItemId(),
-                    storeItemNames.get(row.getStoreItemId()),
+                    storeItem == null ? null : storeItem.getName(),
                     row.getItemId(),
-                    itemNames.get(row.getItemId()),
+                    item == null ? null : item.getName(),
                     row.getDirection().wireValue(),
                     row.getReason().wireValue(),
                     row.getStockEffect().wireValue(),
                     row.getStatus().wireValue(),
                     row.getQuantity(),
+                    movementValue(row, storeItem, item),
                     row.getNote(),
                     row.getMovementId(),
                     row.getMovementCount(),
@@ -640,6 +661,30 @@ public class StoreRoomMovementService {
                     row.getDecisionNote()));
         }
         return out;
+    }
+
+    /** Estimated cost of the quantity in a movement; null when it is not a known applied stock move. */
+    private BigDecimal movementValue(StoreRoomMovement row, StoreItem storeItem, Item item) {
+        if (row.getStatus() != StoreRoomMovementStatus.APPLIED
+                || row.getStockEffect() == StoreRoomStockEffect.NONE) {
+            return null;
+        }
+        BigDecimal quantity = row.getQuantity() == null ? ZERO : row.getQuantity();
+        if (item != null) {
+            BigDecimal factor = packageVariantStockResolver.unitsPerSale(item);
+            BigDecimal baseQuantity = factor != null && factor.signum() > 0
+                    ? quantity.multiply(factor)
+                    : quantity;
+            BigDecimal cost = item.getBuyingPrice();
+            if (cost == null && storeItem != null) {
+                cost = storeItem.getBuyingPrice();
+            }
+            return cost == null ? null : baseQuantity.multiply(cost).setScale(2, RoundingMode.HALF_UP);
+        }
+        if (storeItem == null || storeItem.getBuyingPrice() == null) {
+            return null;
+        }
+        return quantity.multiply(storeItem.getBuyingPrice()).setScale(2, RoundingMode.HALF_UP);
     }
 
     private Map<String, String> userNames(Set<String> ids) {
@@ -659,5 +704,39 @@ public class StoreRoomMovementService {
         }
         String trimmed = raw.trim();
         return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static String normalizeIdempotencyKey(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        if (trimmed.length() > 80) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST, "Idempotency-Key is too long");
+        }
+        return trimmed;
+    }
+
+    private static boolean matchesMovementRequest(
+            StoreRoomMovement row,
+            CreateStoreRoomMovementRequest request,
+            StoreRoomDirection direction,
+            StoreRoomReason reason
+    ) {
+        if (!row.getStoreItemId().equals(request.storeItemId())
+                || row.getDirection() != direction
+                || row.getReason() != reason) {
+            return false;
+        }
+        if (row.getQuantity() == null || request.quantity() == null
+                || row.getQuantity().compareTo(request.quantity()) != 0) {
+            return false;
+        }
+        String note = normalizeNote(request.note());
+        return row.getNote() == null ? note == null : row.getNote().equals(note);
     }
 }

@@ -85,6 +85,8 @@ public class BusinessInventorySettingsService {
             "allowCreateProductsForCashier";
     private static final String KEY_ALLOW_CREATE_PRODUCTS_GROCERY_CLERK =
             "allowCreateProductsForGroceryClerk";
+    private static final String KEY_ALLOW_SUPPLIER_ORDER_GENERATION_CASHIER =
+            "allowSupplierOrderGenerationForCashier";
     private static final String KEY_ALLOW_RECEIVE_CASHIER = "allowReceiveForCashier";
     private static final String KEY_ALLOW_RECEIVE_STOCK_MANAGER =
             "allowReceiveForStockManager";
@@ -308,7 +310,8 @@ public class BusinessInventorySettingsService {
                 suppliers.path(KEY_ALLOW_LINK_PRODUCTS_GROCERY_CLERK).asBoolean(true),
                 suppliers.path(KEY_ALLOW_CREATE_PRODUCTS_STOCK_MANAGER).asBoolean(true),
                 suppliers.path(KEY_ALLOW_CREATE_PRODUCTS_CASHIER).asBoolean(true),
-                suppliers.path(KEY_ALLOW_CREATE_PRODUCTS_GROCERY_CLERK).asBoolean(true)
+                suppliers.path(KEY_ALLOW_CREATE_PRODUCTS_GROCERY_CLERK).asBoolean(true),
+                suppliers.path(KEY_ALLOW_SUPPLIER_ORDER_GENERATION_CASHIER).asBoolean(false)
         );
     }
 
@@ -474,6 +477,12 @@ public class BusinessInventorySettingsService {
         }
         if (patch.allowCreateProductsForGroceryClerk() != null) {
             suppliers.put(KEY_ALLOW_CREATE_PRODUCTS_GROCERY_CLERK, patch.allowCreateProductsForGroceryClerk());
+        }
+        if (patch.allowSupplierOrderGenerationForCashier() != null) {
+            suppliers.put(
+                    KEY_ALLOW_SUPPLIER_ORDER_GENERATION_CASHIER,
+                    patch.allowSupplierOrderGenerationForCashier()
+            );
         }
     }
 

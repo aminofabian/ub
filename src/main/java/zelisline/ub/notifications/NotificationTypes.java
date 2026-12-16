@@ -34,6 +34,8 @@ public final class NotificationTypes {
     public static final String ONBOARDING_WEB_ORDER = "onboarding.web_order";
     public static final String DRAWOUT_APPROVAL_REQUESTED = "drawout.approval_requested";
     public static final String DRAWOUT_RECORDED = "drawout.recorded";
+    /** A large store-room take-out is waiting for an approver with inventory.write. */
+    public static final String STORE_ROOM_APPROVAL_REQUESTED = "store_room.approval_requested";
     /** A completed sale was voided. Owners and admins, except the person who voided it. */
     public static final String SALE_VOIDED = "sale.voided";
     public static final String TILL_ACCESS_REQUESTED = "till.access_requested";

@@ -3,6 +3,7 @@ package zelisline.ub.storeroom.application;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -50,7 +51,15 @@ public class StoreRoomSettingsService {
     private final BranchRepository branchRepository;
 
     /** A linked product's live state, as the store room should display it. */
-    public record LinkedStock(BigDecimal quantity, String itemName) {
+    public record LinkedStock(
+            BigDecimal quantity,
+            String itemName,
+            BigDecimal minStockLevel,
+            BigDecimal reorderLevel,
+            LocalDate earliestExpiryDate,
+            BigDecimal stockValue,
+            boolean lowStock
+    ) {
     }
 
     /** @return the chosen mode, or {@code null} when the merchant has not chosen yet. */
@@ -68,9 +77,9 @@ public class StoreRoomSettingsService {
     }
 
     @Transactional(readOnly = true)
-    public StoreRoomSettingsResponse settings(String businessId) {
+    public StoreRoomSettingsResponse settings(String businessId, String branchId) {
         StoreRoomSettings row = settingsRepository.findById(businessId).orElse(null);
-        return census(businessId, row, 0);
+        return census(businessId, branchId, row, 0);
     }
 
     /**
@@ -81,6 +90,7 @@ public class StoreRoomSettingsService {
     @Transactional
     public StoreRoomSettingsResponse updateSettings(
             String businessId,
+            String branchId,
             UpdateStoreRoomSettingsRequest request
     ) {
         String rawMode = request.mode();
@@ -119,7 +129,7 @@ public class StoreRoomSettingsService {
         if (hasMode && row.getMode() == StoreRoomMode.CONNECTED) {
             linkedNow = autoLinkByBarcode(businessId);
         }
-        return census(businessId, row, linkedNow);
+        return census(businessId, branchId, row, linkedNow);
     }
 
     /**
@@ -150,14 +160,19 @@ public class StoreRoomSettingsService {
 
         String stockBranch = blankToNull(branchId);
         Map<String, BigDecimal> branchStockByItemId = Map.of();
+        Map<String, Set<String>> poolIdsByProduct = new HashMap<>();
+        Map<String, LocalDate> earliestByItemId = Map.of();
         if (stockBranch != null) {
             branchRepository.findByIdAndBusinessIdAndDeletedAtIsNull(stockBranch, businessId)
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Branch not found"));
             Set<String> poolIds = new HashSet<>();
             for (Item product : productsById.values()) {
-                poolIds.addAll(stockResolver.branchStockPoolItemIds(businessId, product));
+                Set<String> productPools = stockResolver.branchStockPoolItemIds(businessId, product);
+                poolIdsByProduct.put(product.getId(), productPools);
+                poolIds.addAll(productPools);
             }
             branchStockByItemId = branchStockMap(businessId, stockBranch, poolIds);
+            earliestByItemId = earliestExpiryMap(businessId, stockBranch, poolIds);
         } else {
             // Holders only needed for the current_stock fallback path.
             Set<String> holderIds = new HashSet<>();
@@ -168,8 +183,18 @@ public class StoreRoomSettingsService {
             Map<String, LinkedStock> stock = new HashMap<>();
             for (Item product : productsById.values()) {
                 Item holder = holdersById.getOrDefault(stockResolver.stockHolderItemId(product), product);
-                BigDecimal quantity = stockResolver.displayStockQty(product, holder.getCurrentStock());
-                stock.put(product.getId(), new LinkedStock(quantity, product.getName()));
+                BigDecimal holderQty = holder.getCurrentStock() == null
+                        ? BigDecimal.ZERO
+                        : holder.getCurrentStock();
+                BigDecimal quantity = stockResolver.displayStockQty(product, holderQty);
+                stock.put(product.getId(), new LinkedStock(
+                        quantity,
+                        product.getName(),
+                        product.getMinStockLevel(),
+                        product.getReorderLevel(),
+                        null,
+                        valueAtCost(holderQty, product),
+                        isLowStock(holderQty, product)));
             }
             return stock;
         }
@@ -178,7 +203,16 @@ public class StoreRoomSettingsService {
         for (Item product : productsById.values()) {
             BigDecimal holderQty = stockResolver.sumPoolStock(product, branchStockByItemId);
             BigDecimal quantity = stockResolver.displayStockQty(product, holderQty);
-            stock.put(product.getId(), new LinkedStock(quantity, product.getName()));
+            LocalDate earliest = earliestExpiry(
+                    poolIdsByProduct.get(product.getId()), earliestByItemId);
+            stock.put(product.getId(), new LinkedStock(
+                    quantity,
+                    product.getName(),
+                    product.getMinStockLevel(),
+                    product.getReorderLevel(),
+                    earliest,
+                    valueAtCost(holderQty, product),
+                    isLowStock(holderQty, product)));
         }
         return stock;
     }
@@ -202,6 +236,65 @@ public class StoreRoomSettingsService {
         return stockByItemId;
     }
 
+    private Map<String, LocalDate> earliestExpiryMap(
+            String businessId,
+            String branchId,
+            Collection<String> itemIds
+    ) {
+        if (itemIds == null || itemIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, LocalDate> expiryByItemId = new HashMap<>();
+        for (Object[] row : inventoryBatchRepository.earliestExpiryForItemsAtBranch(
+                businessId,
+                branchId,
+                "active",
+                itemIds)) {
+            expiryByItemId.put((String) row[0], (LocalDate) row[1]);
+        }
+        return expiryByItemId;
+    }
+
+    private static LocalDate earliestExpiry(
+            Set<String> itemIds,
+            Map<String, LocalDate> expiryByItemId
+    ) {
+        if (itemIds == null || itemIds.isEmpty()) {
+            return null;
+        }
+        LocalDate earliest = null;
+        for (String itemId : itemIds) {
+            LocalDate expiry = expiryByItemId.get(itemId);
+            if (expiry != null && (earliest == null || expiry.isBefore(earliest))) {
+                earliest = expiry;
+            }
+        }
+        return earliest;
+    }
+
+    private static BigDecimal valueAtCost(BigDecimal quantity, Item product) {
+        BigDecimal qty = quantity == null ? BigDecimal.ZERO : quantity;
+        BigDecimal cost = product.getBuyingPrice() == null
+                ? BigDecimal.ZERO
+                : product.getBuyingPrice();
+        return qty.multiply(cost).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private static boolean isLowStock(BigDecimal holderQuantity, Item product) {
+        BigDecimal threshold = positiveOrNull(product.getReorderLevel());
+        if (threshold == null) {
+            threshold = positiveOrNull(product.getMinStockLevel());
+        }
+        if (threshold != null) {
+            return holderQuantity == null || holderQuantity.compareTo(threshold) <= 0;
+        }
+        return holderQuantity == null || holderQuantity.signum() <= 0;
+    }
+
+    private static BigDecimal positiveOrNull(BigDecimal value) {
+        return value != null && value.signum() > 0 ? value : null;
+    }
+
     private static String blankToNull(String value) {
         if (value == null || value.isBlank()) {
             return null;
@@ -215,6 +308,16 @@ public class StoreRoomSettingsService {
         return itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull(itemId, businessId)
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.BAD_REQUEST, "Product not found: " + itemId));
+    }
+
+    /** Find the business's product carrying this barcode, if there is one. */
+    @Transactional(readOnly = true)
+    public Optional<Item> findProductByBarcode(String businessId, String barcode) {
+        if (barcode == null || barcode.isBlank()) {
+            return Optional.empty();
+        }
+        return itemRepository.findByBusinessIdAndBarcodeAndDeletedAtIsNull(
+                businessId, barcode.trim());
     }
 
     private Map<String, Item> loadBusinessItems(String businessId, Collection<String> itemIds) {
@@ -253,9 +356,11 @@ public class StoreRoomSettingsService {
         return linked;
     }
 
-    private StoreRoomSettingsResponse census(String businessId, StoreRoomSettings row, int linkedNow) {
-        int total = (int) storeItemRepository.countByBusinessId(businessId);
-        int linked = (int) storeItemRepository.countByBusinessIdAndItemIdIsNotNull(businessId);
+    private StoreRoomSettingsResponse census(
+            String businessId, String branchId, StoreRoomSettings row, int linkedNow) {
+        int total = (int) storeItemRepository.countByBusinessIdAndBranchId(businessId, branchId);
+        int linked = (int) storeItemRepository
+                .countByBusinessIdAndBranchIdAndItemIdIsNotNull(businessId, branchId);
         StoreRoomMode mode = row == null ? null : row.getMode();
         return new StoreRoomSettingsResponse(
                 mode == null ? null : mode.wireValue(),

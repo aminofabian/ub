@@ -9,7 +9,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,6 +44,8 @@ import zelisline.ub.identity.repository.RolePermissionRepository;
 import zelisline.ub.identity.repository.RoleRepository;
 import zelisline.ub.identity.repository.UserRepository;
 import zelisline.ub.inventory.InventoryConstants;
+import zelisline.ub.notifications.NotificationTypes;
+import zelisline.ub.notifications.application.NotificationService;
 import zelisline.ub.platform.security.TestAuthenticationFilter;
 import zelisline.ub.purchasing.domain.InventoryBatch;
 import zelisline.ub.purchasing.domain.StockMovement;
@@ -135,6 +139,8 @@ class StoreRoomMovementIT {
     private PurchaseOrderLineRepository purchaseOrderLineRepository;
     @Autowired
     private SupplierRepository supplierRepository;
+    @Autowired
+    private NotificationService notificationService;
 
     @MockitoBean
     @SuppressWarnings("unused")
@@ -233,6 +239,217 @@ class StoreRoomMovementIT {
 
         linkedRowId = storeRow("Cartons of milk", 0, itemId);
         standaloneRowId = storeRow("Cleaning cloths", 5, null);
+    }
+
+    @Test
+    void eachBranchHasItsOwnStoreRoom() throws Exception {
+        Branch other = new Branch();
+        other.setBusinessId(TENANT);
+        other.setName("Annex");
+        branchRepository.save(other);
+        String otherBranchId = other.getId();
+        String otherRowId = storeRow(otherBranchId, "Annex cleaning cloths", 7, null);
+
+        mockMvc.perform(get("/api/v1/store-items")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER)
+                        .header(TestAuthenticationFilter.HEADER_BRANCH_ID, branchId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2));
+
+        mockMvc.perform(get("/api/v1/store-items")
+                        .param("branchId", otherBranchId)
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER)
+                        .header(TestAuthenticationFilter.HEADER_BRANCH_ID, branchId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(otherRowId))
+                .andExpect(jsonPath("$[0].name").value("Annex cleaning cloths"));
+
+        mockMvc.perform(get("/api/v1/store-items/settings")
+                        .param("branchId", otherBranchId)
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.itemCount").value(1))
+                .andExpect(jsonPath("$.linkedCount").value(0))
+                .andExpect(jsonPath("$.unlinkedCount").value(1));
+
+        // A branch-locked role cannot reach another branch's store room.
+        mockMvc.perform(get("/api/v1/store-items")
+                        .param("branchId", otherBranchId)
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, stockManager.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_STOCK_MANAGER)
+                        .header(TestAuthenticationFilter.HEADER_BRANCH_ID, branchId))
+                .andExpect(status().isForbidden());
+
+        // A row from another branch cannot be moved through this branch's room.
+        record(owner, ROLE_OWNER, otherRowId, "out", "spoilage", "1", null)
+                .andExpect(status().isNotFound());
+
+        record(owner, ROLE_OWNER, linkedRowId, "out", "spoilage", "1", null)
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(get(MOVEMENTS_PATH)
+                        .param("branchId", branchId)
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.total").value(1));
+
+        mockMvc.perform(get(MOVEMENTS_PATH)
+                        .param("branchId", otherBranchId)
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.total").value(0));
+    }
+
+    @Test
+    void creatingARowWithAProductBarcodeLinksItImmediately() throws Exception {
+        mockMvc.perform(post("/api/v1/store-items")
+                        .param("branchId", branchId)
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"name\":\"Milk from the shelf\",\"barcode\":\"6001000000017\",\"quantity\":0}")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER)
+                        .header(TestAuthenticationFilter.HEADER_BRANCH_ID, branchId))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.itemId").value(itemId))
+                .andExpect(jsonPath("$.inventoryQuantity").value(20));
+    }
+
+    @Test
+    void countSurplusRaisesLinkedStockAndStandaloneCount() throws Exception {
+        record(owner, ROLE_OWNER, linkedRowId, "in", "count_surplus", "2", "counted more")
+                .andExpect(status().isCreated());
+        assertThat(currentStock()).isEqualByComparingTo("22");
+
+        record(owner, ROLE_OWNER, standaloneRowId, "in", "count_surplus", "3", "counted more")
+                .andExpect(status().isCreated());
+        assertThat(storeItemRepository.findById(standaloneRowId).orElseThrow().getQuantity())
+                .isEqualTo(8);
+    }
+
+    @Test
+    void sameIdempotencyKeyMovesStockOnce() throws Exception {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("storeItemId", linkedRowId);
+        body.put("direction", "out");
+        body.put("reason", "spoilage");
+        body.put("quantity", "2");
+        body.put("note", "offline retry");
+        String key = "offline-" + UUID.randomUUID();
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mockMvc.perform(post(MOVEMENTS_PATH)
+                            .contentType(APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(body))
+                            .header("Idempotency-Key", key)
+                            .header("X-Tenant-Id", TENANT)
+                            .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                            .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER)
+                            .header(TestAuthenticationFilter.HEADER_BRANCH_ID, branchId))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.quantity").value(2));
+        }
+
+        assertThat(currentStock()).isEqualByComparingTo("18");
+        assertThat(storeRoomMovementRepository.count()).isEqualTo(1);
+    }
+
+    @Test
+    void pendingApprovalNotifiesAnotherApprover() throws Exception {
+        setThreshold("5");
+        String movementId = recordAndGetId(owner, ROLE_OWNER, linkedRowId, "spoilage", "6");
+
+        boolean notified = notificationService.listStaffInbox(TENANT, boss.getId()).stream()
+                .anyMatch(notification ->
+                        NotificationTypes.STORE_ROOM_APPROVAL_REQUESTED.equals(notification.getType())
+                                && notification.getPayloadJson() != null
+                                && notification.getPayloadJson().contains(movementId));
+        assertThat(notified).isTrue();
+    }
+
+    @Test
+    void storeItemCarriesLowStockExpiryAndValue() throws Exception {
+        Item product = itemRepository.findById(itemId).orElseThrow();
+        product.setBuyingPrice(new BigDecimal("10.00"));
+        product.setReorderLevel(new BigDecimal("25.0000"));
+        itemRepository.save(product);
+        InventoryBatch batch = inventoryBatchRepository.findById(BATCH_ID).orElseThrow();
+        LocalDate expires = LocalDate.now().plusDays(3);
+        batch.setExpiryDate(expires);
+        inventoryBatchRepository.save(batch);
+
+        var result = mockMvc.perform(get("/api/v1/store-items")
+                        .param("branchId", branchId)
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER)
+                        .header(TestAuthenticationFilter.HEADER_BRANCH_ID, branchId))
+                .andExpect(status().isOk())
+                .andReturn();
+        com.fasterxml.jackson.databind.JsonNode linked = null;
+        for (var candidate : objectMapper.readTree(result.getResponse().getContentAsString())) {
+            if (linkedRowId.equals(candidate.path("id").asText())) {
+                linked = candidate;
+                break;
+            }
+        }
+        assertThat(linked).isNotNull();
+        assertThat(linked.path("lowStock").asBoolean()).isTrue();
+        assertThat(linked.path("earliestExpiryDate").asText()).isEqualTo(expires.toString());
+        assertThat(new BigDecimal(linked.path("stockValue").asText()))
+                .isEqualByComparingTo("200.00");
+        assertThat(linked.path("reorderLevel").decimalValue())
+                .isEqualByComparingTo("25");
+    }
+
+    @Test
+    void activityReportsLossValueInSummaryAndFacets() throws Exception {
+        Item product = itemRepository.findById(itemId).orElseThrow();
+        product.setBuyingPrice(new BigDecimal("10.00"));
+        itemRepository.save(product);
+        record(owner, ROLE_OWNER, linkedRowId, "out", "spoilage", "2", "crate leaked")
+                .andExpect(status().isCreated());
+
+        Instant from = Instant.now().minus(Duration.ofMinutes(5));
+        Instant to = Instant.now().plus(Duration.ofMinutes(5));
+        var result = mockMvc.perform(get(MOVEMENTS_PATH)
+                        .param("from", from.toString())
+                        .param("to", to.toString())
+                        .param("branchId", branchId)
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER)
+                        .header(TestAuthenticationFilter.HEADER_BRANCH_ID, branchId))
+                .andExpect(status().isOk())
+                .andReturn();
+        var body = objectMapper.readTree(result.getResponse().getContentAsString());
+
+        assertThat(body.path("summary").path("stockLossValue").decimalValue())
+                .isEqualByComparingTo("20.00");
+        assertThat(body.path("movements").get(0).path("value").decimalValue())
+                .isEqualByComparingTo("20.00");
+        for (var facet : body.path("facets").path("reasons")) {
+            if ("spoilage".equals(facet.path("reason").asText())) {
+                assertThat(facet.path("lossValue").decimalValue()).isEqualByComparingTo("20.00");
+            }
+        }
+        for (var facet : body.path("facets").path("actors")) {
+            if (owner.getId().equals(facet.path("userId").asText())) {
+                assertThat(facet.path("lossValue").decimalValue()).isEqualByComparingTo("20.00");
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -985,9 +1202,14 @@ class StoreRoomMovementIT {
     }
 
     private String storeRow(String name, int quantity, String linkedItemId) {
+        return storeRow(branchId, name, quantity, linkedItemId);
+    }
+
+    private String storeRow(String branch, String name, int quantity, String linkedItemId) {
         StoreItem row = new StoreItem();
         row.setId(UUID.randomUUID().toString());
         row.setBusinessId(TENANT);
+        row.setBranchId(branch);
         row.setName(name);
         row.setQuantity(quantity);
         row.setItemId(linkedItemId);

@@ -65,7 +65,7 @@ public final class SupplierReplenishmentDtos {
             BigDecimal lineTotal,
             BigDecimal stockOnHand,
             BigDecimal reorderLevel,
-            /** True when reorderLevel was estimated from the usual purchase (no configured level). */
+            /** True when reorderLevel was estimated as half the usual purchase (no configured level). */
             boolean estimatedReorderLevel,
             BigDecimal inboundQty,
             BigDecimal historicalAvgQty,

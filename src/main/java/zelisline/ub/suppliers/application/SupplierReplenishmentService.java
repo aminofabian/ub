@@ -518,7 +518,7 @@ public class SupplierReplenishmentService {
 
             HistoryStats stats = history.get(itemId);
             BigDecimal usualQty = stats != null && stats.avgQty().signum() > 0
-                    ? stats.avgQty()
+                    ? stats.avgQty().setScale(0, RoundingMode.CEILING)
                     : null;
             BigDecimal configuredThreshold = item.getReorderLevel() != null
                     ? item.getReorderLevel()
@@ -526,7 +526,9 @@ public class SupplierReplenishmentService {
 
             // No configured reorder level: estimate one from what the shop usually
             // orders from this supplier (average of the recent purchase quantities).
-            // The usual purchase size is also the level to bring stock back to.
+            // Reorder only once the remaining stock (plus what is on its way) is
+            // strictly below half of that usual purchase; the usual purchase size
+            // stays the level to bring stock back to.
             boolean estimated = false;
             BigDecimal threshold = configuredThreshold;
             if (threshold == null) {
@@ -535,13 +537,14 @@ public class SupplierReplenishmentService {
                             itemId, item.getName(), "No reorder level or purchase history"));
                     continue;
                 }
-                threshold = usualQty;
+                threshold = usualQty.divide(BigDecimal.valueOf(2), 0, RoundingMode.CEILING);
                 estimated = true;
             }
 
             BigDecimal stock = onHand.getOrDefault(itemId, ZERO);
             BigDecimal ordered = inbound.getOrDefault(itemId, ZERO);
-            boolean low = stock.add(ordered).compareTo(threshold) <= 0;
+            int comparedToThreshold = stock.add(ordered).compareTo(threshold);
+            boolean low = estimated ? comparedToThreshold < 0 : comparedToThreshold <= 0;
             if (low) {
                 lowStock++;
             }
@@ -549,7 +552,7 @@ public class SupplierReplenishmentService {
                 skipped.add(new SupplierReplenishmentSkipped(
                         itemId, item.getName(),
                         estimated
-                                ? "Stock is above the estimated reorder level"
+                                ? "Stock is not below half the usual purchase"
                                 : "Stock is above the reorder level"));
                 continue;
             }
@@ -578,11 +581,17 @@ public class SupplierReplenishmentService {
 
             BigDecimal unitCost = unitCost(link, stats);
             String evidence = estimated
-                    ? "Estimated reorder level from the usual purchase " + plain(usualQty)
+                    ? "Estimated reorder level " + plain(threshold)
+                            + " = half the usual purchase " + plain(usualQty)
                             + " · " + computed.get().evidence()
                     : computed.get().evidence();
+            BigDecimal suggestedQty = computed.get().suggestedQty();
+            if (estimated) {
+                // An estimate is a planning number: round the order up to whole units.
+                suggestedQty = suggestedQty.setScale(0, RoundingMode.CEILING);
+            }
             suggestions.add(new Suggestion(
-                    itemId, item.getName(), computed.get().suggestedQty(),
+                    itemId, item.getName(), suggestedQty,
                     unitCost, evidence));
         }
 
@@ -636,7 +645,7 @@ public class SupplierReplenishmentService {
             BigDecimal ordered = inbound.getOrDefault(line.getItemId(), ZERO);
             HistoryStats stats = history.get(line.getItemId());
             BigDecimal usualQty = stats != null && stats.avgQty().signum() > 0
-                    ? stats.avgQty()
+                    ? stats.avgQty().setScale(0, RoundingMode.CEILING)
                     : null;
             BigDecimal configuredThreshold = item == null
                     ? null
@@ -644,7 +653,9 @@ public class SupplierReplenishmentService {
             boolean estimated = configuredThreshold == null && usualQty != null;
             BigDecimal threshold = configuredThreshold != null
                     ? configuredThreshold
-                    : (estimated ? usualQty : null);
+                    : (estimated
+                            ? usualQty.divide(BigDecimal.valueOf(2), 0, RoundingMode.CEILING)
+                            : null);
             lineViews.add(new SupplierReplenishmentLineResponse(
                     line.getId(),
                     line.getItemId(),
@@ -692,12 +703,18 @@ public class SupplierReplenishmentService {
         if (threshold == null) {
             return "No reorder level or purchase history";
         }
+        int compared = stock.add(inbound).compareTo(threshold);
         if (estimated) {
-            return "No reorder level set — estimated from the usual purchase "
-                    + plain(usualQty) + " · " + plain(stock) + " on hand + "
-                    + plain(inbound) + " on open orders";
+            if (compared < 0) {
+                return "Below half the usual purchase " + plain(usualQty)
+                        + " · estimated reorder level " + plain(threshold)
+                        + " · " + plain(stock) + " on hand + "
+                        + plain(inbound) + " on open orders";
+            }
+            return "Stock is not below half the usual purchase " + plain(usualQty)
+                    + " (estimated reorder level " + plain(threshold) + ")";
         }
-        if (stock.add(inbound).compareTo(threshold) <= 0) {
+        if (compared <= 0) {
             return "At or below reorder level " + plain(threshold)
                     + " · " + plain(stock) + " on hand + " + plain(inbound) + " on open orders";
         }

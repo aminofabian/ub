@@ -374,9 +374,9 @@ class SupplierReplenishmentIT {
 
         JsonNode body = generateAs(owner, ROLE_OWNER, null);
         JsonNode line = findLine(body.get("order").get("lines"), bread);
-        // Average of the two usual purchases is 25: that becomes both the reorder
-        // level (trigger) and the level to bring stock back to.
-        assertThat(line.get("reorderLevel").decimalValue()).isEqualByComparingTo("25");
+        // Average of the two usual purchases is 25: its half (rounded up) is the
+        // reorder level, while the usual purchase stays the level to bring stock to.
+        assertThat(line.get("reorderLevel").decimalValue()).isEqualByComparingTo("13");
         assertThat(line.get("estimatedReorderLevel").asBoolean()).isTrue();
         assertThat(line.get("qtyOrdered").decimalValue()).isEqualByComparingTo("15");
         assertThat(line.get("historicalAvgQty").decimalValue()).isEqualByComparingTo("25");
@@ -393,6 +393,49 @@ class SupplierReplenishmentIT {
         }
         assertThat(neverBoughtSkipped).isTrue();
         assertThat(body.get("order").get("lines")).hasSize(1);
+    }
+
+    @Test
+    void estimatedReorderLevelOnlyTriggersBelowHalfTheUsualPurchase() throws Exception {
+        // Usual purchase = 6 → estimated reorder level = 3. Stock 5 and 3 do not
+        // reorder (only strictly below half does); stock 2 does.
+        String five = item("HALF-FIVE", "Half five", null, null);
+        link(supplierId, five, "10", null, null);
+        stock(five, "5");
+        history(supplierId, five, "6", "10");
+        String three = item("HALF-THREE", "Half three", null, null);
+        link(supplierId, three, "10", null, null);
+        stock(three, "3");
+        history(supplierId, three, "6", "10");
+        String two = item("HALF-TWO", "Half two", null, null);
+        link(supplierId, two, "10", null, null);
+        stock(two, "2");
+        history(supplierId, two, "6", "10");
+
+        // Averaging 5 and 6 gives 5.5, rounded up to a whole usual purchase of 6.
+        String odd = item("HALF-ODD", "Half odd", null, null);
+        link(supplierId, odd, "10", null, null);
+        stock(odd, "2");
+        history(supplierId, odd, "5", "10");
+        history(supplierId, odd, "6", "10");
+
+        JsonNode body = generateAs(owner, ROLE_OWNER, null);
+        JsonNode lines = body.get("order").get("lines");
+        assertThat(lines).hasSize(2);
+        JsonNode twoLine = findLine(lines, two);
+        assertThat(twoLine.get("reorderLevel").decimalValue()).isEqualByComparingTo("3");
+        assertThat(twoLine.get("qtyOrdered").decimalValue()).isEqualByComparingTo("4");
+        assertThat(twoLine.get("estimatedReorderLevel").asBoolean()).isTrue();
+        JsonNode oddLine = findLine(lines, odd);
+        assertThat(oddLine.get("historicalAvgQty").decimalValue()).isEqualByComparingTo("5.5");
+        assertThat(oddLine.get("reorderLevel").decimalValue()).isEqualByComparingTo("3");
+        assertThat(oddLine.get("qtyOrdered").decimalValue()).isEqualByComparingTo("4");
+
+        for (String notOrdered : List.of(five, three)) {
+            for (JsonNode line : lines) {
+                assertThat(line.get("itemId").asText()).isNotEqualTo(notOrdered);
+            }
+        }
     }
 
     @Test

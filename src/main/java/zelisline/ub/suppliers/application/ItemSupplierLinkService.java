@@ -454,6 +454,11 @@ public class ItemSupplierLinkService {
         String parentItemName = null;
         String variantName = null;
         boolean packageVariant = item != null && item.isPackageVariant();
+        BigDecimal packageUnitsPerSale = null;
+        if (item != null && item.getPackagingUnitQty() != null
+                && item.getPackagingUnitQty().signum() > 0) {
+            packageUnitsPerSale = item.getPackagingUnitQty();
+        }
         if (variantOfItemId != null) {
             if (parent != null && parent.getName() != null && !parent.getName().isBlank()) {
                 parentItemName = parent.getName().trim();
@@ -463,6 +468,7 @@ public class ItemSupplierLinkService {
             }
         }
         String itemTypeId = item != null ? blankToNull(item.getItemTypeId()) : null;
+        String categoryId = item != null ? blankToNull(item.getCategoryId()) : null;
         return new SupplierItemLinkResponse(
                 sp.getId(),
                 sp.getItemId(),
@@ -484,7 +490,9 @@ public class ItemSupplierLinkService {
                 parentItemName,
                 variantName,
                 packageVariant,
+                packageUnitsPerSale,
                 itemTypeId,
+                categoryId,
                 sp.getVersion(),
                 sp.getCreatedAt(),
                 sp.getUpdatedAt(),

@@ -18,6 +18,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import lombok.RequiredArgsConstructor;
 import zelisline.ub.audit.AuditEventTypes;
+import zelisline.ub.catalog.repository.ItemTypeRepository;
 import zelisline.ub.audit.application.AuditEventBuilder;
 import zelisline.ub.audit.application.AuditEventPublisher;
 import zelisline.ub.audit.domain.AuditEventActorType;
@@ -50,6 +51,7 @@ import zelisline.ub.suppliers.repository.SupplierRepository;
 public class SupplierService {
 
     private final SupplierRepository supplierRepository;
+    private final ItemTypeRepository itemTypeRepository;
     private final SupplierContactRepository supplierContactRepository;
     private final SupplierContactUniquenessService contactUniquenessService;
     private final SupplierIdentityIndexService supplierIdentityIndexService;
@@ -201,6 +203,16 @@ public class SupplierService {
             s.setSupplierType(blankToNull(patch.supplierType()));
             if (s.getSupplierType() == null) {
                 s.setSupplierType("distributor");
+            }
+        }
+        if (patch.itemTypeId() != null) {
+            String departmentId = blankToNull(patch.itemTypeId());
+            if (departmentId == null) {
+                s.setItemTypeId(null);
+            } else if (itemTypeRepository.findByIdAndBusinessId(departmentId, businessId).isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown department");
+            } else {
+                s.setItemTypeId(departmentId);
             }
         }
         if (patch.vatPin() != null) {
@@ -617,7 +629,8 @@ public class SupplierService {
                 s.getCreatedAt(),
                 s.getUpdatedAt(),
                 s.getDeletedAt(),
-                s.getDefaultMarkupPct()
+                s.getDefaultMarkupPct(),
+                s.getItemTypeId()
         );
     }
 
@@ -651,6 +664,7 @@ public class SupplierService {
         snapshot.put("name", s.getName());
         snapshot.put("code", s.getCode());
         snapshot.put("supplierType", s.getSupplierType());
+        snapshot.put("itemTypeId", s.getItemTypeId());
         snapshot.put("vatPin", s.getVatPin());
         snapshot.put("taxExempt", s.isTaxExempt());
         snapshot.put("creditTermsDays", s.getCreditTermsDays());

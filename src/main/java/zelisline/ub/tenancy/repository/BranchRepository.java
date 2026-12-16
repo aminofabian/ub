@@ -49,5 +49,7 @@ public interface BranchRepository extends JpaRepository<Branch, String> {
 
     List<Branch> findByBusinessIdAndDeletedAtIsNullOrderByNameAsc(String businessId);
 
+    long countByBusinessIdAndDeletedAtIsNull(String businessId);
+
     boolean existsByBusinessIdAndNameAndDeletedAtIsNull(String businessId, String name);
 }

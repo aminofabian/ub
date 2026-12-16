@@ -23,6 +23,8 @@ public record PatchSupplierRequest(
         @Size(max = 64) String payoutPaybillAccount,
         @Size(max = 512) String kopokopoExternalRecipientUrl,
         BigDecimal defaultMarkupPct,
-        Boolean clearDefaultMarkup
+        Boolean clearDefaultMarkup,
+        /** Shop department. Blank clears it. */
+        @Size(max = 36) String itemTypeId
 ) {
 }

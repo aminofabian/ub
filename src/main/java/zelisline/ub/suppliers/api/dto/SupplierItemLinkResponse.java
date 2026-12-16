@@ -31,8 +31,12 @@ public record SupplierItemLinkResponse(
         /** Variant option label (e.g. Medium, Pink) when this row is a variant. */
         String variantName,
         boolean packageVariant,
+        /** Base units in one of this SKU (30 for a tray, 1 for a single). Null when the item has no pack size. */
+        BigDecimal packageUnitsPerSale,
         /** Catalog department (item type) of the linked item — used to scope clerks. */
         String itemTypeId,
+        /** Merchandising category of the linked item. Null when the product has none. */
+        String categoryId,
         long version,
         Instant createdAt,
         Instant updatedAt,

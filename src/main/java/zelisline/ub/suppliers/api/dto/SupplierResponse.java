@@ -32,6 +32,8 @@ public record SupplierResponse(
         Instant createdAt,
         Instant updatedAt,
         Instant deletedAt,
-        BigDecimal defaultMarkupPct
+        BigDecimal defaultMarkupPct,
+        /** Shop department (item type). Null means every department. */
+        String itemTypeId
 ) {
 }

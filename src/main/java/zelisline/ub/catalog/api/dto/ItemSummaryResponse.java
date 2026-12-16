@@ -69,6 +69,8 @@ public record ItemSummaryResponse(
          * Lets POS and list UIs show the live family title after a parent rename without
          * waiting for every child {@link #name} copy to be patched.
          */
-        String parentName
+        String parentName,
+        /** Shelf word for one pack (carton, crate, tray). Null when this row is not named as a pack. */
+        String packagingUnitName
 ) {
 }

@@ -36,6 +36,10 @@ public class Supplier {
     @Column(name = "supplier_type", nullable = false, length = 32)
     private String supplierType = "distributor";
 
+    /** Shop department (item type). Null means the supplier is not limited to one department. */
+    @Column(name = "item_type_id", length = 36)
+    private String itemTypeId;
+
     @Column(name = "vat_pin", length = 64)
     private String vatPin;
 

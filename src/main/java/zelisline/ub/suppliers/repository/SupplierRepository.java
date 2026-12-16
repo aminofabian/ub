@@ -77,7 +77,9 @@ public interface SupplierRepository extends JpaRepository<Supplier, String> {
                            or lower(coalesce(sp.supplierSku, '')) like lower(concat('%', :q, '%')))
                     ))
                and (:status is null or :status = '' or s.status = :status)
-               and exists (
+               and (
+                 s.itemTypeId in :itemTypeIds
+                 or exists (
                  select 1 from SupplierProduct sp2
                   join Item i2 on i2.id = sp2.itemId
                   where sp2.supplierId = s.id
@@ -87,6 +89,7 @@ public interface SupplierRepository extends JpaRepository<Supplier, String> {
                     and i2.deletedAt is null
                     and i2.active = true
                     and i2.itemTypeId in :itemTypeIds
+               )
                )
              order by s.name asc
             """)

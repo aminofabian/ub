@@ -6,6 +6,7 @@ import org.springframework.stereotype.Service;
 
 import lombok.RequiredArgsConstructor;
 import zelisline.ub.tenancy.domain.Business;
+import zelisline.ub.tenancy.repository.BranchRepository;
 import zelisline.ub.tenancy.repository.BusinessRepository;
 
 /**
@@ -14,15 +15,18 @@ import zelisline.ub.tenancy.repository.BusinessRepository;
  * {@code { "flagName": true|false }} map.
  *
  * <p>Flags are tenant-scoped (per business). Default behaviour when a flag is
- * absent is conservative: multi-branch features default to {@code false}
- * (single-branch mode); other flags default to {@code false} unless documented
- * otherwise.</p>
+ * absent is conservative: other flags default to {@code false} unless
+ * documented otherwise. Multi-branch is the exception: when its flag is absent,
+ * a shop with more than one branch is already multi-branch (the branch selector
+ * must work for it). A business with one branch stays in single-branch mode
+ * unless the flag is explicitly turned on.</p>
  */
 @Service
 @RequiredArgsConstructor
 public class FeatureFlagService {
 
     private final BusinessRepository businessRepository;
+    private final BranchRepository branchRepository;
     private final StorefrontSettingsService storefrontSettingsService;
 
     /** Multi-branch / branch switcher (Phase 9 Slice 1). */
@@ -309,9 +313,19 @@ public class FeatureFlagService {
         return isEnabledDefaultTrue(businessId, FLAG_HUB_ALERTS_BEEP_ON_SUPPLY);
     }
 
-    /** Shortcut for Phase 9 multi-branch check. */
+    /**
+     * Phase 9 multi-branch check. An explicit {@code multi_branch} value wins;
+     * when it is absent, a shop with more than one branch is multi-branch
+     * already. Onboarding can create several branches before anyone sets the
+     * flag, and the header branch selector is shown for those shops, so a
+     * single-branch default here would make switching silently do nothing.
+     */
     public boolean isMultiBranchEnabled(String businessId) {
-        return isEnabled(businessId, FLAG_MULTI_BRANCH);
+        Boolean explicit = allFlags(businessId).get(FLAG_MULTI_BRANCH);
+        if (explicit != null) {
+            return explicit;
+        }
+        return branchRepository.countByBusinessIdAndDeletedAtIsNull(businessId) > 1;
     }
 
     /** True when the shop turned shifts off; sales then ride on a hidden system-managed shift. */

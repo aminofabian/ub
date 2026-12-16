@@ -2320,7 +2320,8 @@ public class ItemCatalogService {
                 i.isWeighed(),
                 i.isClearance(),
                 i.getUnitType(),
-                blankToNull(parentName)
+                blankToNull(parentName),
+                blankToNull(i.getPackagingUnitName())
         );
     }
 

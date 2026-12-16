@@ -28,6 +28,7 @@ public class SupplierOrderActivity {
     public static final String EVENT_SHARED = "shared";
     public static final String EVENT_SENT = "sent";
     public static final String EVENT_PRINTED = "printed";
+    public static final String EVENT_REFRESHED = "refreshed";
     public static final String EVENT_DISCARDED = "discarded";
 
     @Id

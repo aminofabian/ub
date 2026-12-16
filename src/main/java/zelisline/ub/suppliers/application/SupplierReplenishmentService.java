@@ -127,22 +127,62 @@ public class SupplierReplenishmentService {
                     0, 0, List.of());
         }
 
-        // One waiting draft is enough. Pressing Generate Order again returns that
-        // draft instead of piling up a second, near-identical order.
+        // One waiting draft is enough: pressing Generate again never piles up a
+        // second order. It does re-run the analysis, though. An untouched draft is
+        // refreshed in place so new low-stock / newly estimated products appear as a
+        // full list instead of the old single-line suggestion hiding them.
         PurchaseOrder existing = purchaseOrderRepository
                 .findFirstByBusinessIdAndSupplierIdAndBranchIdAndSourceAndStatusOrderByCreatedAtDesc(
                         businessId, supplierId, branchId,
                         PurchasingConstants.PO_SOURCE_REPLENISHMENT, PurchasingConstants.PO_DRAFT)
                 .orElse(null);
-        if (existing != null) {
+        if (existing != null && hasUserEdits(businessId, existing.getId())) {
             return new SupplierReplenishmentGenerateResponse(
                     toOrderView(existing), true,
                     "Draft " + existing.getPoNumber()
-                            + " is already waiting for review for this supplier and branch.",
+                            + " already has your edits. Review it, or discard it and generate again for a fresh list.",
                     0, 0, List.of());
         }
 
-        Analysis analysis = analyse(businessId, supplierId, branchId);
+        // When refreshing, the waiting draft must not count as inbound cover for itself.
+        Analysis analysis = analyse(
+                businessId, supplierId, branchId, existing == null ? null : existing.getId());
+
+        if (existing != null) {
+            if (analysis.suggestions().isEmpty()) {
+                return new SupplierReplenishmentGenerateResponse(
+                        toOrderView(existing), true,
+                        "Nothing needs replenishing right now. The earlier draft "
+                                + existing.getPoNumber()
+                                + " is still waiting; discard it if you no longer need it.",
+                        analysis.consideredCount(), analysis.lowStockCount(), analysis.skipped());
+            }
+            for (PurchaseOrderLine line : purchaseOrderLineRepository
+                    .findByPurchaseOrderIdOrderBySortOrderAscIdAsc(existing.getId())) {
+                pathAPurchaseService.deletePurchaseOrderLine(businessId, existing.getId(), line.getId());
+            }
+            for (Suggestion suggestion : analysis.suggestions()) {
+                pathAPurchaseService.addPurchaseOrderLine(
+                        businessId,
+                        existing.getId(),
+                        new AddPathAPurchaseOrderLineRequest(
+                                suggestion.itemId(), suggestion.qty(), suggestion.unitCost()));
+            }
+            recordActivity(businessId, supplierId, existing.getId(),
+                    SupplierOrderActivity.EVENT_REFRESHED, userId,
+                    "Refreshed the draft from stock and history: " + analysis.suggestions().size()
+                            + " product" + (analysis.suggestions().size() == 1 ? "" : "s")
+                            + " need replenishing");
+            return new SupplierReplenishmentGenerateResponse(
+                    toOrderView(existing), true,
+                    "Draft " + existing.getPoNumber()
+                            + " refreshed from the latest stock and history: "
+                            + analysis.suggestions().size()
+                            + " product" + (analysis.suggestions().size() == 1 ? "" : "s")
+                            + " need replenishing. Review it before sending.",
+                    analysis.consideredCount(), analysis.lowStockCount(), analysis.skipped());
+        }
+
         if (analysis.suggestions().isEmpty()) {
             return new SupplierReplenishmentGenerateResponse(
                     null, false, nothingToOrderMessage(analysis),
@@ -426,7 +466,12 @@ public class SupplierReplenishmentService {
 
     // ── Analysis ─────────────────────────────────────────────────────────────
 
-    private Analysis analyse(String businessId, String supplierId, String branchId) {
+    private Analysis analyse(
+            String businessId,
+            String supplierId,
+            String branchId,
+            String excludePurchaseOrderId
+    ) {
         List<SupplierProduct> links = supplierProductRepository.listForSupplier(businessId, supplierId)
                 .stream()
                 .filter(sp -> sp.getDeletedAt() == null && sp.isActive())
@@ -448,7 +493,7 @@ public class SupplierReplenishmentService {
 
         Map<String, Item> items = loadItems(businessId, candidateIds);
         Map<String, BigDecimal> onHand = loadOnHand(businessId, branchId, items);
-        Map<String, BigDecimal> inbound = loadInbound(businessId, branchId);
+        Map<String, BigDecimal> inbound = loadInbound(businessId, branchId, excludePurchaseOrderId);
         Map<String, HistoryStats> history = historyStats(poHistory, invoiceHistory, candidateIds);
 
         List<Suggestion> suggestions = new ArrayList<>();
@@ -471,13 +516,27 @@ public class SupplierReplenishmentService {
                 continue;
             }
 
-            BigDecimal threshold = item.getReorderLevel() != null
+            HistoryStats stats = history.get(itemId);
+            BigDecimal usualQty = stats != null && stats.avgQty().signum() > 0
+                    ? stats.avgQty()
+                    : null;
+            BigDecimal configuredThreshold = item.getReorderLevel() != null
                     ? item.getReorderLevel()
                     : item.getMinStockLevel();
+
+            // No configured reorder level: estimate one from what the shop usually
+            // orders from this supplier (average of the recent purchase quantities).
+            // The usual purchase size is also the level to bring stock back to.
+            boolean estimated = false;
+            BigDecimal threshold = configuredThreshold;
             if (threshold == null) {
-                skipped.add(new SupplierReplenishmentSkipped(
-                        itemId, item.getName(), "No reorder level set"));
-                continue;
+                if (usualQty == null) {
+                    skipped.add(new SupplierReplenishmentSkipped(
+                            itemId, item.getName(), "No reorder level or purchase history"));
+                    continue;
+                }
+                threshold = usualQty;
+                estimated = true;
             }
 
             BigDecimal stock = onHand.getOrDefault(itemId, ZERO);
@@ -488,30 +547,43 @@ public class SupplierReplenishmentService {
             }
             if (!low) {
                 skipped.add(new SupplierReplenishmentSkipped(
-                        itemId, item.getName(), "Stock is above the reorder level"));
+                        itemId, item.getName(),
+                        estimated
+                                ? "Stock is above the estimated reorder level"
+                                : "Stock is above the reorder level"));
                 continue;
             }
 
             SupplierProduct link = linkByItem.get(itemId);
-            HistoryStats stats = history.get(itemId);
+            BigDecimal targetQty = item.getReorderQty();
+            if (estimated && (targetQty == null || targetQty.signum() <= 0)) {
+                targetQty = usualQty;
+            }
             Optional<SupplierReplenishmentMath.Result> computed = SupplierReplenishmentMath.compute(
                     stock,
                     ordered,
                     threshold,
-                    item.getReorderQty(),
-                    stats == null ? null : stats.avgQty(),
+                    targetQty,
+                    usualQty,
                     link == null ? null : link.getPackSize(),
                     link == null ? null : link.getMinOrderQty());
             if (computed.isEmpty()) {
                 skipped.add(new SupplierReplenishmentSkipped(
-                        itemId, item.getName(), "Already covered by an open purchase order"));
+                        itemId, item.getName(),
+                        ordered.signum() > 0
+                                ? "Already covered by an open purchase order"
+                                : "Stock already at the order target"));
                 continue;
             }
 
             BigDecimal unitCost = unitCost(link, stats);
+            String evidence = estimated
+                    ? "Estimated reorder level from the usual purchase " + plain(usualQty)
+                            + " · " + computed.get().evidence()
+                    : computed.get().evidence();
             suggestions.add(new Suggestion(
                     itemId, item.getName(), computed.get().suggestedQty(),
-                    unitCost, computed.get().evidence()));
+                    unitCost, evidence));
         }
 
         suggestions.sort(Comparator.comparing(Suggestion::itemName, String.CASE_INSENSITIVE_ORDER));
@@ -548,7 +620,7 @@ public class SupplierReplenishmentService {
         }
         Map<String, Item> items = loadItems(po.getBusinessId(), itemIds);
         Map<String, BigDecimal> onHand = loadOnHand(po.getBusinessId(), po.getBranchId(), items);
-        Map<String, BigDecimal> inbound = loadInbound(po.getBusinessId(), po.getBranchId());
+        Map<String, BigDecimal> inbound = loadInbound(po.getBusinessId(), po.getBranchId(), null);
         Map<String, HistoryStats> history = historyStats(
                 purchaseHistory(po.getBusinessId(), po.getSupplierId()),
                 invoiceHistory(po.getBusinessId(), po.getSupplierId()),
@@ -562,10 +634,17 @@ public class SupplierReplenishmentService {
             total = total.add(lineTotal);
             BigDecimal stock = onHand.getOrDefault(line.getItemId(), ZERO);
             BigDecimal ordered = inbound.getOrDefault(line.getItemId(), ZERO);
-            BigDecimal threshold = item == null
+            HistoryStats stats = history.get(line.getItemId());
+            BigDecimal usualQty = stats != null && stats.avgQty().signum() > 0
+                    ? stats.avgQty()
+                    : null;
+            BigDecimal configuredThreshold = item == null
                     ? null
                     : (item.getReorderLevel() != null ? item.getReorderLevel() : item.getMinStockLevel());
-            HistoryStats stats = history.get(line.getItemId());
+            boolean estimated = configuredThreshold == null && usualQty != null;
+            BigDecimal threshold = configuredThreshold != null
+                    ? configuredThreshold
+                    : (estimated ? usualQty : null);
             lineViews.add(new SupplierReplenishmentLineResponse(
                     line.getId(),
                     line.getItemId(),
@@ -578,10 +657,11 @@ public class SupplierReplenishmentService {
                     lineTotal,
                     stock,
                     threshold,
+                    estimated,
                     ordered,
                     stats == null ? ZERO : stats.avgQty(),
                     stats == null ? 0 : stats.count(),
-                    evidence(stock, ordered, threshold)));
+                    evidence(stock, ordered, threshold, usualQty, estimated)));
         }
 
         return new SupplierReplenishmentOrderResponse(
@@ -602,9 +682,20 @@ public class SupplierReplenishmentService {
                 lineViews);
     }
 
-    private static String evidence(BigDecimal stock, BigDecimal inbound, BigDecimal threshold) {
+    private static String evidence(
+            BigDecimal stock,
+            BigDecimal inbound,
+            BigDecimal threshold,
+            BigDecimal usualQty,
+            boolean estimated
+    ) {
         if (threshold == null) {
-            return "No reorder level set";
+            return "No reorder level or purchase history";
+        }
+        if (estimated) {
+            return "No reorder level set — estimated from the usual purchase "
+                    + plain(usualQty) + " · " + plain(stock) + " on hand + "
+                    + plain(inbound) + " on open orders";
         }
         if (stock.add(inbound).compareTo(threshold) <= 0) {
             return "At or below reorder level " + plain(threshold)
@@ -713,13 +804,32 @@ public class SupplierReplenishmentService {
         return out;
     }
 
-    private Map<String, BigDecimal> loadInbound(String businessId, String branchId) {
+    private Map<String, BigDecimal> loadInbound(
+            String businessId,
+            String branchId,
+            String excludePurchaseOrderId
+    ) {
         Map<String, BigDecimal> out = new HashMap<>();
         for (PurchaseOrderLineRepository.OpenInboundRow row
                 : purchaseOrderLineRepository.sumOpenInboundByItem(businessId, branchId)) {
             out.put(row.getItemId(), row.getQty() == null ? ZERO : row.getQty());
         }
+        if (excludePurchaseOrderId != null) {
+            // Re-analysing a waiting draft: its own lines are the suggestion being
+            // replaced, not stock already on order from somewhere else.
+            for (PurchaseOrderLine line : purchaseOrderLineRepository
+                    .findByPurchaseOrderIdOrderBySortOrderAscIdAsc(excludePurchaseOrderId)) {
+                BigDecimal open = line.getQtyOrdered().subtract(line.getQtyReceived()).max(ZERO);
+                out.computeIfPresent(line.getItemId(),
+                        (itemId, qty) -> qty.subtract(open).max(ZERO));
+            }
+        }
         return out;
+    }
+
+    private boolean hasUserEdits(String businessId, String purchaseOrderId) {
+        return activityRepository.existsByBusinessIdAndPurchaseOrderIdAndEvent(
+                businessId, purchaseOrderId, SupplierOrderActivity.EVENT_EDITED);
     }
 
     private Map<String, List<HistoryEntry>> purchaseHistory(String businessId, String supplierId) {

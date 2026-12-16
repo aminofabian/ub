@@ -12,4 +12,7 @@ public interface SupplierOrderActivityRepository extends JpaRepository<SupplierO
             String businessId, String purchaseOrderId);
 
     long countByBusinessIdAndSupplierId(String businessId, String supplierId);
+
+    boolean existsByBusinessIdAndPurchaseOrderIdAndEvent(
+            String businessId, String purchaseOrderId, String event);
 }

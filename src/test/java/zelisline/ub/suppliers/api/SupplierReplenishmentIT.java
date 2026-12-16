@@ -258,6 +258,64 @@ class SupplierReplenishmentIT {
     }
 
     @Test
+    void generateAgain_refreshesAnUntouchedDraftWithTheFullLatestList() throws Exception {
+        String first = item("REFRESH-A", "Refresh apple", "5", "20");
+        link(supplierId, first, "10", null, null);
+        stock(first, "4");
+        String second = item("REFRESH-B", "Refresh banana", "5", "20");
+        link(supplierId, second, "10", null, null);
+        stock(second, "4");
+
+        JsonNode before = generateAs(owner, ROLE_OWNER, null);
+        String poId = before.get("order").get("id").asText();
+        assertThat(before.get("order").get("lines")).hasSize(2);
+
+        // A third low product this supplier carries turns up after the first check,
+        // while the second product is topped up and no longer needs ordering.
+        String third = item("REFRESH-C", "Refresh cherry", "3", "10");
+        link(supplierId, third, "10", null, null);
+        stock(third, "0");
+        stock(second, "100");
+
+        // Pressing Generate again refreshes the waiting draft instead of hiding
+        // the new suggestion behind the old one-line order.
+        JsonNode refreshed = generateAs(owner, ROLE_OWNER, null);
+        assertThat(refreshed.get("reusedExistingDraft").asBoolean()).isTrue();
+        assertThat(refreshed.get("order").get("id").asText()).isEqualTo(poId);
+        assertThat(refreshed.get("message").asText()).contains("refreshed");
+        JsonNode lines = refreshed.get("order").get("lines");
+        assertThat(lines).hasSize(2);
+        findLine(lines, first);
+        findLine(lines, third);
+        boolean stillHasSecond = false;
+        for (JsonNode line : lines) {
+            if (second.equals(line.get("itemId").asText())) stillHasSecond = true;
+        }
+        assertThat(stillHasSecond).isFalse();
+
+        // Once the reviewer has edited the draft, Generate must not clobber those
+        // edits: it says so and leaves the list alone.
+        String firstLineId = findLine(lines, first).get("id").asText();
+        mockMvc.perform(patch(ordersPath() + "/" + poId + "/lines/" + firstLineId)
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"qtyOrdered\":7}")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isOk());
+        String fourth = item("REFRESH-D", "Refresh date", "3", "10");
+        link(supplierId, fourth, "10", null, null);
+        stock(fourth, "0");
+
+        JsonNode afterEdit = generateAs(owner, ROLE_OWNER, null);
+        assertThat(afterEdit.get("reusedExistingDraft").asBoolean()).isTrue();
+        assertThat(afterEdit.get("message").asText()).contains("already has your edits");
+        assertThat(afterEdit.get("order").get("lines")).hasSize(2);
+        assertThat(findLine(afterEdit.get("order").get("lines"), first)
+                .get("qtyOrdered").decimalValue()).isEqualByComparingTo("7");
+    }
+
+    @Test
     void noSupplyHistory_isHandledGracefullyAndCreatesNoOrder() throws Exception {
         MvcResult result = mockMvc.perform(post(ordersPath())
                         .contentType(APPLICATION_JSON)
@@ -292,6 +350,49 @@ class SupplierReplenishmentIT {
         assertThat(objectMapper.readTree(result.getResponse().getContentAsString()).get("message").asText())
                 .contains("No products need replenishing");
         assertThat(purchaseOrderRepository.count()).isZero();
+    }
+
+    @Test
+    void withoutConfiguredReorderLevel_estimatesFromTheUsualPurchaseAverage() throws Exception {
+        // No reorder level / min level, but this shop has bought it from this supplier before.
+        String bread = item("BREAD-EST", "Bread loaf", null, null);
+        link(supplierId, bread, "55", null, null);
+        stock(bread, "10");
+        history(supplierId, bread, "20", "55");
+        history(supplierId, bread, "30", "55");
+
+        // No level and no purchase history at all — still skipped, with a truthful reason.
+        String neverBought = item("NEVER-BOUGHT", "Never bought", null, null);
+        link(supplierId, neverBought, "10", null, null);
+        stock(neverBought, "0");
+
+        // Estimated level exists, but the stock is well above it.
+        String full = item("BREAD-FULL", "Bread full", null, null);
+        link(supplierId, full, "55", null, null);
+        stock(full, "100");
+        history(supplierId, full, "20", "55");
+
+        JsonNode body = generateAs(owner, ROLE_OWNER, null);
+        JsonNode line = findLine(body.get("order").get("lines"), bread);
+        // Average of the two usual purchases is 25: that becomes both the reorder
+        // level (trigger) and the level to bring stock back to.
+        assertThat(line.get("reorderLevel").decimalValue()).isEqualByComparingTo("25");
+        assertThat(line.get("estimatedReorderLevel").asBoolean()).isTrue();
+        assertThat(line.get("qtyOrdered").decimalValue()).isEqualByComparingTo("15");
+        assertThat(line.get("historicalAvgQty").decimalValue()).isEqualByComparingTo("25");
+        assertThat(line.get("purchaseCount").asInt()).isEqualTo(2);
+        assertThat(line.get("evidence").asText()).contains("estimated");
+
+        JsonNode skipped = body.get("skipped");
+        boolean neverBoughtSkipped = false;
+        for (JsonNode row : skipped) {
+            if (neverBought.equals(row.get("itemId").asText())) {
+                neverBoughtSkipped = true;
+                assertThat(row.get("reason").asText()).contains("No reorder level or purchase history");
+            }
+        }
+        assertThat(neverBoughtSkipped).isTrue();
+        assertThat(body.get("order").get("lines")).hasSize(1);
     }
 
     @Test

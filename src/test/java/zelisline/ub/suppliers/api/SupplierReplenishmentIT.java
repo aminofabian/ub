@@ -443,6 +443,61 @@ class SupplierReplenishmentIT {
     }
 
     @Test
+    void aSavedOrderPackRoundsTheSuggestionAndPersistsOnTheSupplierLink() throws Exception {
+        String item = item("PACK-OF-6", "Ordered by the pack", "5", "20");
+        link(supplierId, item, "12", null, null);
+        stock(item, "4");
+        String linkId = supplierProductRepository.findBySupplierIdAndItemId(supplierId, item)
+                .orElseThrow().getId();
+
+        // What the review drawer's "Order as pack" editor calls: the supplier link
+        // stores the pack permanently (not on the order). A custom unit word is kept
+        // exactly as typed.
+        mockMvc.perform(patch("/api/v1/items/" + item + "/supplier-links/" + linkId)
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"packSize\":6,\"packUnit\":\"tray\"}")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isOk());
+
+        var saved = supplierProductRepository.findBySupplierIdAndItemId(supplierId, item).orElseThrow();
+        assertThat(saved.getPackSize()).isEqualByComparingTo("6");
+        assertThat(saved.getPackUnit()).isEqualTo("tray");
+
+        // 4 on hand, target 20 → 16 to order → rounded up to 3 packs of 6 = 18.
+        JsonNode body = generateAs(owner, ROLE_OWNER, null);
+        JsonNode line = findLine(body.get("order").get("lines"), item);
+        assertThat(line.get("qtyOrdered").decimalValue()).isEqualByComparingTo("18");
+
+        // Clearing the pack sends packUnit blank; the suggestion goes back to singles.
+        mockMvc.perform(patch("/api/v1/items/" + item + "/supplier-links/" + linkId)
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"packUnit\":\"\"}")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isOk());
+        var cleared = supplierProductRepository.findBySupplierIdAndItemId(supplierId, item).orElseThrow();
+        assertThat(cleared.getPackSize()).isNull();
+        assertThat(cleared.getPackUnit()).isNull();
+
+        // A bare pack size without a unit is refused — the shop must name the pack.
+        mockMvc.perform(patch("/api/v1/items/" + item + "/supplier-links/" + linkId)
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"packSize\":6}")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isBadRequest());
+
+        // The waiting draft is untouched; Check again refreshes it to the singles quantity.
+        JsonNode refreshed = generateAs(owner, ROLE_OWNER, null);
+        assertThat(findLine(refreshed.get("order").get("lines"), item)
+                .get("qtyOrdered").decimalValue()).isEqualByComparingTo("16");
+    }
+
+    @Test
     void postedSupplyInvoiceWithoutAPurchaseOrderIsStillSupplierHistory() throws Exception {
         String oil = item("OIL-INVOICE", "Oil from a direct supply", "3", null);
         stock(oil, "1");

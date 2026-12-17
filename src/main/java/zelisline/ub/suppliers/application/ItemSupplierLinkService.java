@@ -514,6 +514,12 @@ public class ItemSupplierLinkService {
                 sp.setPackSize(null);
             }
         }
+        // A pack is a unit the shop can name (carton, tray, pack…). A bare number
+        // ("6") is not an order unit; the unit is free text so any supplier word works.
+        if (sp.getPackSize() != null && sp.getPackUnit() == null) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST, "packUnit is required when a pack size is set");
+        }
     }
 
     private static String blankToNull(String s) {

@@ -378,7 +378,8 @@ public class SupplierReplenishmentService {
         String event = body.event().trim().toLowerCase();
         if (!SupplierOrderActivity.EVENT_DOWNLOADED.equals(event)
                 && !SupplierOrderActivity.EVENT_SHARED.equals(event)
-                && !SupplierOrderActivity.EVENT_SENT.equals(event)) {
+                && !SupplierOrderActivity.EVENT_SENT.equals(event)
+                && !SupplierOrderActivity.EVENT_PRINTED.equals(event)) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST, "Unsupported order activity");
         }

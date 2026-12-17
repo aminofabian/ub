@@ -601,6 +601,13 @@ class SupplierReplenishmentIT {
                         .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
                         .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
                 .andExpect(status().isOk());
+        mockMvc.perform(post(ordersPath() + "/" + poId + "/activity")
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"event\":\"printed\",\"detail\":\"Receipt printed on this till\"}")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isOk());
 
         MvcResult history = mockMvc.perform(get(ordersPath())
                         .header("X-Tenant-Id", TENANT)
@@ -613,7 +620,7 @@ class SupplierReplenishmentIT {
         List<String> events = new ArrayList<>();
         rows.get(0).get("activities").forEach(a -> events.add(a.get("event").asText()));
         assertThat(events).containsExactly(
-                "generated", "edited", "edited", "edited", "downloaded", "shared");
+                "generated", "edited", "edited", "edited", "downloaded", "shared", "printed");
 
         // Discarding the draft frees the supplier for a fresh generate.
         mockMvc.perform(post(ordersPath() + "/" + poId + "/discard")

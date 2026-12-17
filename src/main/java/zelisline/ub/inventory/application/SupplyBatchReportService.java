@@ -5,8 +5,11 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.springframework.http.HttpStatus;
@@ -22,7 +25,10 @@ import zelisline.ub.inventory.api.dto.PatchSupplyBatchRequest;
 import zelisline.ub.inventory.api.dto.PostSupplyBatchExpenseRequest;
 import zelisline.ub.inventory.api.dto.SupplyBatchDetailResponse;
 import zelisline.ub.inventory.api.dto.SupplyBatchExpenseResponse;
+import zelisline.ub.inventory.api.dto.SupplyBatchItemSalesHistory;
 import zelisline.ub.inventory.api.dto.SupplyBatchItemResponse;
+import zelisline.ub.inventory.api.dto.SupplyBatchSaleLineResponse;
+import zelisline.ub.inventory.api.dto.SupplyBatchSalesHistoryResponse;
 import zelisline.ub.inventory.api.dto.SupplyBatchSummaryResponse;
 import zelisline.ub.inventory.domain.SupplyBatch;
 import zelisline.ub.inventory.domain.SupplyBatchExpense;
@@ -33,7 +39,11 @@ import zelisline.ub.purchasing.domain.InventoryBatch;
 import zelisline.ub.purchasing.domain.StockMovement;
 import zelisline.ub.purchasing.repository.InventoryBatchRepository;
 import zelisline.ub.purchasing.repository.StockMovementRepository;
+import zelisline.ub.pricing.application.PricingService;
+import zelisline.ub.sales.SalesConstants;
+import zelisline.ub.sales.domain.Sale;
 import zelisline.ub.sales.domain.SaleItem;
+import zelisline.ub.sales.repository.SaleRepository;
 import zelisline.ub.sales.repository.SaleItemRepository;
 import zelisline.ub.suppliers.domain.Supplier;
 import zelisline.ub.suppliers.repository.SupplierRepository;
@@ -51,6 +61,8 @@ public class SupplyBatchReportService {
     private final ItemRepository itemRepository;
     private final SupplierRepository supplierRepository;
     private final SaleItemRepository saleItemRepository;
+    private final SaleRepository saleRepository;
+    private final PricingService pricingService;
     private final SupplyBatchExpenseRepository supplyBatchExpenseRepository;
 
     public List<SupplyBatchSummaryResponse> listSupplyBatches(
@@ -115,6 +127,126 @@ public class SupplyBatchReportService {
                 totalAssociatedCosts,
                 soldPercentage,
                 expenseResponses
+        );
+    }
+
+    /**
+     * The selling story behind each item line in a supply batch.
+     *
+     * <p>Only completed, non-voided sales count. Voided receipts are left out
+     * of both the history and the per-line sold quantity, even though the
+     * legacy batch summary still calls {@code calculateSold} without that
+     * filter. Each line's history is oldest first so a client can read it as a
+     * timeline.</p>
+     */
+    public SupplyBatchSalesHistoryResponse getSupplyBatchSalesHistory(
+            String businessId,
+            String batchId
+    ) {
+        SupplyBatch sb = supplyBatchRepository.findByIdAndBusinessId(batchId, businessId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "Supply batch not found"));
+
+        List<InventoryBatch> lines = inventoryBatchRepository.findBySupplyBatchId(batchId);
+        List<String> inventoryBatchIds = lines.stream().map(InventoryBatch::getId).toList();
+        List<SaleItem> batchSaleItems = inventoryBatchIds.isEmpty()
+                ? List.of()
+                : saleItemRepository.findByBatchIdIn(inventoryBatchIds);
+
+        Set<String> saleIds = batchSaleItems.stream()
+                .map(SaleItem::getSaleId)
+                .collect(Collectors.toSet());
+        Map<String, Sale> validSales = new HashMap<>();
+        if (!saleIds.isEmpty()) {
+            for (Sale sale : saleRepository.findAllById(saleIds)) {
+                boolean belongsToTenant = businessId.equals(sale.getBusinessId());
+                boolean isVoided = sale.getVoidedAt() != null
+                        || SalesConstants.SALE_STATUS_VOIDED.equals(sale.getStatus());
+                if (belongsToTenant && !isVoided) {
+                    validSales.put(sale.getId(), sale);
+                }
+            }
+        }
+
+        Map<String, List<SaleItem>> validItemsByBatch = batchSaleItems.stream()
+                .filter(item -> item.getBatchId() != null
+                        && validSales.containsKey(item.getSaleId()))
+                .collect(Collectors.groupingBy(SaleItem::getBatchId));
+
+        Map<String, BigDecimal> currentSellingPrices =
+                pricingService.getCurrentOpenSellingPricesForItems(
+                        businessId,
+                        sb.getBranchId(),
+                        lines.stream()
+                                .map(InventoryBatch::getItemId)
+                                .filter(itemId -> itemId != null && !itemId.isBlank())
+                                .toList()
+                );
+
+        List<SupplyBatchItemSalesHistory> items = lines.stream().map(line -> {
+            SupplyBatchItemResponse item = toItemResponse(line);
+            List<SaleItem> itemSales = validItemsByBatch
+                    .getOrDefault(line.getId(), List.of())
+                    .stream()
+                    .sorted(Comparator
+                            .comparing((SaleItem si) -> validSales.get(si.getSaleId()).getSoldAt())
+                            .thenComparing(SaleItem::getSaleId)
+                            .thenComparingInt(SaleItem::getLineIndex))
+                    .toList();
+
+            BigDecimal quantitySold = itemSales.stream()
+                    .map(SaleItem::getQuantity)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            BigDecimal revenue = itemSales.stream()
+                    .map(SaleItem::getLineTotal)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            BigDecimal costOfGoods = itemSales.stream()
+                    .map(SaleItem::getCostTotal)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            BigDecimal grossProfit = itemSales.stream()
+                    .map(SaleItem::getProfit)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            List<SupplyBatchSaleLineResponse> sales = itemSales.stream()
+                    .map(si -> {
+                        Sale sale = validSales.get(si.getSaleId());
+                        return new SupplyBatchSaleLineResponse(
+                                si.getId(),
+                                si.getSaleId(),
+                                sale.getReceiptNo(),
+                                sale.getSoldAt(),
+                                si.getQuantity(),
+                                si.getUnitPrice(),
+                                si.getLineTotal(),
+                                sale.getStatus()
+                        );
+                    })
+                    .toList();
+
+            return new SupplyBatchItemSalesHistory(
+                    item.inventoryBatchId(),
+                    item.itemId(),
+                    item.itemName(),
+                    item.itemSku(),
+                    item.batchNumber(),
+                    item.initialQuantity(),
+                    quantitySold,
+                    item.quantityRemaining(),
+                    item.quantityWasted(),
+                    item.unitCost(),
+                    item.expiryDate(),
+                    item.status(),
+                    currentSellingPrices.get(item.itemId()),
+                    revenue,
+                    costOfGoods,
+                    grossProfit,
+                    sales
+            );
+        }).toList();
+
+        return new SupplyBatchSalesHistoryResponse(
+                sb.getId(),
+                sb.getBatchNumber(),
+                items
         );
     }
 

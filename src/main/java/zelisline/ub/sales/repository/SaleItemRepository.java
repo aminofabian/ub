@@ -21,6 +21,8 @@ public interface SaleItemRepository extends JpaRepository<SaleItem, String> {
 
     List<SaleItem> findByBatchId(String batchId);
 
+    List<SaleItem> findByBatchIdIn(Collection<String> batchIds);
+
     @Query("""
             SELECT COUNT(si) FROM SaleItem si
             INNER JOIN Sale s ON si.saleId = s.id

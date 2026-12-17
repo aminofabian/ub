@@ -24,6 +24,7 @@ import zelisline.ub.inventory.api.dto.PatchSupplyBatchRequest;
 import zelisline.ub.inventory.api.dto.PostSupplyBatchExpenseRequest;
 import zelisline.ub.inventory.api.dto.SupplyBatchDetailResponse;
 import zelisline.ub.inventory.api.dto.SupplyBatchExpenseResponse;
+import zelisline.ub.inventory.api.dto.SupplyBatchSalesHistoryResponse;
 import zelisline.ub.inventory.api.dto.SupplyBatchSummaryResponse;
 import zelisline.ub.inventory.application.SupplyBatchClearanceService;
 import zelisline.ub.inventory.application.SupplyBatchReportService;
@@ -65,6 +66,19 @@ public class SupplyBatchController {
     ) {
         CurrentTenantUser.requireHuman(request);
         return supplyBatchReportService.getSupplyBatchDetail(
+                TenantRequestIds.resolveBusinessId(request),
+                id
+        );
+    }
+
+    @GetMapping("/{id}/item-sales")
+    @PreAuthorize("hasPermission(null, 'inventory.read')")
+    public SupplyBatchSalesHistoryResponse itemSales(
+            @PathVariable String id,
+            HttpServletRequest request
+    ) {
+        CurrentTenantUser.requireHuman(request);
+        return supplyBatchReportService.getSupplyBatchSalesHistory(
                 TenantRequestIds.resolveBusinessId(request),
                 id
         );

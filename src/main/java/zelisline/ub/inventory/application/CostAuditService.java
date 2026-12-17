@@ -3,9 +3,11 @@ package zelisline.ub.inventory.application;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -25,9 +27,11 @@ import zelisline.ub.catalog.repository.ItemRepository;
 import zelisline.ub.inventory.api.dto.AdjustItemCostRequest;
 import zelisline.ub.inventory.api.dto.CostIssueRowResponse;
 import zelisline.ub.inventory.api.dto.CostIssuesResponse;
+import zelisline.ub.inventory.api.dto.StockCostSyncResponse;
 import zelisline.ub.inventory.repository.CostAuditRepository;
 import zelisline.ub.inventory.repository.CostAuditRepository.CostIssueRow;
 import zelisline.ub.pricing.application.PricingService;
+import zelisline.ub.purchasing.application.SupplyCostDefaultsService;
 import zelisline.ub.purchasing.domain.InventoryBatch;
 import zelisline.ub.purchasing.repository.InventoryBatchRepository;
 import zelisline.ub.tenancy.repository.BranchRepository;
@@ -53,6 +57,7 @@ public class CostAuditService {
     private final InventoryBatchRepository inventoryBatchRepository;
     private final ItemRepository itemRepository;
     private final PricingService pricingService;
+    private final SupplyCostDefaultsService supplyCostDefaultsService;
     private final BranchRepository branchRepository;
     private final AuditEventPublisher auditEventPublisher;
     private final AuditEventBuilder auditEventBuilder;
@@ -171,6 +176,7 @@ public class CostAuditService {
         } else {
             itemRepository.save(item);
         }
+        supplyCostDefaultsService.recordCatalogBuyingPrice(businessId, itemId, cost2);
 
         publishAdjustAudit(businessId, brId, item, actorUserId, oldBuyingPrice, cost2,
                 batchesUpdated, batches.size(), oldSellPrice, sellChanged ? item.getBundlePrice() : null,
@@ -195,6 +201,159 @@ public class CostAuditService {
                 DEFAULT_THIN_MARGIN_PCT,
                 DEFAULT_HIGH_MARGIN_PCT
         );
+    }
+
+    // ── Bulk stock-cost sync ────────────────────────────────────────────────
+
+    /**
+     * What a bulk "sync stock costs to buying price" would do. Writes nothing — the caller
+     * confirms against these counts and the before/after extension value first.
+     */
+    @Transactional(readOnly = true)
+    public StockCostSyncResponse previewStockCostSync(
+            String businessId, List<String> itemIds, String branchId) {
+        return planStockCostSync(businessId, itemIds, branchId).response();
+    }
+
+    /**
+     * Set the unit cost of each selected item's active on-hand batches to that item's current
+     * buying price. Only batches with quantity remaining are touched; the buying price itself is
+     * already the reference and is left as is. Each affected item is audited.
+     */
+    @Transactional
+    public StockCostSyncResponse syncStockCosts(
+            String businessId, String actorUserId, List<String> itemIds, String branchId) {
+        StockCostSyncPlan plan = planStockCostSync(businessId, itemIds, branchId);
+        if (plan.changedByItem().isEmpty()) {
+            return plan.response();
+        }
+        String brId = blankToNull(branchId);
+        for (Item item : plan.items()) {
+            Integer changed = plan.changedByItem().get(item.getId());
+            if (changed == null) {
+                continue;
+            }
+            List<InventoryBatch> batches = plan.batchesByItem().get(item.getId());
+            BigDecimal newCost = item.getBuyingPrice().setScale(COST_SCALE, RoundingMode.HALF_UP);
+            for (InventoryBatch batch : batches) {
+                if (batch.getUnitCost() == null || batch.getUnitCost().compareTo(newCost) != 0) {
+                    batch.setUnitCost(newCost);
+                }
+            }
+            inventoryBatchRepository.saveAll(batches);
+            publishAdjustAudit(
+                    businessId, brId, item, actorUserId,
+                    item.getBuyingPrice(), newCost, changed, batches.size(),
+                    null, null, "Bulk stock cost sync to buying price");
+        }
+        return plan.response();
+    }
+
+    private StockCostSyncPlan planStockCostSync(
+            String businessId, List<String> rawItemIds, String branchId) {
+        String brId = blankToNull(branchId);
+        if (brId != null) {
+            requireBranch(businessId, brId);
+        }
+        List<String> ids = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        if (rawItemIds != null) {
+            for (String raw : rawItemIds) {
+                if (raw == null) {
+                    continue;
+                }
+                String id = raw.trim();
+                if (!id.isEmpty() && seen.add(id)) {
+                    ids.add(id);
+                }
+            }
+        }
+        if (ids.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Select at least one item.");
+        }
+        if (ids.size() > MAX_ROWS) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Select at most " + MAX_ROWS + " items at a time.");
+        }
+
+        List<Item> items = itemRepository.findByIdInAndBusinessIdAndDeletedAtIsNull(ids, businessId);
+        if (items.isEmpty()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST, "None of the selected items are in this catalog.");
+        }
+
+        Map<String, List<InventoryBatch>> batchesByItem = new LinkedHashMap<>();
+        for (InventoryBatch batch : inventoryBatchRepository.findActiveOnHandBatchesForCostSync(
+                businessId, ids, brId)) {
+            batchesByItem.computeIfAbsent(batch.getItemId(), key -> new ArrayList<>()).add(batch);
+        }
+
+        Map<String, Integer> changedByItem = new LinkedHashMap<>();
+        BigDecimal valueBefore = BigDecimal.ZERO;
+        BigDecimal valueAfter = BigDecimal.ZERO;
+        int itemsRecosted = 0;
+        int itemsAlreadyInSync = 0;
+        int itemsWithoutBuyingPrice = 0;
+        int itemsWithoutStock = 0;
+        int batchesRecosted = 0;
+
+        for (Item item : items) {
+            List<InventoryBatch> batches = batchesByItem.getOrDefault(item.getId(), List.of());
+            if (batches.isEmpty()) {
+                itemsWithoutStock++;
+                continue;
+            }
+            BigDecimal itemBefore = BigDecimal.ZERO;
+            for (InventoryBatch batch : batches) {
+                itemBefore = itemBefore.add(nz(batch.getQuantityRemaining()).multiply(nz(batch.getUnitCost())));
+            }
+            valueBefore = valueBefore.add(itemBefore);
+
+            BigDecimal buying = item.getBuyingPrice();
+            if (buying == null || buying.signum() <= 0) {
+                itemsWithoutBuyingPrice++;
+                valueAfter = valueAfter.add(itemBefore);
+                continue;
+            }
+
+            BigDecimal newCost = buying.setScale(COST_SCALE, RoundingMode.HALF_UP);
+            int changed = 0;
+            for (InventoryBatch batch : batches) {
+                BigDecimal qty = nz(batch.getQuantityRemaining());
+                valueAfter = valueAfter.add(qty.multiply(newCost));
+                if (nz(batch.getUnitCost()).compareTo(newCost) != 0) {
+                    changed++;
+                }
+            }
+            if (changed > 0) {
+                itemsRecosted++;
+                batchesRecosted += changed;
+                changedByItem.put(item.getId(), changed);
+            } else {
+                itemsAlreadyInSync++;
+            }
+        }
+
+        StockCostSyncResponse response = new StockCostSyncResponse(
+                items.size(),
+                ids.size() - items.size(),
+                itemsRecosted,
+                itemsAlreadyInSync,
+                itemsWithoutBuyingPrice,
+                itemsWithoutStock,
+                batchesRecosted,
+                valueBefore.setScale(MONEY_SCALE, RoundingMode.HALF_UP),
+                valueAfter.setScale(MONEY_SCALE, RoundingMode.HALF_UP));
+        return new StockCostSyncPlan(List.copyOf(items), batchesByItem, changedByItem, response);
+    }
+
+    private record StockCostSyncPlan(
+            List<Item> items,
+            Map<String, List<InventoryBatch>> batchesByItem,
+            Map<String, Integer> changedByItem,
+            StockCostSyncResponse response
+    ) {
     }
 
     private CostIssueRowResponse buildRow(

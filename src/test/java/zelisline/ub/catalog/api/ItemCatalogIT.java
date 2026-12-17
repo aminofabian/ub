@@ -11,6 +11,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -51,8 +54,12 @@ import zelisline.ub.identity.repository.RolePermissionRepository;
 import zelisline.ub.identity.repository.RoleRepository;
 import zelisline.ub.identity.repository.UserRepository;
 import zelisline.ub.platform.security.TestAuthenticationFilter;
+import zelisline.ub.pricing.domain.BuyingPrice;
+import zelisline.ub.pricing.repository.BuyingPriceRepository;
 import zelisline.ub.storeroom.domain.StoreItem;
 import zelisline.ub.storeroom.repository.StoreItemRepository;
+import zelisline.ub.suppliers.domain.Supplier;
+import zelisline.ub.suppliers.domain.SupplierProduct;
 import zelisline.ub.suppliers.repository.SupplierContactRepository;
 import zelisline.ub.suppliers.repository.SupplierProductRepository;
 import zelisline.ub.suppliers.repository.SupplierRepository;
@@ -123,6 +130,9 @@ class ItemCatalogIT {
 
     @Autowired
     private SupplierProductRepository supplierProductRepository;
+
+    @Autowired
+    private BuyingPriceRepository buyingPriceRepository;
 
     @Autowired
     private StoreItemRepository storeItemRepository;
@@ -201,20 +211,20 @@ class ItemCatalogIT {
     void nextSkuEndpointReflectsSequenceForDefaultPrefix() throws Exception {
         String gid = goodsTypeId(TENANT_A);
         mockMvc.perform(get("/api/v1/items/next-sku")
-                        .header("X-Tenant-Id", TENANT_A)
-                        .header(TestAuthenticationFilter.HEADER_USER_ID, ownerA.getId())
-                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .header("X-Tenant-Id", TENANT_A)
+                .header(TestAuthenticationFilter.HEADER_USER_ID, ownerA.getId())
+                .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.suggestedSku").value("SKU-10001"));
+                .andExpect(jsonPath("$.suggestedSku").value("SKU-0001"));
 
-        itemCatalogService.createItem(TENANT_A, minimalItem("SKU-10050", "Num", gid), null);
+        itemCatalogService.createItem(TENANT_A, minimalItem("SKU-0002", "Num", gid), null);
 
         mockMvc.perform(get("/api/v1/items/next-sku")
-                        .header("X-Tenant-Id", TENANT_A)
-                        .header(TestAuthenticationFilter.HEADER_USER_ID, ownerA.getId())
-                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .header("X-Tenant-Id", TENANT_A)
+                .header(TestAuthenticationFilter.HEADER_USER_ID, ownerA.getId())
+                .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.suggestedSku").value("SKU-10051"));
+                .andExpect(jsonPath("$.suggestedSku").value("SKU-0003"));
     }
 
     @Test
@@ -229,16 +239,16 @@ class ItemCatalogIT {
 
         mockMvc.perform(get("/api/v1/items/next-sku")
                         .param("categoryId", catId)
-                        .header("X-Tenant-Id", TENANT_A)
-                        .header(TestAuthenticationFilter.HEADER_USER_ID, ownerA.getId())
-                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .header("X-Tenant-Id", TENANT_A)
+                .header(TestAuthenticationFilter.HEADER_USER_ID, ownerA.getId())
+                .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.suggestedSku").value("BEVERA-10001"));
+                .andExpect(jsonPath("$.suggestedSku").value("BEVERA-0001"));
 
         itemCatalogService.createItem(
                 TENANT_A,
                 new CreateItemRequest(
-                        "BEVERA-10010",
+                        "BEVERA-0005",
                         null,
                         "Cola",
                         null,
@@ -264,11 +274,11 @@ class ItemCatalogIT {
 
         mockMvc.perform(get("/api/v1/items/next-sku")
                         .param("categoryId", catId)
-                        .header("X-Tenant-Id", TENANT_A)
-                        .header(TestAuthenticationFilter.HEADER_USER_ID, ownerA.getId())
-                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .header("X-Tenant-Id", TENANT_A)
+                .header(TestAuthenticationFilter.HEADER_USER_ID, ownerA.getId())
+                .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.suggestedSku").value("BEVERA-10011"));
+                .andExpect(jsonPath("$.suggestedSku").value("BEVERA-0006"));
     }
 
     @Test
@@ -278,14 +288,14 @@ class ItemCatalogIT {
                         .header("X-Tenant-Id", TENANT_A)
                         .header(TestAuthenticationFilter.HEADER_USER_ID, ownerA.getId())
                         .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER)
-                        .contentType(APPLICATION_JSON)
-                        .content("{\"name\":\"Auto SKU Parent\",\"itemTypeId\":\"" + gid + "\"}"))
+                .contentType(APPLICATION_JSON)
+                .content("{\"name\":\"Auto SKU Parent\",\"itemTypeId\":\"" + gid + "\"}"))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.sku").value("SKU-10001"));
+                .andExpect(jsonPath("$.sku").value("SKU-0001"));
     }
 
     @Test
-    void createVariantWithoutSkuAllocatesStructuredVariantSku() throws Exception {
+    void createVariantWithoutSkuAllocatesTheNextCategorySequenceSku() throws Exception {
         String gid = goodsTypeId(TENANT_A);
         String parent = createItemViaService(TENANT_A, gid, "SKU-P-AUTO", "Parent auto");
         mockMvc.perform(post("/api/v1/items/" + parent + "/variants")
@@ -295,7 +305,58 @@ class ItemCatalogIT {
                         .contentType(APPLICATION_JSON)
                         .content("{\"variantName\":\"Size M\"}"))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.sku").value("SKU-P-AUTO-SIZE-M"));
+                .andExpect(jsonPath("$.sku").value("SKU-0001"));
+    }
+
+    @Test
+    void autoSkuIsTheCategorySequenceForParentVariantAndSuggestion() throws Exception {
+        String gid = goodsTypeId(TENANT_A);
+        Category cat = new Category();
+        cat.setBusinessId(TENANT_A);
+        cat.setName("Cakes");
+        cat.setSlug("cakes");
+        cat.setPosition(0);
+        String categoryId = categoryRepository.save(cat).getId();
+
+        String parentBody = mockMvc.perform(post("/api/v1/items")
+                        .header("X-Tenant-Id", TENANT_A)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, ownerA.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER)
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"name\":\"Special Heart\",\"itemTypeId\":\"" + gid
+                                + "\",\"categoryId\":\"" + categoryId
+                                + "\",\"brand\":\"Brookside\",\"size\":\"500ml\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.sku").value("CAKES-0001"))
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        String parentId = JsonPath.read(parentBody, "$.id");
+
+        mockMvc.perform(get("/api/v1/items/next-sku")
+                        .param("categoryId", categoryId)
+                        .header("X-Tenant-Id", TENANT_A)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, ownerA.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.suggestedSku").value("CAKES-0002"));
+
+        mockMvc.perform(post("/api/v1/items/" + parentId + "/variants")
+                        .header("X-Tenant-Id", TENANT_A)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, ownerA.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER)
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"variantName\":\"Special Heart\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.sku").value("CAKES-0002"));
+
+        mockMvc.perform(get("/api/v1/items/next-sku")
+                        .param("parentItemId", parentId)
+                        .header("X-Tenant-Id", TENANT_A)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, ownerA.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.suggestedSku").value("CAKES-0003"));
     }
 
     @Test
@@ -859,10 +920,10 @@ class ItemCatalogIT {
                         .header("X-Tenant-Id", TENANT_A)
                         .header(TestAuthenticationFilter.HEADER_USER_ID, ownerA.getId())
                         .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER)
-                        .contentType(APPLICATION_JSON)
-                        .content("{\"sku\":\"\",\"name\":\"Empty str SKU\",\"itemTypeId\":\"" + gid + "\"}"))
+                .contentType(APPLICATION_JSON)
+                .content("{\"sku\":\"\",\"name\":\"Empty str SKU\",\"itemTypeId\":\"" + gid + "\"}"))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.sku").value("SKU-10001"));
+                .andExpect(jsonPath("$.sku").value("SKU-0001"));
     }
 
     @Test
@@ -1287,6 +1348,48 @@ class ItemCatalogIT {
         pool.shutdown();
         pool.awaitTermination(15, TimeUnit.SECONDS);
         return conflicts.get() == 1 && successes.get() == 1;
+    }
+
+    @Test
+    void patchBuyingPrice_recordsThePriceAgainstTheSupplierAndUpdatesBothCaches() throws Exception {
+        String gid = goodsTypeId(TENANT_A);
+        String itemId = createItemViaService(TENANT_A, gid, "SKU-COST-SYNC", "Cost Sync");
+        // The create provisioner may have made the synthetic unassigned link; replace it with a real one.
+        supplierProductRepository.deleteAll();
+        supplierRepository.deleteAll();
+
+        Supplier supplier = new Supplier();
+        supplier.setId(UUID.randomUUID().toString());
+        supplier.setBusinessId(TENANT_A);
+        supplier.setName("Cost Sync Supplier");
+        supplier.setCode("COST-SYNC");
+        supplierRepository.save(supplier);
+
+        SupplierProduct link = new SupplierProduct();
+        link.setSupplierId(supplier.getId());
+        link.setItemId(itemId);
+        link.setPrimaryLink(true);
+        link.setActive(true);
+        link.setDefaultCostPrice(new BigDecimal("10.0000"));
+        supplierProductRepository.save(link);
+
+        mockMvc.perform(patch("/api/v1/items/" + itemId)
+                        .header("X-Tenant-Id", TENANT_A)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, ownerA.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER)
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"buyingPrice\":12.34}"))
+                .andExpect(status().isOk());
+
+        assertThat(itemRepository.findById(itemId).orElseThrow().getBuyingPrice())
+                .isEqualByComparingTo("12.34");
+        SupplierProduct after = supplierProductRepository.findById(link.getId()).orElseThrow();
+        assertThat(after.getDefaultCostPrice()).isEqualByComparingTo("12.3400");
+        List<BuyingPrice> history = buyingPriceRepository.findForItems(TENANT_A, List.of(itemId));
+        assertThat(history).isNotEmpty();
+        assertThat(history.getFirst().getSupplierId()).isEqualTo(supplier.getId());
+        assertThat(history.getFirst().getUnitCost()).isEqualByComparingTo("12.34");
+        assertThat(history.getFirst().getSourceType()).isEqualTo("catalog_edit");
     }
 
     private String createItemViaService(String tenant, String gid, String sku, String name) {

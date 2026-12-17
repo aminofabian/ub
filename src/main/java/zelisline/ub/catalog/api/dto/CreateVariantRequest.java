@@ -8,7 +8,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
 public record CreateVariantRequest(
-        /** When null or blank, a unique numeric SKU is allocated (same rules as parent create). */
+        /** When null or blank, the next category SKU is allocated (same rules as parent create). */
         @JsonDeserialize(using = EmptyToNullStringDeserializer.class)
         @Size(max = 191) String sku,
         @NotBlank @Size(max = 255) String variantName,

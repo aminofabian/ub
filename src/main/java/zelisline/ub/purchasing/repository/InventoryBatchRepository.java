@@ -448,6 +448,26 @@ public interface InventoryBatchRepository extends JpaRepository<InventoryBatch, 
             @Param("branchId") String branchId
     );
 
+    /**
+     * Active, on-hand batches for a batch of items (optionally scoped to one branch) — used by
+     * the bulk "sync stock cost to buying price" action. Same membership as the valuation query
+     * so the preview's valueBefore/valueAfter line up with the Stock value tile.
+     */
+    @Query("""
+            select b from InventoryBatch b
+             where b.businessId = :businessId
+               and b.itemId in :itemIds
+               and b.status = 'active'
+               and b.quantityRemaining > 0
+               and (:branchId is null or b.branchId = :branchId)
+             order by b.itemId asc, b.id asc
+            """)
+    List<InventoryBatch> findActiveOnHandBatchesForCostSync(
+            @Param("businessId") String businessId,
+            @Param("itemIds") Collection<String> itemIds,
+            @Param("branchId") String branchId
+    );
+
     Optional<InventoryBatch> findFirstByBusinessIdAndItemIdAndBranchIdAndStatusOrderByReceivedAtDescIdDesc(
             String businessId,
             String itemId,

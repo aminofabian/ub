@@ -79,6 +79,7 @@ import zelisline.ub.identity.application.TokenHasher;
 import zelisline.ub.platform.media.CloudinaryUploadResult;
 import zelisline.ub.platform.media.MediaStore;
 import zelisline.ub.pricing.application.PricingService;
+import zelisline.ub.purchasing.application.SupplyCostDefaultsService;
 import zelisline.ub.inventory.repository.StockTakeChecklistItemRepository;
 import zelisline.ub.purchasing.repository.InventoryBatchRepository;
 import zelisline.ub.suppliers.application.SupplierLinkProvisioner;
@@ -114,6 +115,7 @@ public class ItemCatalogService {
     private final InventoryBatchRepository inventoryBatchRepository;
     private final StockTakeChecklistItemRepository stockTakeChecklistItemRepository;
     private final PricingService pricingService;
+    private final SupplyCostDefaultsService supplyCostDefaultsService;
     private final SkuGenerationService skuGenerationService;
     private final SyncConflictService syncConflictService;
     private final PackageVariantStockResolver packageVariantStockResolver;
@@ -1258,6 +1260,7 @@ public class ItemCatalogService {
             pricingService.syncSellingPriceFromBundle(
                     businessId, itemId, patch.bundlePrice(), actorUserId);
         }
+        BigDecimal previousBuyingPrice = item.getBuyingPrice();
         if (patch.buyingPrice() != null) {
             item.setBuyingPrice(sanitizeMoney14_2(patch.buyingPrice()));
         }
@@ -1319,6 +1322,11 @@ public class ItemCatalogService {
             throw translateDuplicateSku(ex);
         }
         supplierLinkProvisioner.afterItemChanged(businessId, item);
+        if (patch.buyingPrice() != null
+                && (previousBuyingPrice == null
+                        || previousBuyingPrice.compareTo(item.getBuyingPrice()) != 0)) {
+            supplyCostDefaultsService.recordCatalogBuyingPrice(businessId, itemId, item.getBuyingPrice());
+        }
         Map<String, Object> newState = itemSnapshot(item);
         publishItemEvent(businessId, item, actorUserId, AuditEventTypes.ITEM_UPDATED, compactDiff(oldState, newState));
         return toResponseWithVariants(businessId, item);
@@ -1455,24 +1463,10 @@ public class ItemCatalogService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Cannot create a variant of a variant");
         }
         String rawSku = request.sku() == null ? "" : request.sku().trim();
-        String sku;
-        if (rawSku.isEmpty()) {
-            if (parent.getSku() != null && !parent.getSku().isBlank()) {
-                sku = allocateVariantSku(businessId, parent.getSku(), request.variantName());
-            } else {
-                // Parent is a group/label — generate standalone SKU for variant
-                String cid = blankToNull(parent.getCategoryId());
-                String vBrand = firstNonBlank(request.brand(), parent.getBrand());
-                String vSize = firstNonBlank(request.size(), request.variantName());
-                if (vBrand != null && !vBrand.isBlank() && vSize != null && !vSize.isBlank()) {
-                    sku = skuGenerationService.generateSku(businessId, cid, vBrand, vSize, null);
-                } else {
-                    sku = peekNextStructuredParentSku(businessId, cid);
-                }
-            }
-        } else {
-            sku = rawSku;
-        }
+        String childCategoryId = resolveOptionalCategory(businessId, request.categoryId(), parent.getCategoryId());
+        String sku = rawSku.isEmpty()
+                ? skuGenerationService.allocateSku(businessId, childCategoryId)
+                : rawSku;
         reclaimSkuFromSoftDeletedTombstone(businessId, sku);
         if (itemRepository.existsByBusinessIdAndSku(businessId, sku)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "SKU already in use");
@@ -1488,7 +1482,7 @@ public class ItemCatalogService {
         child.setVariantName(request.variantName().trim());
         child.setDescription(firstNonBlank(request.description(), parent.getDescription()));
         child.setItemTypeId(parent.getItemTypeId());
-        child.setCategoryId(resolveOptionalCategory(businessId, request.categoryId(), parent.getCategoryId()));
+        child.setCategoryId(childCategoryId);
         child.setAisleId(resolveOptionalAisle(businessId, request.aisleId(), parent.getAisleId()));
         child.setUnitType(firstNonBlank(request.unitType(), parent.getUnitType()));
         boolean packageVariant = Boolean.TRUE.equals(request.packageVariant());
@@ -1897,6 +1891,7 @@ public class ItemCatalogService {
             String brand,
             String size
     ) {
+        String cid = blankToNull(categoryIdRaw);
         String pid = blankToNull(parentItemIdRaw);
         if (pid != null) {
             Item parent = itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull(pid, businessId)
@@ -1904,196 +1899,13 @@ public class ItemCatalogService {
             if (parent.getVariantOfItemId() != null) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "parentItemId must be a parent product");
             }
-            if (parent.getSku() != null && !parent.getSku().isBlank()) {
-                String variantSku = skuGenerationService.generateVariantSku(businessId, parent.getSku(), variantNameRaw);
-                if (variantSku != null) {
-                    return variantSku;
-                }
-                return firstAvailableVariantSku(businessId, parent.getSku(), variantNameRaw);
-            }
-            // Parent has no SKU (group/label) — generate standalone SKU for variant
-            String cid = blankToNull(parent.getCategoryId());
-            String vBrand = firstNonBlank(brand, parent.getBrand());
-            String vSize = firstNonBlank(size, variantNameRaw);
-            if (vBrand != null && !vBrand.isBlank() && vSize != null && !vSize.isBlank()) {
-                String structured = skuGenerationService.generateSku(businessId, cid, vBrand, vSize, null);
-                if (structured != null) {
-                    return structured;
-                }
-            }
-            return peekNextStructuredParentSku(businessId, cid);
-        }
-        String cid = blankToNull(categoryIdRaw);
-        String structuredSku = skuGenerationService.generateSku(businessId, cid, brand, size, null);
-        if (structuredSku != null) {
-            return structuredSku;
-        }
-        return peekNextStructuredParentSku(businessId, cid);
-    }
-
-    private static final long STRUCTURED_SEQ_START = 10_001L;
-    private static final int MAX_CATEGORY_PREFIX_CHARS = 6;
-    private static final int MAX_VARIANT_SEGMENT_CHARS = 20;
-    private static final int MAX_SKU_LEN = 191;
-    private static final int MAX_VARIANT_SKU_TARGET = 180;
-
-    private String peekNextStructuredParentSku(String businessId, String categoryId) {
-        String prefix = categoryPrefixFromCategoryId(businessId, categoryId);
-        return nextSequenceSkuForPrefix(businessId, prefix, false);
-    }
-
-    private String allocateStructuredParentSku(String businessId, String categoryId) {
-        String prefix = categoryPrefixFromCategoryId(businessId, categoryId);
-        return nextSequenceSkuForPrefix(businessId, prefix, true);
-    }
-
-    private String categoryPrefixFromCategoryId(String businessId, String categoryId) {
-        if (categoryId == null || categoryId.isBlank()) {
-            return "SKU";
-        }
-        return categoryRepository.findByIdAndBusinessId(categoryId, businessId)
-                .map(c -> slugToCategoryPrefix(c.getSlug()))
-                .orElse("SKU");
-    }
-
-    private static String slugToCategoryPrefix(String slug) {
-        if (slug == null || slug.isBlank()) {
-            return "SKU";
-        }
-        String u = slug.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "");
-        if (u.length() < 3) {
-            u = ("CAT" + u).toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "");
-        }
-        if (u.isEmpty()) {
-            return "SKU";
-        }
-        return u.length() > MAX_CATEGORY_PREFIX_CHARS
-                ? u.substring(0, MAX_CATEGORY_PREFIX_CHARS)
-                : u;
-    }
-
-    private String nextSequenceSkuForPrefix(String businessId, String prefix, boolean claim) {
-        String pfx = prefix.toUpperCase(Locale.ROOT) + "-";
-        long max = 0;
-        boolean any = false;
-        // Include soft-deleted SKUs: uq_items_business_sku is not filtered by deleted_at.
-        for (String sku : itemRepository.findSkusByBusinessIdAll(businessId)) {
-            if (sku == null || sku.isBlank() || !sku.startsWith(pfx)) {
-                continue;
-            }
-            String tail = sku.substring(pfx.length());
-            if (!isAllAsciiDigits(tail)) {
-                continue;
-            }
-            try {
-                long v = Long.parseLong(tail);
-                if (v > max) {
-                    max = v;
-                }
-                any = true;
-            } catch (NumberFormatException ignored) {
-                // skip
+            if (categoryIdRaw == null) {
+                cid = blankToNull(parent.getCategoryId());
             }
         }
-        long candidate = any ? max + 1 : STRUCTURED_SEQ_START;
-        if (candidate < STRUCTURED_SEQ_START) {
-            candidate = STRUCTURED_SEQ_START;
-        }
-        if (!claim) {
-            return pfx + candidate;
-        }
-        int guard = 0;
-        while (itemRepository.existsByBusinessIdAndSku(businessId, pfx + candidate)) {
-            candidate++;
-            if (++guard > 10_000) {
-                throw new ResponseStatusException(
-                        HttpStatus.INTERNAL_SERVER_ERROR,
-                        "Could not allocate a unique SKU for prefix " + prefix
-                );
-            }
-        }
-        return pfx + candidate;
-    }
-
-    private String firstAvailableVariantSku(String businessId, String parentSku, String variantNameRaw) {
-        String segment = variantNameToSkuSegment(variantNameRaw);
-        String base = buildVariantSkuBase(parentSku, segment);
-        for (int i = 0; i < 5000; i++) {
-            String candidate = i == 0 ? base : base + "-" + (i + 1);
-            if (candidate.length() > MAX_SKU_LEN) {
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_REQUEST,
-                        "Variant SKU would exceed max length; shorten the parent SKU or the option label."
-                );
-            }
-            if (!itemRepository.existsByBusinessIdAndSku(businessId, candidate)) {
-                return candidate;
-            }
-        }
-        throw new ResponseStatusException(
-                HttpStatus.INTERNAL_SERVER_ERROR,
-                "Could not allocate a unique variant SKU"
-        );
-    }
-
-    private String allocateVariantSku(String businessId, String parentSku, String variantName) {
-        String structured = skuGenerationService.generateVariantSku(businessId, parentSku, variantName);
-        if (structured != null) {
-            return structured;
-        }
-        return firstAvailableVariantSku(businessId, parentSku, variantName);
-    }
-
-    private static String variantNameToSkuSegment(String variantName) {
-        if (variantName == null || variantName.isBlank()) {
-            return "OPT";
-        }
-        String s = variantName.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]+", "-");
-        s = s.replaceAll("-+", "-");
-        if (s.startsWith("-")) {
-            s = s.substring(1);
-        }
-        if (s.endsWith("-")) {
-            s = s.substring(0, s.length() - 1);
-        }
-        if (s.isBlank()) {
-            return "OPT";
-        }
-        if (s.length() > MAX_VARIANT_SEGMENT_CHARS) {
-            return s.substring(0, MAX_VARIANT_SEGMENT_CHARS);
-        }
-        return s;
-    }
-
-    private static String buildVariantSkuBase(String parentSku, String segment) {
-        String ps = parentSku == null ? "" : parentSku.trim();
-        if (ps.isEmpty()) {
-            ps = "PARENT";
-        }
-        String sep = "-";
-        String candidate = ps + sep + segment;
-        if (candidate.length() <= MAX_VARIANT_SKU_TARGET) {
-            return candidate;
-        }
-        int budget = MAX_VARIANT_SKU_TARGET - sep.length() - segment.length();
-        if (budget < 4) {
-            budget = 4;
-        }
-        String p = ps.length() <= budget ? ps : ps.substring(0, budget);
-        return p + sep + segment;
-    }
-
-    private static boolean isAllAsciiDigits(String s) {
-        if (s.isEmpty()) {
-            return false;
-        }
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c < '0' || c > '9') {
-                return false;
-            }
-        }
-        return true;
+        // variantName, brand and size no longer shape the SKU (ADR 0097); they stay in the
+        // signature so existing callers keep working.
+        return skuGenerationService.peekNextSku(businessId, cid);
     }
 
     private Item newItemFromCreate(String businessId, CreateItemRequest request) {
@@ -2110,8 +1922,7 @@ public class ItemCatalogService {
         String rawSku = request.sku() == null ? "" : request.sku().trim();
         String sku;
         if (rawSku.isEmpty()) {
-            String generated = skuGenerationService.generateSku(businessId, categoryId, request.brand(), request.size(), null);
-            sku = generated != null ? generated : allocateStructuredParentSku(businessId, categoryId);
+            sku = skuGenerationService.allocateSku(businessId, categoryId);
         } else {
             sku = rawSku;
         }

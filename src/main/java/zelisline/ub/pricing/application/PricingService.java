@@ -47,6 +47,7 @@ import zelisline.ub.pricing.repository.BuyingPriceRepository;
 import zelisline.ub.pricing.repository.PriceRuleRepository;
 import zelisline.ub.pricing.repository.SellingPriceRepository;
 import zelisline.ub.pricing.repository.TaxRateRepository;
+import zelisline.ub.purchasing.application.SupplyCostDefaultsService;
 import zelisline.ub.suppliers.repository.SupplierRepository;
 import zelisline.ub.notifications.application.CatalogNotificationListener;
 import zelisline.ub.tenancy.domain.Business;
@@ -66,6 +67,7 @@ public class PricingService {
     private final ItemRepository itemRepository;
     private final BranchRepository branchRepository;
     private final SupplierRepository supplierRepository;
+    private final SupplyCostDefaultsService supplyCostDefaultsService;
     private final ObjectMapper objectMapper;
     private final ApplicationEventPublisher eventPublisher;
     private final BusinessRepository businessRepository;
@@ -215,6 +217,8 @@ public class PricingService {
                 }
                 existing.setSetBy(userId);
                 buyingPriceRepository.save(existing);
+                supplyCostDefaultsService.applySupplierPriceCaches(
+                        businessId, req.itemId(), req.supplierId(), req.unitCost());
                 publishPriceEvent(businessId, req.itemId(), null, userId,
                         AuditEventTypes.BUYING_PRICE_CHANGED, oldCost, req.unitCost());
                 return toBuyingDto(existing);
@@ -242,6 +246,8 @@ public class PricingService {
         row.setSetBy(userId);
         row.setNotes(req.notes());
         buyingPriceRepository.save(row);
+        supplyCostDefaultsService.applySupplierPriceCaches(
+                businessId, req.itemId(), req.supplierId(), req.unitCost());
         publishPriceEvent(businessId, req.itemId(), null, userId,
                 AuditEventTypes.BUYING_PRICE_CHANGED, priorCost, req.unitCost());
         return toBuyingDto(row);
@@ -316,6 +322,11 @@ public class PricingService {
                 PageRequest.of(0, 1)
         );
         BigDecimal cost = costFromDraft;
+        if (cost == null && supId == null) {
+            cost = itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull(itemId, businessId)
+                    .map(Item::getBuyingPrice)
+                    .orElse(null);
+        }
         if (cost == null && !latest.isEmpty()) {
             cost = latest.getFirst().getUnitCost();
         }

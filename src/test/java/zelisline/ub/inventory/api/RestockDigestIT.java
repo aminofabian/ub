@@ -43,6 +43,7 @@ import zelisline.ub.identity.repository.RolePermissionRepository;
 import zelisline.ub.identity.repository.RoleRepository;
 import zelisline.ub.identity.repository.UserRepository;
 import zelisline.ub.inventory.InventoryConstants;
+import zelisline.ub.inventory.application.RestockShareLinkService;
 import zelisline.ub.inventory.domain.RestockRun;
 import zelisline.ub.inventory.domain.RestockSuggestion;
 import zelisline.ub.inventory.repository.RestockRunRepository;
@@ -96,6 +97,7 @@ class RestockDigestIT {
     @Autowired private SupplierProductRepository supplierProductRepository;
     @Autowired private RestockRunRepository restockRunRepository;
     @Autowired private RestockSuggestionRepository restockSuggestionRepository;
+    @Autowired private RestockShareLinkService restockShareLinkService;
     @Autowired private PermissionRepository permissionRepository;
     @Autowired private RoleRepository roleRepository;
     @Autowired private RolePermissionRepository rolePermissionRepository;
@@ -300,6 +302,50 @@ class RestockDigestIT {
                 .andReturn();
         assertThat(deptPdf.getResponse().getContentAsByteArray())
                 .startsWith("%PDF".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+    }
+
+    @Test
+    void sharedSupplierPlan_opensWithoutSessionAndGroupsTheDailyList() throws Exception {
+        JsonNode run = generate();
+        String runId = run.get("id").asText();
+        RestockShareLinkService.RestockShareLink link =
+                restockShareLinkService.linkForRun(TENANT, runId);
+        String path = java.net.URI.create(link.url()).getPath();
+
+        MvcResult shared = mockMvc.perform(get(path))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(shared.getResponse().getContentType()).isEqualTo("application/pdf");
+        assertThat(shared.getResponse().getHeader("X-Robots-Tag"))
+                .isEqualTo("noindex, nofollow");
+        assertThat(shared.getResponse().getHeader("Cache-Control")).contains("no-store");
+        byte[] sharedBytes = shared.getResponse().getContentAsByteArray();
+        assertThat(sharedBytes).startsWith("%PDF".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        String sharedText = new String(sharedBytes, java.nio.charset.StandardCharsets.ISO_8859_1);
+        assertThat(sharedText).contains("AMOUNT NEEDED");
+        assertThat(sharedText).contains("AMOUNT BY SUPPLIER");
+        assertThat(sharedText).contains("Digest Supplier");
+        assertThat(sharedText).contains("Supplier subtotal");
+
+        mockMvc.perform(get(path + "x")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void groupPdf_withNoFilters_isTheSupplierOrganisedDailyPdf() throws Exception {
+        JsonNode run = generate();
+        String runId = run.get("id").asText();
+        MvcResult all = mockMvc.perform(
+                        get("/api/v1/inventory/restock/runs/" + runId + "/pdf")
+                                .header("X-Tenant-Id", TENANT)
+                                .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                                .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isOk())
+                .andReturn();
+        String text = new String(
+                all.getResponse().getContentAsByteArray(),
+                java.nio.charset.StandardCharsets.ISO_8859_1);
+        assertThat(text).contains("AMOUNT BY SUPPLIER");
+        assertThat(text).contains("Supplier subtotal");
     }
 
     @Test

@@ -31,6 +31,7 @@ import zelisline.ub.catalog.api.dto.PriceStatusFilter;
 import zelisline.ub.catalog.domain.Item;
 import zelisline.ub.catalog.repository.ItemRepository;
 import zelisline.ub.pricing.application.PricingService;
+import zelisline.ub.purchasing.application.SupplyCostDefaultsService;
 
 @Service
 @RequiredArgsConstructor
@@ -41,6 +42,7 @@ public class BulkPriceService {
     private final ItemCatalogService itemCatalogService;
     private final ItemRepository itemRepository;
     private final PricingService pricingService;
+    private final SupplyCostDefaultsService supplyCostDefaultsService;
 
     @Transactional(readOnly = true)
     public BulkPricePreviewResponse preview(
@@ -90,6 +92,12 @@ public class BulkPriceService {
         }
         try {
             itemRepository.saveAll(items.values());
+            for (BulkPriceMath.LineResult line : computed.lines) {
+                if (line.affected() && line.buyingChanged()) {
+                    supplyCostDefaultsService.recordCatalogBuyingPrice(
+                            businessId, line.id(), line.newBuying());
+                }
+            }
             for (Item item : sellingUpdates) {
                 pricingService.syncSellingPriceFromBundle(
                         businessId, item.getId(), item.getBundlePrice(), actorUserId);

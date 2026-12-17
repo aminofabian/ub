@@ -3,11 +3,10 @@ package zelisline.ub.inventory.application;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.text.NumberFormat;
-import java.util.Comparator;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -15,8 +14,6 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import lombok.RequiredArgsConstructor;
-import zelisline.ub.catalog.domain.Item;
-import zelisline.ub.catalog.repository.ItemRepository;
 import zelisline.ub.inventory.InventoryConstants;
 import zelisline.ub.inventory.domain.RestockRun;
 import zelisline.ub.inventory.domain.RestockSuggestion;
@@ -30,21 +27,22 @@ import zelisline.ub.tenancy.repository.BranchRepository;
 
 /**
  * Phase-2 notify: turns a freshly generated {@link RestockRun} into an in-app digest
- * (outbox → orchestrator → notification bell) and an owner WhatsApp/SMS ops alert
- * (top lines by value, then "…and N more").
+ * (outbox → orchestrator → notification bell) and a short owner WhatsApp/SMS
+ * message carrying one link to the supplier-organised PDF.
  */
 @Service
 @RequiredArgsConstructor
 public class RestockDigestNotificationService {
 
-    private static final int WHATSAPP_TOP_LINES = 5;
+    private static final DateTimeFormatter MESSAGE_DATE =
+            DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH);
 
     private final RestockRunRepository restockRunRepository;
     private final RestockSuggestionRepository restockSuggestionRepository;
-    private final ItemRepository itemRepository;
     private final NotificationOutboxService notificationOutboxService;
     private final TenantOpsAlertDispatcher tenantOpsAlertDispatcher;
     private final BranchRepository branchRepository;
+    private final RestockShareLinkService restockShareLinkService;
 
     /**
      * Enqueue the in-app digest + dispatch the owner ops alert for a run. Idempotent:
@@ -89,7 +87,7 @@ public class RestockDigestNotificationService {
                 currency,
                 String.valueOf(supplierCount));
 
-        dispatchOpsAlert(businessId, run, suggestions, branchName, currency);
+        dispatchOpsAlert(businessId, run, branchName);
 
         run.setStatus(InventoryConstants.DIGEST_RUN_NOTIFIED);
         restockRunRepository.save(run);
@@ -98,48 +96,29 @@ public class RestockDigestNotificationService {
     private void dispatchOpsAlert(
             String businessId,
             RestockRun run,
-            List<RestockSuggestion> suggestions,
-            String branchName,
-            String currency
+            String branchName
     ) {
-        Set<String> itemIds = suggestions.stream()
-                .map(RestockSuggestion::getItemId)
-                .collect(Collectors.toSet());
-        java.util.Map<String, Item> itemsById = itemRepository.findAllById(itemIds).stream()
-                .collect(Collectors.toMap(Item::getId, i -> i, (a, b) -> a));
-
-        List<RestockSuggestion> top = suggestions.stream()
-                .sorted(Comparator.comparing(this::lineValue, Comparator.nullsLast(Comparator.reverseOrder())))
-                .limit(WHATSAPP_TOP_LINES)
-                .toList();
-
-        StringBuilder msg = new StringBuilder("Tonight's list — ")
-                .append(branchName)
-                .append(": ")
-                .append(run.getLineCount())
-                .append(" items · ~")
-                .append(currency)
-                .append(" ")
-                .append(money(run.getEstTotal()));
-        for (RestockSuggestion s : top) {
-            Item item = itemsById.get(s.getItemId());
-            String name = item != null && item.getName() != null ? item.getName() : s.getItemId();
-            msg.append("\n• ").append(name)
-                    .append(" × ").append(s.getSuggestedQty() == null ? "0" : s.getSuggestedQty().stripTrailingZeros().toPlainString());
-        }
-        if (suggestions.size() > WHATSAPP_TOP_LINES) {
-            msg.append("\n…and ")
-                    .append(suggestions.size() - WHATSAPP_TOP_LINES)
-                    .append(" more. Open Palmart to review.");
-        }
-        tenantOpsAlertDispatcher.dispatch(businessId, OpsAlertType.RESTOCK_DIGEST, msg.toString());
+        String url = restockShareLinkService.linkForRun(businessId, run.getId()).url();
+        tenantOpsAlertDispatcher.dispatch(
+                businessId,
+                OpsAlertType.RESTOCK_DIGEST,
+                shareMessage(branchName, run.getRunDate(), url));
     }
 
-    private BigDecimal lineValue(RestockSuggestion s) {
-        if (s.getSuggestedQty() == null || s.getUnitCost() == null) {
-            return BigDecimal.ZERO;
+    /**
+     * Deliberately short: the PDF is the list, the message is only a door to it.
+     * Keeping the wording to one line also leaves the URL untouched by link
+     * preview crumpling and makes the SMS fallback cheap.
+     */
+    static String shareMessage(String branchName, LocalDate runDate, String url) {
+        StringBuilder message = new StringBuilder("Restock PDF");
+        if (branchName != null && !branchName.isBlank()) {
+            message.append(" · ").append(branchName.trim());
         }
-        return s.getSuggestedQty().multiply(s.getUnitCost());
+        if (runDate != null) {
+            message.append(" · ").append(runDate.format(MESSAGE_DATE));
+        }
+        return message.append("\n").append(url).toString();
     }
 
     private static String money(BigDecimal amount) {

@@ -7,6 +7,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -44,6 +45,8 @@ import zelisline.ub.inventory.api.dto.RestockDigestDtos.SkippedAcceptLine;
 import zelisline.ub.inventory.restock.RestockDigestPdfLine;
 import zelisline.ub.inventory.restock.RestockDigestPdfRenderer;
 import zelisline.ub.inventory.restock.RestockDigestPdfSnapshot;
+import zelisline.ub.inventory.restock.RestockSupplierPlanPdfRenderer;
+import zelisline.ub.inventory.restock.RestockSupplierPlanPdfSnapshot;
 import zelisline.ub.inventory.domain.OrderPadItem;
 import zelisline.ub.inventory.domain.RestockRun;
 import zelisline.ub.inventory.domain.RestockSuggestion;
@@ -381,6 +384,12 @@ public class RestockDigestService {
             String aisleId,
             boolean padOnly
     ) {
+        if (blankToNull(departmentId) == null
+                && blankToNull(supplierId) == null
+                && blankToNull(aisleId) == null
+                && !padOnly) {
+            return renderSupplierPlanPdf(businessId, runId);
+        }
         RestockRun run = requireRun(businessId, runId);
         Business business = requireBusiness(businessId);
         Branch branch = requireBranch(businessId, run.getBranchId());
@@ -448,6 +457,136 @@ public class RestockDigestService {
             throw new ResponseStatusException(
                     HttpStatus.INTERNAL_SERVER_ERROR, "Could not build this PDF", ex);
         }
+    }
+
+    /**
+     * Owner-facing daily PDF: one summary of supplier totals followed by one
+     * itemised sheet per supplier. This is the document behind the single
+     * link sent in the daily WhatsApp/SMS alert.
+     */
+    @Transactional(readOnly = true)
+    public RestockDigestPdfFile renderSupplierPlanPdf(String businessId, String runId) {
+        RestockRun run = requireRun(businessId, runId);
+        Business business = requireBusiness(businessId);
+        Branch branch = requireBranch(businessId, run.getBranchId());
+        List<RestockDigestDtos.RestockSuggestionResponse> suggestions =
+                loadSuggestions(businessId, run.getId());
+
+        List<RestockDigestDtos.RestockSuggestionResponse> lines = suggestions.stream()
+                .filter(s -> !"dismissed".equals(s.status()) && !"snoozed".equals(s.status()))
+                .toList();
+        if (lines.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "No lines in this restock list");
+        }
+
+        Map<String, List<RestockDigestDtos.RestockSuggestionResponse>> bySupplier =
+                new LinkedHashMap<>();
+        for (RestockDigestDtos.RestockSuggestionResponse line : lines) {
+            String supplierId = blankToNull(line.supplierId());
+            String key = supplierId == null ? "__unassigned__" : "supplier:" + supplierId;
+            bySupplier.computeIfAbsent(key, ignored -> new ArrayList<>()).add(line);
+        }
+
+        List<RestockSupplierPlanPdfSnapshot.Supplier> suppliers = new ArrayList<>();
+        BigDecimal total = BigDecimal.ZERO;
+        BigDecimal allUnits = BigDecimal.ZERO;
+        int missingCosts = 0;
+        for (Map.Entry<String, List<RestockDigestDtos.RestockSuggestionResponse>> entry
+                : bySupplier.entrySet()) {
+            boolean needsSupplier = "__unassigned__".equals(entry.getKey());
+            String supplierName = entry.getValue().stream()
+                    .map(RestockDigestDtos.RestockSuggestionResponse::supplierName)
+                    .filter(name -> name != null && !name.isBlank())
+                    .map(String::trim)
+                    .findFirst()
+                    .orElse(needsSupplier ? "Needs a supplier" : "Unnamed supplier");
+
+            List<RestockDigestPdfLine> pdfLines = new ArrayList<>();
+            BigDecimal subtotal = BigDecimal.ZERO;
+            BigDecimal units = BigDecimal.ZERO;
+            int missingForSupplier = 0;
+            for (RestockDigestDtos.RestockSuggestionResponse line : entry.getValue()) {
+                BigDecimal qty = line.acceptedQty() != null ? line.acceptedQty() : line.suggestedQty();
+                qty = qty == null ? BigDecimal.ZERO : qty;
+                units = units.add(qty);
+                BigDecimal lineTotal = null;
+                if (line.unitCost() == null) {
+                    missingForSupplier++;
+                } else {
+                    lineTotal = qty.multiply(line.unitCost()).setScale(2, RoundingMode.HALF_UP);
+                    subtotal = subtotal.add(lineTotal);
+                }
+                pdfLines.add(new RestockDigestPdfLine(
+                        planItemName(line),
+                        line.itemSku(),
+                        line.itemTypeName() == null || line.itemTypeName().isBlank()
+                                ? UNCATEGORISED
+                                : line.itemTypeName(),
+                        supplierName,
+                        line.onHand(),
+                        line.par(),
+                        qty,
+                        line.unitCost(),
+                        lineTotal,
+                        line.evidence()));
+            }
+            pdfLines.sort(Comparator
+                    .comparing((RestockDigestPdfLine line) ->
+                            line.lineTotal() == null ? BigDecimal.ZERO : line.lineTotal())
+                    .reversed()
+                    .thenComparing(line -> line.itemName() == null ? "" : line.itemName(),
+                            String.CASE_INSENSITIVE_ORDER));
+            suppliers.add(new RestockSupplierPlanPdfSnapshot.Supplier(
+                    supplierName,
+                    pdfLines,
+                    units,
+                    subtotal.setScale(2, RoundingMode.HALF_UP),
+                    missingForSupplier,
+                    needsSupplier));
+            total = total.add(subtotal);
+            allUnits = allUnits.add(units);
+            missingCosts += missingForSupplier;
+        }
+
+        suppliers.sort((a, b) -> {
+            if (a.needsSupplier() != b.needsSupplier()) {
+                return a.needsSupplier() ? 1 : -1;
+            }
+            int byValue = b.subtotal().compareTo(a.subtotal());
+            if (byValue != 0) {
+                return byValue;
+            }
+            return a.name().compareToIgnoreCase(b.name());
+        });
+
+        RestockSupplierPlanPdfSnapshot snapshot = new RestockSupplierPlanPdfSnapshot(
+                business.getName(),
+                branch.getName(),
+                run.getRunDate().format(PDF_DATE),
+                run.getCurrency() == null || run.getCurrency().isBlank() ? "KES" : run.getCurrency(),
+                suppliers,
+                total.setScale(2, RoundingMode.HALF_UP),
+                allUnits,
+                lines.size(),
+                missingCosts);
+        try {
+            return new RestockDigestPdfFile(
+                    "restock-list-" + run.getRunDate() + "-by-supplier.pdf",
+                    RestockSupplierPlanPdfRenderer.render(snapshot));
+        } catch (RuntimeException ex) {
+            throw new ResponseStatusException(
+                    HttpStatus.INTERNAL_SERVER_ERROR, "Could not build the restock PDF", ex);
+        }
+    }
+
+    private static String planItemName(RestockDigestDtos.RestockSuggestionResponse line) {
+        String name = line.itemName() == null ? "" : line.itemName().trim();
+        String variant = line.variantName() == null ? "" : line.variantName().trim();
+        if (variant.isEmpty()
+                || name.toLowerCase(Locale.ENGLISH).contains(variant.toLowerCase(Locale.ENGLISH))) {
+            return name.isEmpty() ? "Unnamed product" : name;
+        }
+        return (name.isEmpty() ? "Unnamed product" : name) + " — " + variant;
     }
 
     private static boolean matchesDepartment(String deptFilter, String itemTypeId) {

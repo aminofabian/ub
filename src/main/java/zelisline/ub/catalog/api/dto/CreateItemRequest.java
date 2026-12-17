@@ -9,7 +9,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
 public record CreateItemRequest(
-        /** When null or blank, a structured SKU is allocated from the category prefix sequence (e.g. PREFIX-10001). */
+        /** When null or blank, the next category SKU is allocated (e.g. CAKES-0001, CAKES-0002). */
         @JsonDeserialize(using = EmptyToNullStringDeserializer.class)
         @Size(max = 191) String sku,
         @Size(max = 191) String barcode,

@@ -27,6 +27,7 @@ import zelisline.ub.catalog.domain.Item;
 import zelisline.ub.catalog.repository.ItemRepository;
 import zelisline.ub.pricing.domain.BuyingPrice;
 import zelisline.ub.pricing.repository.BuyingPriceRepository;
+import zelisline.ub.purchasing.application.SupplyCostDefaultsService;
 import zelisline.ub.purchasing.repository.InventoryBatchRepository;
 import zelisline.ub.suppliers.SupplierCodes;
 import zelisline.ub.suppliers.api.dto.AddItemSupplierLinkRequest;
@@ -55,6 +56,7 @@ public class ItemSupplierLinkService {
     private final ItemCatalogService itemCatalogService;
     private final SupplierPackOfferResolver supplierPackOfferResolver;
     private final SystemUnassignedLinkDemoter systemUnassignedLinkDemoter;
+    private final SupplyCostDefaultsService supplyCostDefaultsService;
 
     @Transactional(readOnly = true)
     public java.util.List<ItemSupplierLinkResponse> listLinks(String businessId, String itemId) {
@@ -181,6 +183,10 @@ public class ItemSupplierLinkService {
             primaryService.normalizeAfterChange(businessId, itemId);
             maybeReactivateItem(item);
             notifySetupProgressChanged(businessId);
+            if (body.defaultCostPrice() != null) {
+                supplyCostDefaultsService.recordSupplierDefaultPrice(
+                        businessId, itemId, supplier.getId(), body.defaultCostPrice());
+            }
             return toLinkResponse(created, supplier);
         }
         if (sp.getDeletedAt() == null && sp.isActive()) {
@@ -189,6 +195,9 @@ public class ItemSupplierLinkService {
         sp.setDeletedAt(null);
         sp.setActive(true);
         sp.setSupplierSku(blankToNull(body.supplierSku()));
+        boolean defaultCostChanged = body.defaultCostPrice() != null
+                && (sp.getDefaultCostPrice() == null
+                        || sp.getDefaultCostPrice().compareTo(body.defaultCostPrice()) != 0);
         if (body.defaultCostPrice() != null) {
             sp.setDefaultCostPrice(body.defaultCostPrice());
         }
@@ -203,6 +212,10 @@ public class ItemSupplierLinkService {
         primaryService.normalizeAfterChange(businessId, itemId);
         maybeReactivateItem(item);
         notifySetupProgressChanged(businessId);
+        if (defaultCostChanged) {
+            supplyCostDefaultsService.recordSupplierDefaultPrice(
+                    businessId, itemId, supplier.getId(), body.defaultCostPrice());
+        }
         return toLinkResponse(sp, supplier);
     }
 
@@ -303,6 +316,9 @@ public class ItemSupplierLinkService {
         if (body.supplierSku() != null) {
             sp.setSupplierSku(blankToNull(body.supplierSku()));
         }
+        boolean defaultCostChanged = body.defaultCostPrice() != null
+                && (sp.getDefaultCostPrice() == null
+                        || sp.getDefaultCostPrice().compareTo(body.defaultCostPrice()) != 0);
         if (body.defaultCostPrice() != null) {
             sp.setDefaultCostPrice(body.defaultCostPrice());
         }
@@ -312,6 +328,10 @@ public class ItemSupplierLinkService {
         supplierProductRepository.save(sp);
         Supplier supplier = supplierRepository.findByIdAndBusinessIdAndDeletedAtIsNull(sp.getSupplierId(), businessId)
                 .orElse(null);
+        if (defaultCostChanged) {
+            supplyCostDefaultsService.recordSupplierDefaultPrice(
+                    businessId, itemId, sp.getSupplierId(), body.defaultCostPrice());
+        }
         return toLinkResponse(sp, supplier);
     }
 

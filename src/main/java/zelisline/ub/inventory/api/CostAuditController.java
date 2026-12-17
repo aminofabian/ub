@@ -18,6 +18,8 @@ import lombok.RequiredArgsConstructor;
 import zelisline.ub.inventory.api.dto.AdjustItemCostRequest;
 import zelisline.ub.inventory.api.dto.CostIssueRowResponse;
 import zelisline.ub.inventory.api.dto.CostIssuesResponse;
+import zelisline.ub.inventory.api.dto.StockCostSyncRequest;
+import zelisline.ub.inventory.api.dto.StockCostSyncResponse;
 import zelisline.ub.inventory.application.CostAuditService;
 import zelisline.ub.platform.security.CurrentTenantUser;
 import zelisline.ub.platform.security.TenantPrincipal;
@@ -67,5 +69,44 @@ public class CostAuditController {
         TenantPrincipal principal = CurrentTenantUser.requireHuman(request);
         String businessId = TenantRequestIds.resolveBusinessId(request);
         return costAuditService.adjustCost(businessId, itemId, body, principal.userId());
+    }
+
+    /**
+     * Shows what a bulk sync of on-hand batch costs to the current buying prices would change,
+     * without writing anything.
+     */
+    @PostMapping("/sync-costs/preview")
+    @PreAuthorize("hasPermission(null, 'pricing.cost_price.set')")
+    public StockCostSyncResponse previewSyncCosts(
+            @Valid @RequestBody StockCostSyncRequest body,
+            HttpServletRequest request
+    ) {
+        TenantPrincipal principal = CurrentTenantUser.requireHuman(request);
+        String businessId = TenantRequestIds.resolveBusinessId(request);
+        String branchId = effectiveSyncBranch(principal, businessId, body.branchId());
+        return costAuditService.previewStockCostSync(businessId, body.itemIds(), branchId);
+    }
+
+    /** Recosts active on-hand batches for the selected items to each item's buying price. */
+    @PostMapping("/sync-costs")
+    @PreAuthorize("hasPermission(null, 'pricing.cost_price.set')")
+    public StockCostSyncResponse syncCosts(
+            @Valid @RequestBody StockCostSyncRequest body,
+            HttpServletRequest request
+    ) {
+        TenantPrincipal principal = CurrentTenantUser.requireHuman(request);
+        String businessId = TenantRequestIds.resolveBusinessId(request);
+        String branchId = effectiveSyncBranch(principal, businessId, body.branchId());
+        return costAuditService.syncStockCosts(
+                businessId, principal.userId(), body.itemIds(), branchId);
+    }
+
+    private String effectiveSyncBranch(
+            TenantPrincipal principal, String businessId, String requestedBranchId) {
+        if (!branchResolutionService.isBranchLockedRole(principal.roleId())) {
+            return requestedBranchId;
+        }
+        return branchResolutionService.resolveBranchForReport(
+                businessId, principal.roleId(), principal.branchId(), requestedBranchId);
     }
 }

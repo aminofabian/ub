@@ -1,71 +1,109 @@
 package zelisline.ub.catalog.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.util.List;
+import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+import zelisline.ub.catalog.domain.Category;
+import zelisline.ub.catalog.repository.CategoryRepository;
+import zelisline.ub.catalog.repository.ItemRepository;
 
 class SkuGenerationServiceTest {
 
+    private static final String BUSINESS = "business-1";
+
+    private final CategoryRepository categoryRepository = mock(CategoryRepository.class);
+    private final ItemRepository itemRepository = mock(ItemRepository.class);
+    private final SkuGenerationService service = new SkuGenerationService(categoryRepository, itemRepository);
+
     @Test
-    void abbreviateCategory_knownValues() {
-        assertThat(SkuGenerationService.abbreviateCategory("Fresh Milk")).isEqualTo("FML");
-        assertThat(SkuGenerationService.abbreviateCategory("Long Life Milk")).isEqualTo("UHT");
-        assertThat(SkuGenerationService.abbreviateCategory("Body Lotion")).isEqualTo("LOT");
-        assertThat(SkuGenerationService.abbreviateCategory("Bar Soap")).isEqualTo("BSO");
-        assertThat(SkuGenerationService.abbreviateCategory("Washing Powder")).isEqualTo("WPO");
-        assertThat(SkuGenerationService.abbreviateCategory("Margarine")).isEqualTo("MAR");
-        assertThat(SkuGenerationService.abbreviateCategory("Tomato Sauce")).isEqualTo("TSA");
-        assertThat(SkuGenerationService.abbreviateCategory("Biscuits")).isEqualTo("BIS");
+    void slugToCategoryPrefix_matchesTheExistingCategoryPrefixRules() {
+        assertThat(SkuGenerationService.slugToCategoryPrefix("cakes")).isEqualTo("CAKES");
+        assertThat(SkuGenerationService.slugToCategoryPrefix("beverages")).isEqualTo("BEVERA");
+        assertThat(SkuGenerationService.slugToCategoryPrefix("fresh-milk")).isEqualTo("FRESHM");
+        assertThat(SkuGenerationService.slugToCategoryPrefix("ab")).isEqualTo("CATAB");
+        assertThat(SkuGenerationService.slugToCategoryPrefix("!!!")).isEqualTo("CAT");
+        assertThat(SkuGenerationService.slugToCategoryPrefix("")).isEqualTo("SKU");
+        assertThat(SkuGenerationService.slugToCategoryPrefix(null)).isEqualTo("SKU");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1, 0001", "42, 0042", "9999, 9999", "10000, 10000", "123456, 123456"})
+    void formatSequence_padsToFourDigitsAndGrowsPastThem(long sequence, String expected) {
+        assertThat(SkuGenerationService.formatSequence(sequence)).isEqualTo(expected);
     }
 
     @Test
-    void abbreviateCategory_fallbackForUnknown() {
-        assertThat(SkuGenerationService.abbreviateCategory("Energy Drink")).isEqualTo("EDR");
-        assertThat(SkuGenerationService.abbreviateCategory("Shampoo")).isEqualTo("SHA");
+    void peekWithoutAnyExistingSkuStartsAt0001() {
+        when(categoryRepository.findByIdAndBusinessId("cat-1", BUSINESS))
+                .thenReturn(Optional.of(category("cakes")));
+        when(itemRepository.findSkusByBusinessIdAll(BUSINESS)).thenReturn(List.of());
+
+        assertThat(service.peekNextSku(BUSINESS, "cat-1")).isEqualTo("CAKES-0001");
     }
 
     @Test
-    void abbreviateBrand_knownValues() {
-        assertThat(SkuGenerationService.abbreviateBrand("Brookside")).isEqualTo("BRK");
-        assertThat(SkuGenerationService.abbreviateBrand("KCC")).isEqualTo("KCC");
-        assertThat(SkuGenerationService.abbreviateBrand("Fresha")).isEqualTo("FSH");
-        assertThat(SkuGenerationService.abbreviateBrand("Amara")).isEqualTo("AMA");
-        assertThat(SkuGenerationService.abbreviateBrand("Omo")).isEqualTo("OMO");
-        assertThat(SkuGenerationService.abbreviateBrand("Blue Band")).isEqualTo("BLB");
-        assertThat(SkuGenerationService.abbreviateBrand("Dairyland")).isEqualTo("DLL");
+    void nextSkuContinuesAfterTheHighestNumberForThatPrefixOnly() {
+        when(categoryRepository.findByIdAndBusinessId("cat-1", BUSINESS))
+                .thenReturn(Optional.of(category("cakes")));
+        when(itemRepository.findSkusByBusinessIdAll(BUSINESS)).thenReturn(List.of(
+                "CAKES-0001", "CAKES-0007", "CAKES-0003", "CAKES-0007-OLD", "CAKES-ABCD",
+                "SKU-0042", "BEVERA-0009", "cakes-0008"));
+
+        assertThat(service.peekNextSku(BUSINESS, "cat-1")).isEqualTo("CAKES-0008");
     }
 
     @Test
-    void abbreviateBrand_fallbackForUnknown() {
-        assertThat(SkuGenerationService.abbreviateBrand("Nescafe")).isEqualTo("NES");
-        assertThat(SkuGenerationService.abbreviateBrand("CocaCola")).isEqualTo("COC");
+    void nextSkuGrowsToFiveDigitsAfter9999() {
+        when(categoryRepository.findByIdAndBusinessId("cat-1", BUSINESS))
+                .thenReturn(Optional.of(category("cakes")));
+        when(itemRepository.findSkusByBusinessIdAll(BUSINESS)).thenReturn(List.of("CAKES-9999"));
+
+        assertThat(service.peekNextSku(BUSINESS, "cat-1")).isEqualTo("CAKES-10000");
     }
 
     @Test
-    void abbreviateVariant_knownValues() {
-        assertThat(SkuGenerationService.abbreviateVariant("Full Cream")).isEqualTo("FC");
-        assertThat(SkuGenerationService.abbreviateVariant("Low Fat")).isEqualTo("LF");
-        assertThat(SkuGenerationService.abbreviateVariant("Long Life")).isEqualTo("UHT");
-        assertThat(SkuGenerationService.abbreviateVariant("Chocolate")).isEqualTo("CHO");
-        assertThat(SkuGenerationService.abbreviateVariant("Vanilla")).isEqualTo("VAN");
+    void differentCategoryPrefixesHaveTheirOwnSeries() {
+        when(categoryRepository.findByIdAndBusinessId("cat-cakes", BUSINESS))
+                .thenReturn(Optional.of(category("cakes")));
+        when(categoryRepository.findByIdAndBusinessId("cat-beverages", BUSINESS))
+                .thenReturn(Optional.of(category("beverages")));
+        when(itemRepository.findSkusByBusinessIdAll(BUSINESS)).thenReturn(List.of("CAKES-0001", "CAKES-0002"));
+
+        assertThat(service.peekNextSku(BUSINESS, "cat-beverages")).isEqualTo("BEVERA-0001");
     }
 
     @Test
-    void normalizeSize_commonPatterns() {
-        assertThat(SkuGenerationService.normalizeSize("250ml")).isEqualTo("250");
-        assertThat(SkuGenerationService.normalizeSize("500ml")).isEqualTo("500");
-        assertThat(SkuGenerationService.normalizeSize("1L")).isEqualTo("1L");
-        assertThat(SkuGenerationService.normalizeSize("2L")).isEqualTo("2L");
-        assertThat(SkuGenerationService.normalizeSize("250g")).isEqualTo("250");
-        assertThat(SkuGenerationService.normalizeSize("1kg")).isEqualTo("1KG");
-        assertThat(SkuGenerationService.normalizeSize("500 ml")).isEqualTo("500");
-        assertThat(SkuGenerationService.normalizeSize("1.5L")).isEqualTo("1.5L");
+    void itemsWithoutACategoryUseTheSkuPrefix() {
+        when(itemRepository.findSkusByBusinessIdAll(BUSINESS)).thenReturn(List.of());
+
+        assertThat(service.peekNextSku(BUSINESS, null)).isEqualTo("SKU-0001");
+        verify(categoryRepository, never()).findByIdAndBusinessId(null, BUSINESS);
     }
 
     @Test
-    void normalizeSize_invalidReturnsNull() {
-        assertThat(SkuGenerationService.normalizeSize("")).isNull();
-        assertThat(SkuGenerationService.normalizeSize(null)).isNull();
-        assertThat(SkuGenerationService.normalizeSize("large")).isNull();
+    void allocateSkipsASkuThatBecameTakenAfterPeeking() {
+        when(categoryRepository.findByIdAndBusinessId("cat-1", BUSINESS))
+                .thenReturn(Optional.of(category("cakes")));
+        when(itemRepository.findSkusByBusinessIdAll(BUSINESS)).thenReturn(List.of("CAKES-0007"));
+        when(itemRepository.existsByBusinessIdAndSku(BUSINESS, "CAKES-0008")).thenReturn(true);
+        when(itemRepository.existsByBusinessIdAndSku(BUSINESS, "CAKES-0009")).thenReturn(false);
+
+        assertThat(service.allocateSku(BUSINESS, "cat-1")).isEqualTo("CAKES-0009");
+    }
+
+    private static Category category(String slug) {
+        Category category = new Category();
+        category.setSlug(slug);
+        return category;
     }
 }

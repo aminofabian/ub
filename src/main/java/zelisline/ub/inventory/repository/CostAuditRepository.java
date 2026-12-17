@@ -14,10 +14,10 @@ import zelisline.ub.catalog.domain.Item;
  * cost is missing/zero, at or above the sell price (would sell at a loss), leaves a very
  * thin margin, or shows an exaggerated (high) margin — often an understated cost.
  *
- * <p>Effective cost = weighted-average of active on-hand batch unit costs (what drives COGS),
- * falling back to {@code items.buying_price}. Effective sell price = open branch selling price
- * → open business-wide selling price → {@code items.bundle_price} (matches
- * {@code PricingService#getCurrentOpenSellingPrice}).</p>
+ * <p>Effective cost = the catalog buying price — the latest supplier-linked buying price — falling
+ * back to the weighted average of active on-hand batch unit costs. {@code batchWac} remains the
+ * actual COGS reference. Effective sell price = open branch selling price → open business-wide
+ * selling price → {@code items.bundle_price} (matches {@code PricingService#getCurrentOpenSellingPrice}).</p>
  */
 public interface CostAuditRepository extends Repository<Item, String> {
 
@@ -67,7 +67,8 @@ public interface CostAuditRepository extends Repository<Item, String> {
                     coalesce(agg.active_qty, 0)   as activeQty,
                     coalesce(agg.batch_count, 0)  as activeBatchCount,
                     agg.wac                        as batchWac,
-                    coalesce(agg.wac, i.buying_price) as effectiveCost,
+                    case when i.buying_price is not null and i.buying_price > 0
+                         then i.buying_price else agg.wac end as effectiveCost,
                     coalesce(
                       (select sp.price from selling_prices sp
                         where sp.business_id = i.business_id and sp.item_id = i.id

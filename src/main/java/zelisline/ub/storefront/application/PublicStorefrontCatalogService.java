@@ -486,7 +486,7 @@ public class PublicStorefrontCatalogService {
         return items.stream()
                 .map(i -> {
                     BigDecimal latestBuying = buyingPrices.get(i.getId());
-                    BigDecimal fallbackBuying = latestBuying != null ? latestBuying : i.getBuyingPrice();
+                    BigDecimal fallbackBuying = i.getBuyingPrice() != null ? i.getBuyingPrice() : latestBuying;
                     ResolvedPriceResponse resolved = resolvedPrices.get(i.getId());
                     return new PublicCatalogItemCardResponse(
                             i.getId(),

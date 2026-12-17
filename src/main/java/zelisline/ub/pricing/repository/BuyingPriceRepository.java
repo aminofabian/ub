@@ -18,7 +18,7 @@ public interface BuyingPriceRepository extends JpaRepository<BuyingPrice, String
              where bp.businessId = :businessId
                and bp.itemId = :itemId
                and (:supplierId is null or bp.supplierId = :supplierId)
-             order by bp.effectiveFrom desc, bp.id desc
+             order by bp.createdAt desc, bp.id desc
             """)
     List<BuyingPrice> findLatestRows(
             @Param("businessId") String businessId,
@@ -44,7 +44,7 @@ public interface BuyingPriceRepository extends JpaRepository<BuyingPrice, String
             select bp from BuyingPrice bp
              where bp.businessId = :businessId
                and bp.itemId in :itemIds
-             order by bp.itemId asc, bp.effectiveFrom desc, bp.id desc
+             order by bp.itemId asc, bp.createdAt desc, bp.id desc
             """)
     List<BuyingPrice> findForItems(
             @Param("businessId") String businessId,

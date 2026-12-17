@@ -68,6 +68,13 @@ public class CsvImportApplicationService {
     private static final int MAX_VARIANT_NAME_CHARS = 255;
     /** Matches {@code CreateItemRequest.sku} / {@code items.sku} VARCHAR(191). */
     private static final int MAX_SKU_LENGTH = 191;
+    private static final int MAX_BARCODE_LENGTH = 191;
+    private static final int MAX_ITEM_NAME_CHARS = 500;
+    private static final int MAX_CATEGORY_NAME_CHARS = 500;
+    private static final int MAX_BRAND_CHARS = 255;
+    private static final int MAX_SIZE_CHARS = 50;
+    private static final int MAX_UNIT_TYPE_CHARS = 16;
+    private static final int MAX_IMAGE_URL_CHARS = 2048;
     private static final BigDecimal QTY_EPS = new BigDecimal("0.00005");
     private static final BigDecimal MIN_UNIT_COST = new BigDecimal("0.0001");
     /** Matches {@code items.buying_price} / common money columns {@code DECIMAL(14,2)}. */
@@ -259,8 +266,12 @@ public class CsvImportApplicationService {
             String itemTypeId = itemTypeIdByKey.get(itemTypeKey(c));
             String barcodeRaw = col(c, "barcode").trim();
             String barcode = ItemCatalogService.normalizeBarcode(barcodeRaw);
-            String unitType = unitType(c);
-            String unitTypeOrNull = unitType.isEmpty() ? null : unitType;
+            if (barcode != null && barcode.length() > MAX_BARCODE_LENGTH) {
+                barcode = null;
+            }
+            String unitTypeValue = unitType(c);
+            String unitTypeOrNull = unitTypeValue.isEmpty()
+                    || unitTypeValue.length() > MAX_UNIT_TYPE_CHARS ? null : unitTypeValue;
             Boolean stocked = parseNullableTriBool(col(c, "is_stocked"));
             Boolean sellable = parseNullableTriBool(col(c, "is_sellable"));
             BigDecimal reorder = parsePositiveQty(col(c, "reorder_level"));
@@ -268,9 +279,10 @@ public class CsvImportApplicationService {
             // Optional — never fail the row on a bad cost; sanitize into DECIMAL(14,2) or skip.
             BigDecimal buyingPrice = sanitizeMoney14_2(
                     parseMoney(buyingPriceRaw(c)));
-            String brand = blankToNull(col(c, "brand"));
-            String size = blankToNull(col(c, "size"));
-            String categoryId = resolveOrCreateCategoryId(businessId, categoryName(c), categoryIdByNameLower);
+            String brand = clip(blankToNull(col(c, "brand")), MAX_BRAND_CHARS);
+            String size = clip(blankToNull(col(c, "size")), MAX_SIZE_CHARS);
+            String categoryId = resolveOrCreateCategoryId(
+                    businessId, clip(categoryName(c), MAX_CATEGORY_NAME_CHARS), categoryIdByNameLower);
             String aisleId = resolveAisleId(businessId, col(c, "aisle_code").trim());
 
             // Optional supplier: exact code match, then exact name match. Unresolved supplier
@@ -282,7 +294,11 @@ public class CsvImportApplicationService {
                         sr.lineNumber(),
                         "supplier not found: " + supplierValue + " — item imported without a supplier"));
             }
-            String imageKey = imageKeyOrNull(col(c, "image_url"));
+            String imageUrl = col(c, "image_url").trim();
+            if (imageUrl.length() > MAX_IMAGE_URL_CHARS) {
+                imageUrl = "";
+            }
+            String imageKey = imageKeyOrNull(imageUrl);
             BigDecimal sellPrice = sanitizeMoney14_2(
                     parseMoney(sellingPriceRaw(c)));
             BigDecimal onHand = parsePositiveQty(firstPresent(
@@ -709,6 +725,10 @@ public class CsvImportApplicationService {
                         line,
                         "name must be a human-readable product name, not a UUID"));
             }
+            if (name.length() > MAX_ITEM_NAME_CHARS) {
+                errors.add(new CsvImportLineError(
+                        line, "name is too long (max " + MAX_ITEM_NAME_CHARS + " characters)"));
+            }
             // variant_name is written into Item.variant_name (VARCHAR(255)) when grouping is on;
             // bound it here so an over-long label is a clean per-line error, not a late DB flush
             // failure that aborts the whole import.
@@ -720,6 +740,30 @@ public class CsvImportApplicationService {
             String rawType = firstPresent(c, "item_type_key", "item_type").trim();
             if (!rawType.isEmpty() && catalogTaxonomyService.canonicalItemTypeKey(rawType).isEmpty()) {
                 errors.add(new CsvImportLineError(line, "invalid item_type_key: " + rawType));
+            }
+            String unitTypeValue = unitType(c);
+            if (unitTypeValue.length() > MAX_UNIT_TYPE_CHARS) {
+                warnings.add(new CsvImportLineError(
+                        line, "unit_type \"" + unitTypeValue + "\" is longer than "
+                                + MAX_UNIT_TYPE_CHARS + " characters and was ignored"));
+            }
+            String brandValue = blankToNull(col(c, "brand"));
+            if (brandValue != null && brandValue.length() > MAX_BRAND_CHARS) {
+                warnings.add(new CsvImportLineError(
+                        line, "brand is longer than " + MAX_BRAND_CHARS
+                                + " characters and was shortened"));
+            }
+            String sizeValue = blankToNull(col(c, "size"));
+            if (sizeValue != null && sizeValue.length() > MAX_SIZE_CHARS) {
+                warnings.add(new CsvImportLineError(
+                        line, "size is longer than " + MAX_SIZE_CHARS
+                                + " characters and was shortened"));
+            }
+            String categoryNameValue = categoryName(c);
+            if (categoryNameValue.length() > MAX_CATEGORY_NAME_CHARS) {
+                warnings.add(new CsvImportLineError(
+                        line, "category_name is longer than " + MAX_CATEGORY_NAME_CHARS
+                                + " characters and was shortened"));
             }
             if (!sku.isEmpty()) {
                 String skuKey = sku.toLowerCase(Locale.ROOT);
@@ -738,6 +782,11 @@ public class CsvImportApplicationService {
             if (!rawBarcode.isEmpty() && barcode == null) {
                 warnings.add(new CsvImportLineError(
                         line, "barcode \"" + rawBarcode + "\" ignored: a barcode is 4+ digits"));
+            }
+            if (barcode != null && barcode.length() > MAX_BARCODE_LENGTH) {
+                warnings.add(new CsvImportLineError(
+                        line, "barcode is longer than " + MAX_BARCODE_LENGTH + " digits and was ignored"));
+                barcode = null;
             }
             if (barcode != null) {
                 if (!seenBarcode.add(barcode) && action != ExistingItemAction.NEW_SKU) {
@@ -795,6 +844,12 @@ public class CsvImportApplicationService {
             if (!aisleCode.isEmpty()
                     && aisleRepository.findByBusinessIdAndCode(businessId, aisleCode).isEmpty()) {
                 errors.add(new CsvImportLineError(line, "unknown aisle_code: " + aisleCode));
+            }
+            String imageUrlRaw = col(c, "image_url").trim();
+            if (imageUrlRaw.length() > MAX_IMAGE_URL_CHARS) {
+                warnings.add(new CsvImportLineError(
+                        line, "image_url is longer than " + MAX_IMAGE_URL_CHARS
+                                + " characters and was ignored"));
             }
         }
         return errors;
@@ -1118,6 +1173,15 @@ public class CsvImportApplicationService {
             return null;
         }
         return raw.trim();
+    }
+
+    /** Fits an optional text cell to its database column instead of aborting the import. */
+    private static String clip(String raw, int maxChars) {
+        if (raw == null) {
+            return null;
+        }
+        String value = raw.trim();
+        return value.length() <= maxChars ? value : value.substring(0, maxChars).trim();
     }
 
     private static Boolean parseNullableTriBool(String raw) {

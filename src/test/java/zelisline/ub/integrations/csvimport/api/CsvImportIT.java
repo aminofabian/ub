@@ -979,6 +979,35 @@ class CsvImportIT {
         assertThat(item.getSku()).hasSize(191);
     }
 
+    @Test
+    void itemsCommit_overlongOptionalTextIsSanitizedInsteadOfFailingTheDatabaseInsert() throws Exception {
+        String longUnit = "BOX".repeat(6);
+        String longBrand = "B".repeat(300);
+        String longSize = "S".repeat(60);
+        String longUrl = "https://example.com/" + "i".repeat(2050);
+        String csv = "sku,name,item_type_key,unit_type,brand,size,image_url\n"
+                + "LIMITS-1,Limits Item,standard," + longUnit + "," + longBrand + ","
+                + longSize + "," + longUrl + "\n";
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "items.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8));
+        mockMvc.perform(multipart("/api/v1/integrations/imports/items")
+                        .file(file)
+                        .param("dryRun", "false")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, user.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE)
+                        .contentType(MULTIPART_FORM_DATA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.errors.length()").value(0))
+                .andExpect(jsonPath("$.rowsCommitted").value(1));
+
+        Item item = itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "LIMITS-1").orElseThrow();
+        assertThat(item.getUnitType()).isEqualTo("each");
+        assertThat(item.getBrand()).hasSize(255);
+        assertThat(item.getSize()).hasSize(50);
+        assertThat(item.getImageKey()).isNull();
+    }
+
     private void uploadItems(String csv, boolean dryRun) throws Exception {
         MockMultipartFile file = new MockMultipartFile(
                 "file",

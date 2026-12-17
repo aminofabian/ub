@@ -160,7 +160,11 @@ public final class CsvImportReader {
         }
         // Strip UTF-8 BOM (U+FEFF) — Excel often prefixes the first header cell.
         String cleaned = raw.replace("﻿", "").trim();
-        return cleaned.toLowerCase(Locale.ROOT).replace(' ', '_');
+        // Excel exports are hand-edited: "Selling _Price ", "Selling Price" and
+        // "selling__price" should all mean the same column. Collapse every run of
+        // punctuation/whitespace to one underscore and trim the edges.
+        String lower = cleaned.toLowerCase(Locale.ROOT);
+        return lower.replaceAll("[^a-z0-9]+", "_").replaceAll("^_+|_+$", "");
     }
 
     private static String blankToEmpty(String v) {

@@ -38,6 +38,7 @@ import zelisline.ub.identity.repository.PermissionRepository;
 import zelisline.ub.identity.repository.RolePermissionRepository;
 import zelisline.ub.identity.repository.RoleRepository;
 import zelisline.ub.identity.repository.UserRepository;
+import zelisline.ub.integrations.csvimport.application.CsvImportApplicationService;
 import zelisline.ub.integrations.csvimport.application.ImportJobRunner;
 import zelisline.ub.integrations.csvimport.domain.ImportJob;
 import zelisline.ub.integrations.csvimport.repository.ImportJobRepository;
@@ -90,6 +91,8 @@ class CsvImportJobIT {
     private ImportJobRepository importJobRepository;
     @Autowired
     private ImportJobRunner importJobRunner;
+    @Autowired
+    private CsvImportApplicationService csvImportApplicationService;
 
     @MockitoBean
     @SuppressWarnings("unused")
@@ -196,6 +199,47 @@ class CsvImportJobIT {
                 });
 
         assertThat(itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "JOB-SKU-1")).isPresent();
+    }
+
+    @Test
+    void asyncItemsReplaceJob_updatesExistingItem() throws Exception {
+        byte[] seedCsv = "sku,name,item_type_key\nJOB-REPL-1,Old Name,standard\n"
+                .getBytes(StandardCharsets.UTF_8);
+        csvImportApplicationService.commitItems(TENANT, seedCsv, user.getId());
+
+        String csv = """
+                sku,name,item_type_key
+                JOB-REPL-1,New Name,standard
+                """;
+        MockMultipartFile file = new MockMultipartFile(
+                "file",
+                "items.csv",
+                "text/csv",
+                csv.getBytes(StandardCharsets.UTF_8));
+
+        MvcResult accepted = mockMvc.perform(multipart("/api/v1/integrations/imports/jobs/items")
+                        .file(file)
+                        .param("dryRun", "false")
+                        .param("onExisting", "replace")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, user.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE)
+                        .contentType(MULTIPART_FORM_DATA))
+                .andExpect(status().isAccepted())
+                .andReturn();
+
+        String jobId = objectMapper.readTree(accepted.getResponse().getContentAsString()).get("jobId").asText();
+        ImportJob job = importJobRepository.findById(jobId).orElseThrow();
+        assertThat(job.getOnExisting()).isEqualTo(
+                zelisline.ub.integrations.csvimport.domain.ExistingItemAction.REPLACE);
+
+        importJobRunner.processNext();
+
+        ImportJob done = importJobRepository.findById(jobId).orElseThrow();
+        assertThat(done.getStatus()).isEqualTo(ImportJob.Status.completed);
+        assertThat(done.getRowsCommitted()).isEqualTo(1);
+        assertThat(itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "JOB-REPL-1")
+                .orElseThrow().getName()).isEqualTo("New Name");
     }
 
     private static Permission perm(String id, String key, String desc) {

@@ -53,6 +53,15 @@ public class ImportJob {
     @Column(name = "dry_run", nullable = false)
     private boolean dryRun;
 
+    /** Item import policy for a SKU that is already in the catalog. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "on_existing", nullable = false, length = 32)
+    private ExistingItemAction onExisting = ExistingItemAction.FAIL;
+
+    /** Items CSV: fold rows sharing name + category into one parent/variant family. */
+    @Column(name = "group_by_name", nullable = false)
+    private boolean groupByName;
+
     @Column(name = "actor_user_id", nullable = false, length = 36)
     private String actorUserId;
 

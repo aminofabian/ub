@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
 
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -28,6 +29,7 @@ import zelisline.ub.integrations.csvimport.application.LegacyBuyingPriceJsonImpo
 import zelisline.ub.integrations.csvimport.application.LegacyProductJsonImportService;
 import zelisline.ub.integrations.csvimport.application.LegacySellingPriceJsonImportService;
 import zelisline.ub.integrations.csvimport.application.LegacySupplierJsonImportService;
+import zelisline.ub.integrations.csvimport.domain.ExistingItemAction;
 import zelisline.ub.integrations.csvimport.domain.ImportJob;
 import zelisline.ub.integrations.csvimport.support.CsvImportFormats;
 import zelisline.ub.platform.security.CurrentTenantUser;
@@ -96,19 +98,23 @@ public class CsvImportController {
             @RequestPart("file") MultipartFile file,
             @RequestParam(defaultValue = "false") boolean dryRun,
             @RequestParam(defaultValue = "false") boolean groupByName,
+            @RequestParam(defaultValue = "fail") String onExisting,
             HttpServletRequest http
     ) throws IOException {
         String businessId = resolveBusinessId(http);
         byte[] bytes = file.getBytes();
+        ExistingItemAction action = parseOnExisting(onExisting);
         if (dryRun) {
             return ResponseEntity.ok(csvImportApplicationService.dryRunItems(
-                    businessId, bytes, groupByName, zelisline.ub.integrations.csvimport.support.CsvImportProgressSink.NONE));
+                    businessId, bytes, groupByName, action,
+                    zelisline.ub.integrations.csvimport.support.CsvImportProgressSink.NONE));
         }
         CsvImportResponse res = csvImportApplicationService.commitItems(
                 businessId,
                 bytes,
                 CurrentTenantUser.requireHuman(http).userId(),
                 groupByName,
+                action,
                 zelisline.ub.integrations.csvimport.support.CsvImportProgressSink.NONE
         );
         return toCommitResponse(res);
@@ -252,6 +258,8 @@ public class CsvImportController {
     public ResponseEntity<CreateImportJobResponse> enqueueImportItems(
             @RequestPart("file") MultipartFile file,
             @RequestParam(defaultValue = "false") boolean dryRun,
+            @RequestParam(defaultValue = "false") boolean groupByName,
+            @RequestParam(defaultValue = "fail") String onExisting,
             HttpServletRequest http
     ) throws IOException {
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(importJobEnqueueService.enqueue(
@@ -260,7 +268,9 @@ public class CsvImportController {
                 resolveBusinessId(http),
                 CurrentTenantUser.requireHuman(http).userId(),
                 file.getOriginalFilename(),
-                file.getBytes()
+                file.getBytes(),
+                groupByName,
+                parseOnExisting(onExisting)
         ));
     }
 
@@ -277,7 +287,9 @@ public class CsvImportController {
                 resolveBusinessId(http),
                 CurrentTenantUser.requireHuman(http).userId(),
                 file.getOriginalFilename(),
-                file.getBytes()
+                file.getBytes(),
+                false,
+                ExistingItemAction.FAIL
         ));
     }
 
@@ -294,13 +306,25 @@ public class CsvImportController {
                 resolveBusinessId(http),
                 CurrentTenantUser.requireHuman(http).userId(),
                 file.getOriginalFilename(),
-                file.getBytes()
+                file.getBytes(),
+                false,
+                ExistingItemAction.FAIL
         ));
     }
 
     private static String resolveBusinessId(HttpServletRequest http) {
         var principal = CurrentTenantUser.requireHuman(http);
         return TenantRequestIds.requireMatchingTenant(http, principal.businessId());
+    }
+
+    private static ExistingItemAction parseOnExisting(String raw) {
+        try {
+            return ExistingItemAction.fromParam(raw);
+        } catch (IllegalArgumentException ex) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Unknown onExisting value \"" + raw + "\" (use fail, replace, skip or new_sku)");
+        }
     }
 
     private static ResponseEntity<String> csvAttachment(String filename, String body) {

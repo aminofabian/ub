@@ -13,6 +13,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.springframework.http.HttpStatus;
@@ -25,6 +26,7 @@ import zelisline.ub.catalog.api.dto.AttachVariantLineRequest;
 import zelisline.ub.catalog.api.dto.CreateCategoryRequest;
 import zelisline.ub.catalog.api.dto.CreateGroupFromItemsRequest;
 import zelisline.ub.catalog.api.dto.CreateItemRequest;
+import zelisline.ub.catalog.api.dto.PatchItemRequest;
 import zelisline.ub.catalog.application.CatalogBootstrapService;
 import zelisline.ub.catalog.application.CatalogTaxonomyService;
 import zelisline.ub.catalog.application.ItemCatalogService;
@@ -38,6 +40,7 @@ import zelisline.ub.catalog.repository.ItemRepository;
 import zelisline.ub.catalog.repository.ItemTypeRepository;
 import zelisline.ub.integrations.csvimport.api.dto.CsvImportLineError;
 import zelisline.ub.integrations.csvimport.api.dto.CsvImportResponse;
+import zelisline.ub.integrations.csvimport.domain.ExistingItemAction;
 import zelisline.ub.integrations.csvimport.support.CsvImportProgressSink;
 import zelisline.ub.integrations.csvimport.support.CsvImportReader;
 import zelisline.ub.integrations.csvimport.support.CsvImportReader.SourceRow;
@@ -63,6 +66,8 @@ public class CsvImportApplicationService {
 
     /** Matches {@code items.variant_name} VARCHAR(255) and the attach-layer @Size(max=255). */
     private static final int MAX_VARIANT_NAME_CHARS = 255;
+    /** Matches {@code CreateItemRequest.sku} / {@code items.sku} VARCHAR(191). */
+    private static final int MAX_SKU_LENGTH = 191;
     private static final BigDecimal QTY_EPS = new BigDecimal("0.00005");
     private static final BigDecimal MIN_UNIT_COST = new BigDecimal("0.0001");
     /** Matches {@code items.buying_price} / common money columns {@code DECIMAL(14,2)}. */
@@ -72,6 +77,13 @@ public class CsvImportApplicationService {
     private static final Pattern UUID_REGEX = Pattern.compile(
             "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
     private static final Pattern MONEY_NOISE = Pattern.compile("[,\\s]|kes|ksh|usd|\\$", Pattern.CASE_INSENSITIVE);
+    /**
+     * A quantity cell may be a display-formatted number ("2,200") or carry the unit
+     * ("2boxes", "1BOX") because Excel rendered a text cell. Take the number at the
+     * front and allow a trailing unit label; the unit itself is kept in unit_type.
+     */
+    private static final Pattern QUANTITY_TEXT = Pattern.compile(
+            "([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+))([a-zA-Z][a-zA-Z.]*)?");
 
     private final CatalogBootstrapService catalogBootstrapService;
     private final CatalogTaxonomyService catalogTaxonomyService;
@@ -88,21 +100,33 @@ public class CsvImportApplicationService {
     private final PricingService pricingService;
 
     public CsvImportResponse dryRunItems(String businessId, byte[] csvBytes) {
-        return dryRunItems(businessId, csvBytes, false, CsvImportProgressSink.NONE);
+        return dryRunItems(businessId, csvBytes, false, ExistingItemAction.FAIL, CsvImportProgressSink.NONE);
     }
 
     public CsvImportResponse dryRunItems(String businessId, byte[] csvBytes, CsvImportProgressSink sink) {
-        return dryRunItems(businessId, csvBytes, false, sink);
+        return dryRunItems(businessId, csvBytes, false, ExistingItemAction.FAIL, sink);
     }
 
     public CsvImportResponse dryRunItems(
             String businessId, byte[] csvBytes, boolean groupByName, CsvImportProgressSink sink) {
+        return dryRunItems(businessId, csvBytes, groupByName, ExistingItemAction.FAIL, sink);
+    }
+
+    public CsvImportResponse dryRunItems(
+            String businessId,
+            byte[] csvBytes,
+            boolean groupByName,
+            ExistingItemAction onExisting,
+            CsvImportProgressSink sink
+    ) {
         CsvImportProgressSink s = sink == null ? CsvImportProgressSink.NONE : sink;
+        ExistingItemAction action = onExisting == null ? ExistingItemAction.FAIL : onExisting;
         catalogBootstrapService.seedDefaultItemTypesIfMissing(businessId);
         List<SourceRow> rows = readCsv(csvBytes);
         s.onRowsParsed(rows.size());
-        List<CsvImportLineError> errors = validateItemRows(businessId, rows);
-        List<CsvImportLineError> warnings = supplierWarnings(businessId, rows);
+        List<CsvImportLineError> warnings = new ArrayList<>();
+        List<CsvImportLineError> errors = validateItemRows(businessId, rows, action, warnings);
+        warnings.addAll(supplierWarnings(businessId, rows));
         warnings.addAll(missingItemTypeWarnings(businessId, rows));
         if (groupByName && errors.isEmpty()) {
             warnings.addAll(groupingPreview(rows));
@@ -148,7 +172,8 @@ public class CsvImportApplicationService {
     }
 
     public CsvImportResponse commitItems(String businessId, byte[] csvBytes, String actorUserId) {
-        return commitItems(businessId, csvBytes, actorUserId, false, CsvImportProgressSink.NONE);
+        return commitItems(
+                businessId, csvBytes, actorUserId, false, ExistingItemAction.FAIL, CsvImportProgressSink.NONE);
     }
 
     public CsvImportResponse commitItems(
@@ -157,7 +182,7 @@ public class CsvImportApplicationService {
             String actorUserId,
             CsvImportProgressSink sink
     ) {
-        return commitItems(businessId, csvBytes, actorUserId, false, sink);
+        return commitItems(businessId, csvBytes, actorUserId, false, ExistingItemAction.FAIL, sink);
     }
 
     /**
@@ -174,11 +199,34 @@ public class CsvImportApplicationService {
             boolean groupByName,
             CsvImportProgressSink sink
     ) {
+        return commitItems(businessId, csvBytes, actorUserId, groupByName, ExistingItemAction.FAIL, sink);
+    }
+
+    /**
+     * @param groupByName when true, rows sharing (category_name + name) are folded into a single
+     *        parent + variant family once the bucket has at least two <em>distinct</em> non-blank
+     *        {@code variant_name} values. Rows that are price-only duplicates (same variant name)
+     *        or lack a variant name stay standalone.
+     * @param onExisting what to do when a row's SKU already belongs to a live item. REPLACE
+     *        updates non-blank fields from the row, SKIP leaves the item alone, NEW_SKU creates
+     *        another item with a suffixed SKU and FAIL keeps the historical validation error.
+     */
+    @Transactional
+    public CsvImportResponse commitItems(
+            String businessId,
+            byte[] csvBytes,
+            String actorUserId,
+            boolean groupByName,
+            ExistingItemAction onExisting,
+            CsvImportProgressSink sink
+    ) {
         CsvImportProgressSink s = sink == null ? CsvImportProgressSink.NONE : sink;
+        ExistingItemAction action = onExisting == null ? ExistingItemAction.FAIL : onExisting;
         catalogBootstrapService.seedDefaultItemTypesIfMissing(businessId);
         List<SourceRow> rows = readCsv(csvBytes);
         s.onRowsParsed(rows.size());
-        List<CsvImportLineError> errors = validateItemRows(businessId, rows);
+        List<CsvImportLineError> warnings = new ArrayList<>();
+        List<CsvImportLineError> errors = validateItemRows(businessId, rows, action, warnings);
         if (!errors.isEmpty()) {
             return new CsvImportResponse(false, rows.size(), errors, null);
         }
@@ -196,7 +244,9 @@ public class CsvImportApplicationService {
             }
         }
         int n = 0;
-        List<CsvImportLineError> warnings = new ArrayList<>();
+        int processed = 0;
+        Set<String> handledSkus = new HashSet<>();
+        Set<String> handledBarcodes = new HashSet<>();
         Map<String, String> itemTypeIdByKey = ensureItemTypes(businessId, rows, warnings);
         SupplierIndex suppliers = SupplierIndex.of(businessId, supplierRepository);
         // Family buckets, built only when groupByName is on: key = normalized category|name,
@@ -208,7 +258,7 @@ public class CsvImportApplicationService {
             String name = itemName(c);
             String itemTypeId = itemTypeIdByKey.get(itemTypeKey(c));
             String barcodeRaw = col(c, "barcode").trim();
-            String barcode = barcodeRaw.isEmpty() ? null : barcodeRaw;
+            String barcode = ItemCatalogService.normalizeBarcode(barcodeRaw);
             String unitType = unitType(c);
             String unitTypeOrNull = unitType.isEmpty() ? null : unitType;
             Boolean stocked = parseNullableTriBool(col(c, "is_stocked"));
@@ -217,7 +267,7 @@ public class CsvImportApplicationService {
             BigDecimal minStock = parsePositiveQty(col(c, "min_stock_level"));
             // Optional — never fail the row on a bad cost; sanitize into DECIMAL(14,2) or skip.
             BigDecimal buyingPrice = sanitizeMoney14_2(
-                    parseMoney(firstPresent(c, "buying_price", "buy_price", "cost_price", "unit_cost")));
+                    parseMoney(buyingPriceRaw(c)));
             String brand = blankToNull(col(c, "brand"));
             String size = blankToNull(col(c, "size"));
             String categoryId = resolveOrCreateCategoryId(businessId, categoryName(c), categoryIdByNameLower);
@@ -233,9 +283,120 @@ public class CsvImportApplicationService {
                         "supplier not found: " + supplierValue + " — item imported without a supplier"));
             }
             String imageKey = imageKeyOrNull(col(c, "image_url"));
+            BigDecimal sellPrice = sanitizeMoney14_2(
+                    parseMoney(sellingPriceRaw(c)));
+            BigDecimal onHand = parsePositiveQty(firstPresent(
+                    c, "on_hand", "stock", "quantity", "current_stock", "stock_qty"));
+
+            Optional<Item> existingOpt = sku.isEmpty()
+                    ? Optional.empty()
+                    : itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(businessId, sku);
+            if (existingOpt.isPresent() && action == ExistingItemAction.SKIP) {
+                warnings.add(new CsvImportLineError(
+                        sr.lineNumber(), "skipped — sku already exists: " + sku));
+                processed++;
+                s.onRowCommitted(processed);
+                continue;
+            }
+            if (existingOpt.isPresent() && action == ExistingItemAction.REPLACE) {
+                Item existing = existingOpt.get();
+                BigDecimal beforeStock = existing.getCurrentStock() == null
+                        ? BigDecimal.ZERO : existing.getCurrentStock();
+                // A blank cell in an update row means "leave this field alone"; a filled
+                // cell replaces the current value.
+                String rawType = firstPresent(c, "item_type_key", "item_type").trim();
+                PatchItemRequest patch = new PatchItemRequest(
+                        null, null, barcode, name, null, categoryId, aisleId,
+                        rawType.isEmpty() ? null : itemTypeId, unitTypeOrNull,
+                        null, null, sellable, stocked, null, null, null, null, null,
+                        buyingPrice, null, minStock, reorder, null, null, null,
+                        imageKey, null, null, brand, size, null, null);
+                itemCatalogService.patchItem(businessId, existing.getId(), patch, actorUserId);
+
+                if (supplier != null) {
+                    try {
+                        itemSupplierLinkService.addLink(
+                                businessId,
+                                existing.getId(),
+                                new AddItemSupplierLinkRequest(
+                                        supplier.getId(), null, null, null, null, Boolean.TRUE));
+                    } catch (ResponseStatusException ex) {
+                        warnings.add(new CsvImportLineError(
+                                sr.lineNumber(),
+                                "supplier " + supplier.getName() + " could not be linked: "
+                                        + (ex.getReason() != null ? ex.getReason() : ex.getStatusCode())));
+                    }
+                }
+
+                if (sellPrice != null && sellPrice.compareTo(new BigDecimal("0.01")) >= 0) {
+                    pricingService.setSellingPrice(
+                            businessId,
+                            new PostSellingPriceRequest(existing.getId(), null, sellPrice, priceEffective, "csv import"),
+                            actorUserId
+                    );
+                }
+
+                // Stock is ledger-backed. Only post an opening balance when the item has no
+                // stock yet; otherwise leave the movement history alone and tell the operator.
+                if (onHand != null
+                        && onHand.compareTo(QTY_EPS) > 0
+                        && defaultBranchId != null
+                        && !defaultBranchId.isBlank()) {
+                    if (beforeStock.abs().compareTo(QTY_EPS) <= 0) {
+                        BigDecimal costBasis = buyingPrice != null && buyingPrice.compareTo(MIN_UNIT_COST) >= 0
+                                ? buyingPrice : existing.getBuyingPrice();
+                        inventoryLedgerService.recordOpeningBalance(
+                                businessId,
+                                new PostOpeningBalanceRequest(
+                                        defaultBranchId,
+                                        existing.getId(),
+                                        onHand,
+                                        sanitizeUnitCost14_4(costBasis),
+                                        "csv items import on_hand"),
+                                actorUserId
+                        );
+                    } else if (beforeStock.compareTo(onHand) != 0) {
+                        warnings.add(new CsvImportLineError(
+                                sr.lineNumber(),
+                                "on_hand not changed for existing sku " + sku
+                                        + ": it already has " + beforeStock.stripTrailingZeros().toPlainString()
+                                        + " on hand (file says " + onHand.stripTrailingZeros().toPlainString() + ")"));
+                    }
+                }
+                n++;
+                processed++;
+                s.onRowCommitted(processed);
+                continue;
+            }
+
+            // Creating a row. Under NEW_SKU, collisions are resolved by suffixing the SKU.
+            String createSku = sku;
+            if (!sku.isEmpty()
+                    && (action == ExistingItemAction.NEW_SKU || sku.length() > MAX_SKU_LENGTH)) {
+                String adjusted = allocateUniqueSku(businessId, sku, handledSkus);
+                if (!adjusted.equals(sku)) {
+                    warnings.add(new CsvImportLineError(
+                            sr.lineNumber(),
+                            "sku \"" + sku + "\" is already used or too long — imported as \"" + adjusted + "\""));
+                }
+                createSku = adjusted;
+            } else if (!sku.isEmpty()) {
+                handledSkus.add(sku.toLowerCase(Locale.ROOT));
+            }
+            if (action == ExistingItemAction.NEW_SKU && barcode != null) {
+                if (handledBarcodes.contains(barcode)
+                        || itemRepository.findByBusinessIdAndBarcodeAndDeletedAtIsNull(businessId, barcode).isPresent()) {
+                    warnings.add(new CsvImportLineError(
+                            sr.lineNumber(),
+                            "barcode " + barcode + " is already used — new item imported without a barcode"));
+                    barcode = null;
+                } else {
+                    handledBarcodes.add(barcode);
+                }
+            }
 
             CreateItemRequest req = new CreateItemRequest(
-                    sku,
+                    createSku,
                     barcode,
                     name,
                     null,
@@ -287,8 +448,6 @@ public class CsvImportApplicationService {
                 }
             }
 
-            BigDecimal sellPrice = sanitizeMoney14_2(
-                    parseMoney(firstPresent(c, "selling_price", "sell_price", "shelf_price", "price")));
             if (sellPrice != null && sellPrice.compareTo(new BigDecimal("0.01")) >= 0) {
                 pricingService.setSellingPrice(
                         businessId,
@@ -297,8 +456,6 @@ public class CsvImportApplicationService {
                 );
             }
 
-            BigDecimal onHand = parsePositiveQty(firstPresent(
-                    c, "on_hand", "stock", "quantity", "current_stock", "stock_qty"));
             if (onHand != null
                     && onHand.compareTo(QTY_EPS) > 0
                     && defaultBranchId != null
@@ -319,7 +476,8 @@ public class CsvImportApplicationService {
                 );
             }
             n++;
-            s.onRowCommitted(n);
+            processed++;
+            s.onRowCommitted(processed);
         }
         if (familyBuckets != null) {
             for (FamilyBucket bucket : familyBuckets.values()) {
@@ -517,7 +675,13 @@ public class CsvImportApplicationService {
         return new CsvImportResponse(false, rows.size(), List.of(), n);
     }
 
-    private List<CsvImportLineError> validateItemRows(String businessId, List<SourceRow> rows) {
+    private List<CsvImportLineError> validateItemRows(
+            String businessId,
+            List<SourceRow> rows,
+            ExistingItemAction onExisting,
+            List<CsvImportLineError> warnings
+    ) {
+        ExistingItemAction action = onExisting == null ? ExistingItemAction.FAIL : onExisting;
         List<CsvImportLineError> errors = new ArrayList<>();
         Set<String> seenSku = new HashSet<>();
         Set<String> seenBarcode = new HashSet<>();
@@ -525,6 +689,15 @@ public class CsvImportApplicationService {
             Map<String, String> c = sr.columns();
             int line = sr.lineNumber();
             String sku = col(c, "sku").trim();
+            Optional<Item> skuClash = sku.isEmpty()
+                    ? Optional.empty()
+                    : itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(businessId, sku);
+            // "Skip existing" rows are intentional no-ops. Their other cells must not block
+            // the rows that will be imported.
+            if (action == ExistingItemAction.SKIP && skuClash.isPresent()) {
+                seenSku.add(sku.toLowerCase(Locale.ROOT));
+                continue;
+            }
             String name = itemName(c);
             // SKU is optional: a blank SKU is auto-allocated downstream from the category
             // prefix by ItemCatalogService.createItem. Uniqueness is still enforced below,
@@ -550,22 +723,37 @@ public class CsvImportApplicationService {
             }
             if (!sku.isEmpty()) {
                 String skuKey = sku.toLowerCase(Locale.ROOT);
-                if (!seenSku.add(skuKey)) {
+                if (!seenSku.add(skuKey) && action != ExistingItemAction.NEW_SKU) {
                     errors.add(new CsvImportLineError(line, "duplicate sku in file: " + sku));
                 }
-                if (itemRepository.existsByBusinessIdAndSkuAndDeletedAtIsNull(businessId, sku)) {
+                if (skuClash.isPresent() && action == ExistingItemAction.FAIL) {
                     errors.add(new CsvImportLineError(line, "sku already exists: " + sku));
                 }
             }
-            String barcode = col(c, "barcode").trim();
-            if (!barcode.isEmpty()) {
-                String bcKey = barcode.toLowerCase(Locale.ROOT);
-                if (!seenBarcode.add(bcKey)) {
+            String rawBarcode = col(c, "barcode").trim();
+            // Match ItemCatalogService.normalizeBarcode: only 4+ digit codes are stored, so a
+            // product name accidentally typed into the barcode column is not a duplicate
+            // barcode — the create path would silently store NULL for it anyway.
+            String barcode = ItemCatalogService.normalizeBarcode(rawBarcode);
+            if (!rawBarcode.isEmpty() && barcode == null) {
+                warnings.add(new CsvImportLineError(
+                        line, "barcode \"" + rawBarcode + "\" ignored: a barcode is 4+ digits"));
+            }
+            if (barcode != null) {
+                if (!seenBarcode.add(barcode) && action != ExistingItemAction.NEW_SKU) {
                     errors.add(new CsvImportLineError(line, "duplicate barcode in file: " + barcode));
                 }
                 Optional<Item> clash = itemRepository.findByBusinessIdAndBarcodeAndDeletedAtIsNull(businessId, barcode);
                 if (clash.isPresent()) {
-                    errors.add(new CsvImportLineError(line, "barcode already used by sku " + clash.get().getSku()));
+                    boolean sameItemBeingReplaced = action == ExistingItemAction.REPLACE
+                            && skuClash.isPresent()
+                            && clash.get().getId().equals(skuClash.get().getId());
+                    // NEW_SKU keeps the existing code for its owner and drops it from the new
+                    // item during commit. REPLACE may re-state the item's own barcode.
+                    if (action != ExistingItemAction.NEW_SKU && !sameItemBeingReplaced) {
+                        errors.add(new CsvImportLineError(
+                                line, "barcode already used by sku " + clash.get().getSku()));
+                    }
                 }
             }
             if (parseNullableTriBool(col(c, "is_stocked")) == Boolean.FALSE
@@ -581,8 +769,8 @@ public class CsvImportApplicationService {
                 errors.add(new CsvImportLineError(line, "invalid min_stock_level"));
             }
             BigDecimal sell = sanitizeMoney14_2(
-                    parseMoney(firstPresent(c, "selling_price", "sell_price", "shelf_price", "price")));
-            String sellRaw = firstPresent(c, "selling_price", "sell_price", "shelf_price", "price");
+                    parseMoney(sellingPriceRaw(c)));
+            String sellRaw = sellingPriceRaw(c);
             // Zero (and anything under one cent) means "no shelf price yet". Excel fills
             // selling_price with 0.00 for products that are not priced. The row still imports;
             // commit skips posting a price below 0.01. A negative or unreadable cell is an error.
@@ -590,8 +778,8 @@ public class CsvImportApplicationService {
                 errors.add(new CsvImportLineError(line, "invalid selling_price"));
             }
             BigDecimal buy = sanitizeMoney14_2(
-                    parseMoney(firstPresent(c, "buying_price", "buy_price", "cost_price", "unit_cost")));
-            String buyRaw = firstPresent(c, "buying_price", "buy_price", "cost_price", "unit_cost");
+                    parseMoney(buyingPriceRaw(c)));
+            String buyRaw = buyingPriceRaw(c);
             if (!buyRaw.isEmpty() && buy == null) {
                 // Optional field: warn via line error only when the cell is unparseable garbage.
                 errors.add(new CsvImportLineError(
@@ -900,6 +1088,16 @@ public class CsvImportApplicationService {
         return firstPresent(cols, "category_name", "category");
     }
 
+    /** Selling/shelf price column. Header punctuation is normalized by CsvImportReader. */
+    private static String sellingPriceRaw(Map<String, String> cols) {
+        return firstPresent(cols, "selling_price", "sell_price", "shelf_price", "price");
+    }
+
+    /** Buying/cost price column, including the common Excel abbreviation "B_price". */
+    private static String buyingPriceRaw(Map<String, String> cols) {
+        return firstPresent(cols, "buying_price", "buy_price", "b_price", "cost_price", "unit_cost");
+    }
+
     private static String col(Map<String, String> cols, String key) {
         return cols.getOrDefault(key, "");
     }
@@ -938,12 +1136,20 @@ public class CsvImportApplicationService {
         if (raw == null || raw.isBlank()) {
             return null;
         }
+        // Spreadsheet edits leave stray marks around a price ("`180", "180/-",
+        // "KES 1,200"). Strip the common separators/currency words, then read the
+        // numeric token rather than rejecting the whole cell.
+        String cleaned = MONEY_NOISE.matcher(raw.trim()).replaceAll("");
+        Matcher matcher = QUANTITY_TEXT.matcher(cleaned);
+        if (!matcher.find()) {
+            return null;
+        }
+        String number = matcher.group(1);
+        if (number.startsWith("+")) {
+            number = number.substring(1);
+        }
         try {
-            String cleaned = MONEY_NOISE.matcher(raw.trim()).replaceAll("");
-            if (cleaned.isEmpty()) {
-                return null;
-            }
-            return new BigDecimal(cleaned);
+            return new BigDecimal(number);
         } catch (NumberFormatException e) {
             return null;
         }
@@ -992,31 +1198,64 @@ public class CsvImportApplicationService {
     }
 
     private static BigDecimal parseRequiredQty(String raw) {
+        BigDecimal v = parseQuantityText(raw);
+        if (v == null) {
+            return null;
+        }
+        v = v.setScale(4, RoundingMode.HALF_UP);
+        return v.compareTo(QTY_EPS) > 0 ? v : null;
+    }
+
+    /** Accepts blank → {@code null}; otherwise must be ≥ 0. */
+    private static BigDecimal parsePositiveQty(String raw) {
+        BigDecimal v = parseQuantityText(raw);
+        if (v == null || v.compareTo(BigDecimal.ZERO) < 0) {
+            return null;
+        }
+        return v.setScale(4, RoundingMode.HALF_UP);
+    }
+
+    /**
+     * Reads the numeric part of a quantity cell. Excel's "2,200" number format and
+     * text cells such as "2boxes" / "1BOX" are both accepted. Returns null for blank
+     * or anything that does not start with a number.
+     */
+    private static BigDecimal parseQuantityText(String raw) {
         if (raw == null || raw.isBlank()) {
             return null;
         }
+        String cleaned = raw.trim().replace(",", "").replaceAll("\\s+", "");
+        Matcher m = QUANTITY_TEXT.matcher(cleaned);
+        if (!m.matches()) {
+            return null;
+        }
         try {
-            BigDecimal v = new BigDecimal(raw.trim()).setScale(4, RoundingMode.HALF_UP);
-            return v.compareTo(QTY_EPS) > 0 ? v : null;
+            return new BigDecimal(m.group(1));
         } catch (NumberFormatException e) {
             return null;
         }
     }
 
-    /** Accepts blank → {@code null}; otherwise must be ≥ 0. */
-    private static BigDecimal parsePositiveQty(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
+    /**
+     * Returns {@code desired} when it is free, otherwise the first "base-2", "base-3" …
+     * candidate that fits in the 191-character SKU column and is not used by any item
+     * (including soft-deleted tombstones, which still occupy the unique index).
+     */
+    private String allocateUniqueSku(String businessId, String desired, Set<String> usedThisRun) {
+        String base = desired.length() > MAX_SKU_LENGTH
+                ? desired.substring(0, MAX_SKU_LENGTH)
+                : desired;
+        String candidate = base;
+        int suffix = 2;
+        while (usedThisRun.contains(candidate.toLowerCase(Locale.ROOT))
+                || itemRepository.existsByBusinessIdAndSku(businessId, candidate)) {
+            String suffixText = "-" + suffix++;
+            int keep = Math.max(1, MAX_SKU_LENGTH - suffixText.length());
+            String head = base.length() > keep ? base.substring(0, keep) : base;
+            candidate = head + suffixText;
         }
-        try {
-            BigDecimal v = new BigDecimal(raw.trim()).setScale(4, RoundingMode.HALF_UP);
-            if (v.compareTo(BigDecimal.ZERO) < 0) {
-                return null;
-            }
-            return v;
-        } catch (NumberFormatException e) {
-            return null;
-        }
+        usedThisRun.add(candidate.toLowerCase(Locale.ROOT));
+        return candidate;
     }
 
     private static boolean isUuid(String value) {

@@ -103,12 +103,14 @@ public class ImportJobRunner {
 
     private void runItems(ImportJob job, byte[] bytes, CsvImportProgressSink sink) {
         if (job.isDryRun()) {
-            CsvImportResponse res = csvImportApplicationService.dryRunItems(job.getBusinessId(), bytes, sink);
+            CsvImportResponse res = csvImportApplicationService.dryRunItems(
+                    job.getBusinessId(), bytes, job.isGroupByName(), job.getOnExisting(), sink);
             progressWriter.finalizeDryRun(job.getId(), res);
             return;
         }
-        CsvImportResponse res =
-                csvImportApplicationService.commitItems(job.getBusinessId(), bytes, job.getActorUserId(), sink);
+        CsvImportResponse res = csvImportApplicationService.commitItems(
+                job.getBusinessId(), bytes, job.getActorUserId(),
+                job.isGroupByName(), job.getOnExisting(), sink);
         if (!res.errors().isEmpty()) {
             progressWriter.finalizeCommitRejected(job.getId(), res.rowsParsed(), res.errors(), res.warnings());
         } else {

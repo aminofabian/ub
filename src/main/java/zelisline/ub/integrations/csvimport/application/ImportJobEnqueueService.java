@@ -13,6 +13,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import zelisline.ub.integrations.csvimport.api.dto.CreateImportJobResponse;
 import zelisline.ub.integrations.csvimport.api.dto.ImportJobResponse;
+import zelisline.ub.integrations.csvimport.domain.ExistingItemAction;
 import zelisline.ub.integrations.csvimport.domain.ImportJob;
 import zelisline.ub.integrations.csvimport.repository.ImportJobRepository;
 
@@ -31,7 +32,9 @@ public class ImportJobEnqueueService {
             String businessId,
             String actorUserId,
             String originalFilename,
-            byte[] csvBytes
+            byte[] csvBytes,
+            boolean groupByName,
+            ExistingItemAction onExisting
     ) throws IOException {
         String id = UUID.randomUUID().toString();
         String relativePath = payloadStorage.persistPayload(id, csvBytes);
@@ -40,6 +43,8 @@ public class ImportJobEnqueueService {
         j.setBusinessId(businessId);
         j.setKind(kind);
         j.setDryRun(dryRun);
+        j.setGroupByName(groupByName);
+        j.setOnExisting(onExisting == null ? ExistingItemAction.FAIL : onExisting);
         j.setActorUserId(actorUserId);
         j.setOriginalFilename(originalFilename);
         j.setPayloadRelativePath(relativePath);

@@ -49,6 +49,7 @@ import zelisline.ub.platform.media.CloudinaryUploadResult;
 import zelisline.ub.platform.media.MediaStore;
 import zelisline.ub.pricing.domain.BuyingPrice;
 import zelisline.ub.pricing.repository.BuyingPriceRepository;
+import zelisline.ub.pricing.repository.SellingPriceRepository;
 import zelisline.ub.suppliers.domain.Supplier;
 import zelisline.ub.suppliers.domain.SupplierProduct;
 import zelisline.ub.suppliers.repository.SupplierProductRepository;
@@ -98,6 +99,8 @@ class CsvImportIT {
     private SupplierProductRepository supplierProductRepository;
     @Autowired
     private BuyingPriceRepository buyingPriceRepository;
+    @Autowired
+    private SellingPriceRepository sellingPriceRepository;
 
     @MockitoBean
     @SuppressWarnings("unused")
@@ -800,6 +803,180 @@ class CsvImportIT {
                         .contentType(MULTIPART_FORM_DATA))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors.length()", greaterThan(0)));
+    }
+
+    @Test
+    void itemsCommit_readsFormattedQuantitiesMessyPriceHeadersAndIgnoresTextBarcodes() throws Exception {
+        String csv = """
+                sku,name,item_type_key,barcode,unit_type,is_stocked,is_sellable,category_name,Selling _Price ,B_price,on_hand,min_stock_level,reorder_level
+                MESSY-1,Gypsum Screw 3.5*25,standard,Gypsum Screw 3.5*27,box,true,true,Fasteners & Tapes,150,70,"2,200","1,600",0
+                MESSY-2,Steel Nail - 1 inch,standard,Gypsum Screw 3.5*27,box,true,true,Fasteners & Tapes,5,`180,2boxes,0,0
+                """;
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "items.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8));
+
+        mockMvc.perform(multipart("/api/v1/integrations/imports/items")
+                        .file(file)
+                        .param("dryRun", "false")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, user.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE)
+                        .contentType(MULTIPART_FORM_DATA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.errors.length()").value(0))
+                .andExpect(jsonPath("$.rowsCommitted").value(2));
+
+        Item one = itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "MESSY-1").orElseThrow();
+        assertThat(one.getCurrentStock()).isEqualByComparingTo("2200");
+        assertThat(one.getMinStockLevel()).isEqualByComparingTo("1600");
+        assertThat(one.getBuyingPrice()).isEqualByComparingTo("70");
+        assertThat(one.getBarcode()).isNull();
+        var prices = sellingPriceRepository.findOpenEnded(TENANT, one.getId(), null);
+        assertThat(prices).hasSize(1);
+        assertThat(prices.get(0).getPrice()).isEqualByComparingTo("150");
+
+        Item two = itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "MESSY-2").orElseThrow();
+        assertThat(two.getCurrentStock()).isEqualByComparingTo("2");
+        assertThat(two.getBuyingPrice()).isEqualByComparingTo("180");
+        assertThat(two.getBarcode()).isNull();
+    }
+
+    @Test
+    void itemsCommit_onExistingReplaceUpdatesMatchedItemAndLeavesLedgerStockAlone() throws Exception {
+        uploadItems("""
+                sku,name,item_type_key,is_stocked,on_hand,buying_price,selling_price
+                REPL-1,Old Name,standard,true,5,10,20
+                REPL-2,Zero Stock,standard,true,0,10,20
+                """, false);
+        String originalId = itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "REPL-1")
+                .orElseThrow().getId();
+
+        String csv = """
+                sku,name,item_type_key,barcode,brand,size,is_sellable,on_hand,min_stock_level,reorder_level,buying_price,selling_price,category_name
+                REPL-1,New Name,standard,1234567890123,Acme,45A,true,10,2,3,12,30,Test Category
+                REPL-2,Zero Stock Updated,standard,,Acme,45A,true,7,2,3,12,30,Test Category
+                """;
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "items.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8));
+        mockMvc.perform(multipart("/api/v1/integrations/imports/items")
+                        .file(file)
+                        .param("dryRun", "false")
+                        .param("onExisting", "replace")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, user.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE)
+                        .contentType(MULTIPART_FORM_DATA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.errors.length()").value(0))
+                .andExpect(jsonPath("$.rowsCommitted").value(2));
+
+        Item one = itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "REPL-1").orElseThrow();
+        assertThat(one.getId()).isEqualTo(originalId);
+        assertThat(one.getName()).isEqualTo("New Name");
+        assertThat(one.getBarcode()).isEqualTo("1234567890123");
+        assertThat(one.getBuyingPrice()).isEqualByComparingTo("12");
+        assertThat(one.getMinStockLevel()).isEqualByComparingTo("2");
+        assertThat(one.getReorderLevel()).isEqualByComparingTo("3");
+        assertThat(one.getBrand()).isEqualTo("Acme");
+        assertThat(one.getCurrentStock()).isEqualByComparingTo("5");
+        var prices = sellingPriceRepository.findOpenEnded(TENANT, one.getId(), null);
+        assertThat(prices).hasSize(1);
+        assertThat(prices.get(0).getPrice()).isEqualByComparingTo("30");
+
+        Item two = itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "REPL-2").orElseThrow();
+        assertThat(two.getCurrentStock()).isEqualByComparingTo("7");
+    }
+
+    @Test
+    void itemsCommit_onExistingNewSkuSuffixesInsteadOfFailing() throws Exception {
+        uploadItems("""
+                sku,name,item_type_key
+                SUF-1,Original,standard
+                """, false);
+
+        String csv = """
+                sku,name,item_type_key,barcode
+                SUF-1,Second Copy,standard,1234567890
+                SUF-1,Third Copy,standard,1234567890
+                SUF-NEW,Fresh,standard,
+                """;
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "items.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8));
+        mockMvc.perform(multipart("/api/v1/integrations/imports/items")
+                        .file(file)
+                        .param("dryRun", "false")
+                        .param("onExisting", "new_sku")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, user.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE)
+                        .contentType(MULTIPART_FORM_DATA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.errors.length()").value(0))
+                .andExpect(jsonPath("$.rowsCommitted").value(3));
+
+        assertThat(itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "SUF-1")
+                .orElseThrow().getName()).isEqualTo("Original");
+        Item second = itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "SUF-1-2").orElseThrow();
+        Item third = itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "SUF-1-3").orElseThrow();
+        assertThat(second.getName()).isEqualTo("Second Copy");
+        assertThat(third.getName()).isEqualTo("Third Copy");
+        assertThat(second.getBarcode()).isEqualTo("1234567890");
+        assertThat(third.getBarcode()).isNull();
+        assertThat(itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "SUF-NEW")).isPresent();
+    }
+
+    @Test
+    void itemsCommit_onExistingSkipLeavesExistingItemUntouched() throws Exception {
+        uploadItems("""
+                sku,name,item_type_key
+                SKIP-1,Original,standard
+                """, false);
+        String csv = """
+                sku,name,item_type_key
+                SKIP-1,Replacement,standard
+                SKIP-NEW,Fresh,standard
+                """;
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "items.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8));
+        mockMvc.perform(multipart("/api/v1/integrations/imports/items")
+                        .file(file)
+                        .param("dryRun", "false")
+                        .param("onExisting", "skip")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, user.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE)
+                        .contentType(MULTIPART_FORM_DATA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.errors.length()").value(0))
+                .andExpect(jsonPath("$.rowsCommitted").value(1));
+
+        assertThat(itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "SKIP-1")
+                .orElseThrow().getName()).isEqualTo("Original");
+        assertThat(itemRepository.findByBusinessIdAndSkuAndDeletedAtIsNull(TENANT, "SKIP-NEW")).isPresent();
+    }
+
+    @Test
+    void itemsCommit_overlongSkuIsTrimmedToFitTheColumn() throws Exception {
+        String longSku = "L".repeat(200);
+        String csv = "sku,name,item_type_key\n" + longSku + ",Long SKU,standard\n";
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "items.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8));
+        mockMvc.perform(multipart("/api/v1/integrations/imports/items")
+                        .file(file)
+                        .param("dryRun", "false")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, user.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE)
+                        .contentType(MULTIPART_FORM_DATA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.errors.length()").value(0))
+                .andExpect(jsonPath("$.rowsCommitted").value(1));
+
+        Item item = itemRepository.findByBusinessIdAndDeletedAtIsNull(TENANT).stream()
+                .filter(i -> "Long SKU".equals(i.getName()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(item.getSku()).hasSize(191);
     }
 
     private void uploadItems(String csv, boolean dryRun) throws Exception {

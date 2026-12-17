@@ -79,11 +79,21 @@ class SupplyBatchItemSalesHistoryTest {
         when(inventoryBatchRepository.findBySupplyBatchId("batch-1"))
                 .thenReturn(List.of(line));
 
+        Item parent = new Item();
+        parent.setId("parent-1");
+        parent.setBusinessId(businessId);
+        parent.setName("Fresh milk");
+        parent.setSku("MILK-PARENT");
+        when(itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull("parent-1", businessId))
+                .thenReturn(Optional.of(parent));
+
         Item item = new Item();
         item.setId("item-1");
         item.setBusinessId(businessId);
-        item.setName("Fresh milk");
+        item.setName("Fresh milk 500ml");
         item.setSku("MILK-1");
+        item.setVariantOfItemId("parent-1");
+        item.setVariantName("500ml");
         when(itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull("item-1", businessId))
                 .thenReturn(Optional.of(item));
         when(stockMovementRepository.findByBatchIdAndMovementType(eq("inventory-1"), anyString()))
@@ -116,7 +126,9 @@ class SupplyBatchItemSalesHistoryTest {
         assertThat(history.batchNumber()).isEqualTo("SB-700");
         assertThat(history.items()).hasSize(1);
         SupplyBatchItemSalesHistory itemHistory = history.items().getFirst();
-        assertThat(itemHistory.itemName()).isEqualTo("Fresh milk");
+        assertThat(itemHistory.itemName()).isEqualTo("Fresh milk 500ml");
+        assertThat(itemHistory.parentName()).isEqualTo("Fresh milk");
+        assertThat(itemHistory.variantName()).isEqualTo("500ml");
         assertThat(itemHistory.initialQuantity()).isEqualByComparingTo("100");
         assertThat(itemHistory.quantitySold()).isEqualByComparingTo("12");
         assertThat(itemHistory.quantityRemaining()).isEqualByComparingTo("60");

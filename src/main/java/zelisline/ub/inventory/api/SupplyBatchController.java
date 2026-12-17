@@ -24,6 +24,7 @@ import zelisline.ub.inventory.api.dto.PatchSupplyBatchRequest;
 import zelisline.ub.inventory.api.dto.PostSupplyBatchExpenseRequest;
 import zelisline.ub.inventory.api.dto.SupplyBatchDetailResponse;
 import zelisline.ub.inventory.api.dto.SupplyBatchExpenseResponse;
+import zelisline.ub.inventory.api.dto.SupplyBatchPageResponse;
 import zelisline.ub.inventory.api.dto.SupplyBatchSalesHistoryResponse;
 import zelisline.ub.inventory.api.dto.SupplyBatchSummaryResponse;
 import zelisline.ub.inventory.application.SupplyBatchClearanceService;
@@ -55,6 +56,33 @@ public class SupplyBatchController {
                 branchId,
                 supplierId,
                 status
+        );
+    }
+
+    @GetMapping("/page")
+    @PreAuthorize("hasPermission(null, 'inventory.read')")
+    public SupplyBatchPageResponse page(
+            @RequestParam(required = false) String branchId,
+            @RequestParam(required = false) String supplierId,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String search,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size,
+            @RequestParam(defaultValue = "receivedAt") String sortBy,
+            @RequestParam(defaultValue = "desc") String sortDir,
+            HttpServletRequest request
+    ) {
+        CurrentTenantUser.requireHuman(request);
+        return supplyBatchReportService.listSupplyBatchPage(
+                TenantRequestIds.resolveBusinessId(request),
+                branchId,
+                supplierId,
+                status,
+                search,
+                page,
+                size,
+                sortBy,
+                sortDir
         );
     }
 

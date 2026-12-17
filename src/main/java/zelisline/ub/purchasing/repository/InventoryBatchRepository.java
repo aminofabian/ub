@@ -395,6 +395,8 @@ public interface InventoryBatchRepository extends JpaRepository<InventoryBatch, 
 
     List<InventoryBatch> findBySupplyBatchId(String supplyBatchId);
 
+    List<InventoryBatch> findBySupplyBatchIdIn(Collection<String> supplyBatchIds);
+
     List<InventoryBatch> findBySupplyBatchIdAndStatus(String supplyBatchId, String status);
 
     List<InventoryBatch> findBySupplyBatchIdAndStatusAndQuantityRemainingGreaterThan(

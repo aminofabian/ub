@@ -11,6 +11,8 @@ public record SupplyBatchItemSalesHistory(
         String itemId,
         String itemName,
         String itemSku,
+        String parentName,
+        String variantName,
         String batchNumber,
         BigDecimal initialQuantity,
         BigDecimal quantitySold,

@@ -1,6 +1,7 @@
 package zelisline.ub.inventory.repository;
 
 import java.math.BigDecimal;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -62,6 +63,20 @@ public interface SupplyBatchRepository extends JpaRepository<SupplyBatch, String
             """)
     BigDecimal sumRevenueBySupplyBatchId(
             @Param("supplyBatchId") String supplyBatchId,
+            @Param("businessId") String businessId
+    );
+
+    /** Revenue for a page of batches in one query, keyed by supplyBatchId. */
+    @Query("""
+            select ib.supplyBatchId, coalesce(sum(si.lineTotal), 0)
+            from SaleItem si
+            join InventoryBatch ib on ib.id = si.batchId
+            where ib.supplyBatchId in :supplyBatchIds
+              and ib.businessId = :businessId
+            group by ib.supplyBatchId
+            """)
+    List<Object[]> sumRevenueBySupplyBatchIds(
+            @Param("supplyBatchIds") Collection<String> supplyBatchIds,
             @Param("businessId") String businessId
     );
 }

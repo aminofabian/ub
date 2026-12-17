@@ -25,6 +25,19 @@ public interface SupplyBatchExpenseRepository extends JpaRepository<SupplyBatchE
             @Param("businessId") String businessId
     );
 
+    /** Extra costs for a page of batches in one query, keyed by supplyBatchId. */
+    @Query("""
+            select e.supplyBatchId, coalesce(sum(e.amount), 0)
+            from SupplyBatchExpense e
+            where e.supplyBatchId in :supplyBatchIds
+              and e.businessId = :businessId
+            group by e.supplyBatchId
+            """)
+    List<Object[]> sumBySupplyBatchIds(
+            @Param("supplyBatchIds") Collection<String> supplyBatchIds,
+            @Param("businessId") String businessId
+    );
+
     /**
      * Sums extra costs on Path B supply batches keyed by session ({@code sourceId}).
      * Returns rows of [sourceId, amountSum].

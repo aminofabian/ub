@@ -661,6 +661,7 @@ public class SupplierReplenishmentService {
                     line.getItemId(),
                     item != null ? item.getName() : "Product",
                     item != null ? item.getSku() : null,
+                    item != null ? item.getBarcode() : null,
                     item != null ? item.getUnitType() : null,
                     line.getQtyOrdered(),
                     line.getQtyReceived(),

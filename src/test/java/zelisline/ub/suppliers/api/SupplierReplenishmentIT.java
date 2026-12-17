@@ -171,6 +171,9 @@ class SupplierReplenishmentIT {
     @Test
     void generate_createsADraftFromSupplierHistoryAndLowStockOnly() throws Exception {
         String sugar = item("SUGAR-1KG", "Sugar 1kg", "5", "20");
+        var sugarEntity = itemRepository.findById(sugar).orElseThrow();
+        sugarEntity.setBarcode("692721700127");
+        itemRepository.save(sugarEntity);
         link(supplierId, sugar, "12", null, null);
         stock(sugar, "4");
         history(supplierId, sugar, "20", "12");
@@ -217,6 +220,7 @@ class SupplierReplenishmentIT {
         JsonNode sugarLine = findLine(lines, sugar);
         JsonNode oilLine = findLine(lines, oil);
         assertThat(sugarLine.get("qtyOrdered").decimalValue()).isEqualByComparingTo("16");
+        assertThat(sugarLine.get("barcode").asText()).isEqualTo("692721700127");
         assertThat(sugarLine.get("unitEstimatedCost").decimalValue()).isEqualByComparingTo("12");
         assertThat(sugarLine.get("lineTotal").decimalValue()).isEqualByComparingTo("192.00");
         assertThat(sugarLine.get("stockOnHand").decimalValue()).isEqualByComparingTo("4");

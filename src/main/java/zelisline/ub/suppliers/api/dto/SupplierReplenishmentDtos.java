@@ -58,6 +58,7 @@ public final class SupplierReplenishmentDtos {
             String itemId,
             String itemName,
             String sku,
+            String barcode,
             String unit,
             BigDecimal qtyOrdered,
             BigDecimal qtyReceived,

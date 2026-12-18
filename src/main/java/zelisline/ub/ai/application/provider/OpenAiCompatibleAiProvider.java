@@ -53,6 +53,18 @@ public class OpenAiCompatibleAiProvider implements AiProvider {
         String provider = config.primaryProvider() == null
                 ? PlatformSokoMindSettings.PROVIDER_OPENAI
                 : config.primaryProvider().toLowerCase();
+        return completeFor(config, request, provider);
+    }
+
+    @Override
+    public AiChatCompletionResult completeVision(ResolvedSokoMindConfig config, AiChatCompletionRequest request) {
+        return completeFor(config, request, PlatformSokoMindSettings.PROVIDER_OPENAI);
+    }
+
+    private AiChatCompletionResult completeFor(
+            ResolvedSokoMindConfig config,
+            AiChatCompletionRequest request,
+            String provider) {
 
         String apiKey;
         String url;
@@ -127,10 +139,7 @@ public class OpenAiCompatibleAiProvider implements AiProvider {
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("model", model);
-        List<Map<String, String>> messages = new ArrayList<>();
-        for (AiChatCompletionRequest.AiChatMessage msg : request.messages()) {
-            messages.add(Map.of("role", msg.role(), "content", msg.content()));
-        }
+        List<Map<String, Object>> messages = buildMessagesPayload(request);
         payload.put("messages", messages);
         payload.put("temperature", request.temperature());
         if (request.maxTokens() != null && request.maxTokens() > 0) {
@@ -190,6 +199,40 @@ public class OpenAiCompatibleAiProvider implements AiProvider {
         }
 
         return parse(response.getBody(), provider, model);
+    }
+
+    /**
+     * OpenAI-compatible chat completions expect a content-part array for a
+     * user turn carrying an image. Text-only turns stay plain strings.
+     */
+    static List<Map<String, Object>> buildMessagesPayload(AiChatCompletionRequest request) {
+        List<Map<String, Object>> messages = new ArrayList<>();
+        List<AiChatCompletionRequest.AiImage> images =
+                request.images() == null ? List.of() : request.images();
+        int lastUser = -1;
+        for (int i = 0; i < request.messages().size(); i++) {
+            if ("user".equalsIgnoreCase(request.messages().get(i).role())) lastUser = i;
+        }
+        for (int i = 0; i < request.messages().size(); i++) {
+            AiChatCompletionRequest.AiChatMessage msg = request.messages().get(i);
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("role", msg.role());
+            if (i == lastUser && !images.isEmpty()) {
+                List<Map<String, Object>> parts = new ArrayList<>();
+                parts.add(Map.of("type", "text", "text", msg.content()));
+                for (AiChatCompletionRequest.AiImage image : images) {
+                    parts.add(Map.of(
+                            "type", "image_url",
+                            "image_url", Map.of(
+                                    "url", "data:" + image.mimeType() + ";base64," + image.base64())));
+                }
+                entry.put("content", parts);
+            } else {
+                entry.put("content", msg.content());
+            }
+            messages.add(entry);
+        }
+        return messages;
     }
 
     private AiChatCompletionResult parse(String rawBody, String provider, String model) {

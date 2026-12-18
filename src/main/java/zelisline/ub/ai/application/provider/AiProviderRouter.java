@@ -28,6 +28,32 @@ public class AiProviderRouter {
         return complete(config, withModel(request, pickSmartModel(config)));
     }
 
+    /**
+     * Reads images through the OpenAI-compatible provider, even when a text-only
+     * provider (for example DeepSeek) is the primary chat provider. Image-reading
+     * therefore needs the OpenAI key and uses the configured vision model.
+     */
+    public AiChatCompletionResult completeVision(AiChatCompletionRequest request) {
+        ResolvedSokoMindConfig config = runtimeService.config();
+        if (!config.enabled()) {
+            throw new ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "SokoMind is disabled. Enable it in Super Admin → Platform → SokoMind.");
+        }
+        if (!config.openaiConfigured()) {
+            throw new ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "Photo reading needs an OpenAI key. Set it in Super Admin → Platform → SokoMind, or type the list instead.");
+        }
+        AiProvider provider = providers.stream()
+                .filter(p -> p.supports("openai"))
+                .findFirst()
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.SERVICE_UNAVAILABLE,
+                        "No image-capable AI provider is installed."));
+        return provider.completeVision(config, withModel(request, config.openaiVisionModel()));
+    }
+
     public AiChatCompletionResult complete(ResolvedSokoMindConfig config, AiChatCompletionRequest request) {
         if (!config.enabled()) {
             throw new ResponseStatusException(
@@ -73,6 +99,11 @@ public class AiProviderRouter {
         if (request.model() != null && !request.model().isBlank()) {
             return request;
         }
-        return new AiChatCompletionRequest(model, request.messages(), request.temperature(), request.maxTokens());
+        return new AiChatCompletionRequest(
+                model,
+                request.messages(),
+                request.temperature(),
+                request.maxTokens(),
+                request.images());
     }
 }

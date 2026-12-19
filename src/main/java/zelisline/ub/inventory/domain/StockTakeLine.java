@@ -31,6 +31,10 @@ public class StockTakeLine {
     @Column(name = "id", nullable = false, length = 36)
     private String id;
 
+    /** Tenant key copied from the stock-take session; the contract migration makes it required. */
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @ManyToOne(optional = false, fetch = FetchType.LAZY)
     @JoinColumn(name = "session_id", nullable = false)
     private StockTakeSession session;

@@ -95,6 +95,7 @@ public class BusinessInventorySettingsService {
     private static final String KEY_TWO_STEP_DELIVERY = "twoStepDelivery";
     private static final String KEY_ALLOW_SPOILS_GROCERY_CLERK =
             "allowSpoilsForGroceryClerk";
+    private static final String KEY_ALLOW_SPOILS_CASHIER = "allowSpoilsForCashier";
     private static final String KEY_ALLOW_MIN_STOCK_GROCERY_CLERK =
             "allowMinStockForGroceryClerk";
     private static final String KEY_ALLOW_PAR_LEVEL_GROCERY_CLERK =
@@ -286,6 +287,8 @@ public class BusinessInventorySettingsService {
                 stockLevels.path(KEY_ALLOW_STOCK_PAGE_STOCK_MANAGER).asBoolean(true),
                 // Spoils on grocery counter — default on until admin turns off.
                 stockLevels.path(KEY_ALLOW_SPOILS_GROCERY_CLERK).asBoolean(true),
+                // Spoils on the cashier till — default on until admin turns off.
+                stockLevels.path(KEY_ALLOW_SPOILS_CASHIER).asBoolean(true),
                 stockLevels.path(KEY_ALLOW_MIN_STOCK_GROCERY_CLERK).asBoolean(true),
                 stockLevels.path(KEY_ALLOW_PAR_LEVEL_GROCERY_CLERK).asBoolean(true),
                 stockLevels.path(KEY_ALLOW_ORDER_PAD_GROCERY_CLERK).asBoolean(true),
@@ -410,6 +413,12 @@ public class BusinessInventorySettingsService {
             stockLevels.put(
                     KEY_ALLOW_SPOILS_GROCERY_CLERK,
                     patch.allowSpoilsForGroceryClerk()
+            );
+        }
+        if (patch.allowSpoilsForCashier() != null) {
+            stockLevels.put(
+                    KEY_ALLOW_SPOILS_CASHIER,
+                    patch.allowSpoilsForCashier()
             );
         }
         if (patch.allowMinStockForGroceryClerk() != null) {

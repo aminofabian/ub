@@ -25,6 +25,10 @@ public class StockTakeLineBatch {
     @Column(name = "id", nullable = false, length = 36)
     private String id;
 
+    /** Tenant key copied from the stock-take line; the contract migration makes it required. */
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @ManyToOne(optional = false, fetch = FetchType.LAZY)
     @JoinColumn(name = "line_id", nullable = false)
     private StockTakeLine line;

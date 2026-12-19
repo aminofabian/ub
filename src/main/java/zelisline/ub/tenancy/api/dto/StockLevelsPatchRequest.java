@@ -7,6 +7,7 @@ public record StockLevelsPatchRequest(
         Boolean allowActivityForStockManager,
         Boolean allowStockPageForStockManager,
         Boolean allowSpoilsForGroceryClerk,
+        Boolean allowSpoilsForCashier,
         Boolean allowMinStockForGroceryClerk,
         Boolean allowParLevelForGroceryClerk,
         Boolean allowOrderPadForGroceryClerk,

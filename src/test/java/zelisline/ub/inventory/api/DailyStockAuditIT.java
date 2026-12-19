@@ -462,6 +462,7 @@ class DailyStockAuditIT {
         saleRepository.save(sale);
 
         SaleItem line = new SaleItem();
+        line.setBusinessId(sale.getBusinessId());
         line.setSaleId(sale.getId());
         line.setLineIndex(0);
         line.setItemId(soldItemId);

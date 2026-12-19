@@ -297,6 +297,7 @@ public class MarketplaceAttachService {
                 || (marketplace.getContactEmail() != null && !marketplace.getContactEmail().isBlank())
                 || (marketplace.getContactPerson() != null && !marketplace.getContactPerson().isBlank())) {
             SupplierContact contact = new SupplierContact();
+            contact.setBusinessId(local.getBusinessId());
             contact.setSupplierId(local.getId());
             contact.setName(marketplace.getContactPerson() != null && !marketplace.getContactPerson().isBlank()
                     ? marketplace.getContactPerson()
@@ -386,6 +387,7 @@ public class MarketplaceAttachService {
             if (link.getId() != null && link.getDeletedAt() == null) {
                 continue;
             }
+            link.setBusinessId(businessId);
             link.setSupplierId(localSupplierId);
             link.setItemId(itemId);
             link.setSupplierSku(sourceLink.getSupplierSku());
@@ -497,6 +499,7 @@ public class MarketplaceAttachService {
                 notes.add(label, barcode, MarketplaceAttachNote.ALREADY_LINKED, "Already linked to this supplier");
                 continue;
             }
+            link.setBusinessId(businessId);
             link.setSupplierId(localSupplierId);
             link.setItemId(itemId);
             link.setSupplierSku(sku);

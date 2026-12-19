@@ -598,6 +598,7 @@ class SalesIntelligenceIT {
 
     private void seedTabPayment(String saleId, BigDecimal amount) {
         SalePayment payment = new SalePayment();
+        payment.setBusinessId(TENANT);
         payment.setSaleId(saleId);
         payment.setMethod(SalesConstants.PAYMENT_METHOD_CUSTOMER_CREDIT);
         payment.setAmount(amount);
@@ -607,6 +608,7 @@ class SalesIntelligenceIT {
 
     private void seedSaleItem(String saleId, String itemId, BigDecimal lineTotal) {
         SaleItem line = new SaleItem();
+        line.setBusinessId(TENANT);
         line.setSaleId(saleId);
         line.setItemId(itemId);
         line.setLineIndex(0);
@@ -622,6 +624,7 @@ class SalesIntelligenceIT {
     private void seedSaleItemMargin(
             String saleId, String itemId, int lineIndex, BigDecimal revenue, BigDecimal cost) {
         SaleItem line = new SaleItem();
+        line.setBusinessId(TENANT);
         line.setSaleId(saleId);
         line.setItemId(itemId);
         line.setLineIndex(lineIndex);
@@ -659,6 +662,7 @@ class SalesIntelligenceIT {
 
     private void seedPayment(String saleId, int sortOrder, BigDecimal amount, String receipt) {
         SalePayment payment = new SalePayment();
+        payment.setBusinessId(TENANT);
         payment.setSaleId(saleId);
         payment.setMethod(receipt == null
                 ? SalesConstants.PAYMENT_METHOD_CASH

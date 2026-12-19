@@ -19,6 +19,10 @@ public class StockCountCycleItem {
     @Column(name = "id", nullable = false, length = 36)
     private String id;
 
+    /** Tenant key copied from the cycle; the contract migration makes it required. */
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @Column(name = "cycle_id", nullable = false, length = 36, insertable = false, updatable = false)
     private String cycleId;
 

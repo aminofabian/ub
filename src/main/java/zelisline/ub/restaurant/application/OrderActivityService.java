@@ -41,11 +41,12 @@ public class OrderActivityService {
 
     /** Notes who did what to an order. Never throws for a missing detail; the row is still worth having. */
     @Transactional
-    public void record(String orderId, String userId, String action, String lineId, String detail) {
+    public void record(String businessId, String orderId, String userId, String action, String lineId, String detail) {
         if (orderId == null || orderId.isBlank()) {
             return;
         }
         PosDraftAuditLog row = new PosDraftAuditLog();
+        row.setBusinessId(businessId);
         row.setDraftId(orderId);
         row.setUserId(userId == null || userId.isBlank() ? "system" : userId);
         row.setAction(action);

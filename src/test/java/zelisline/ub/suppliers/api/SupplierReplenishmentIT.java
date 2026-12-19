@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -58,6 +59,10 @@ import zelisline.ub.purchasing.repository.PurchaseOrderRepository;
 import zelisline.ub.purchasing.repository.SupplierInvoiceLineRepository;
 import zelisline.ub.purchasing.repository.SupplierInvoiceRepository;
 import zelisline.ub.purchasing.repository.TillPrintJobRepository;
+import zelisline.ub.sales.domain.Sale;
+import zelisline.ub.sales.domain.SaleItem;
+import zelisline.ub.sales.repository.SaleItemRepository;
+import zelisline.ub.sales.repository.SaleRepository;
 import zelisline.ub.suppliers.domain.Supplier;
 import zelisline.ub.suppliers.domain.SupplierProduct;
 import zelisline.ub.suppliers.repository.SupplierOrderActivityRepository;
@@ -107,6 +112,9 @@ class SupplierReplenishmentIT {
     @Autowired private SupplierInvoiceRepository supplierInvoiceRepository;
     @Autowired private SupplierInvoiceLineRepository supplierInvoiceLineRepository;
     @Autowired private TillPrintJobRepository tillPrintJobRepository;
+    @Autowired private SaleRepository saleRepository;
+    @Autowired private SaleItemRepository saleItemRepository;
+    @Autowired private JdbcTemplate jdbcTemplate;
 
     @MockitoBean
     @SuppressWarnings("unused")
@@ -123,6 +131,8 @@ class SupplierReplenishmentIT {
 
     @BeforeEach
     void seed() {
+        jdbcTemplate.update("DELETE FROM sale_items WHERE business_id IN (?, ?)", TENANT, OTHER_TENANT);
+        jdbcTemplate.update("DELETE FROM sales WHERE business_id IN (?, ?)", TENANT, OTHER_TENANT);
         activityRepository.deleteAll();
         tillPrintJobRepository.deleteAll();
         purchaseOrderLineRepository.deleteAll();
@@ -317,6 +327,152 @@ class SupplierReplenishmentIT {
         assertThat(afterEdit.get("order").get("lines")).hasSize(2);
         assertThat(findLine(afterEdit.get("order").get("lines"), first)
                 .get("qtyOrdered").decimalValue()).isEqualByComparingTo("7");
+    }
+
+    @Test
+    void activityWindow_keepsOnlyProductsSoldOrBoughtInTheChosenPeriod() throws Exception {
+        Instant now = Instant.now();
+        String sold = item("FILTER-SOLD", "Filter sold", "5", "20");
+        link(supplierId, sold, "10", null, null);
+        stock(sold, "1");
+        sale(sold, now.minus(2, java.time.temporal.ChronoUnit.DAYS), branchId);
+
+        String bought = item("FILTER-BOUGHT", "Filter bought", "5", "20");
+        link(supplierId, bought, "10", null, null);
+        stock(bought, "1");
+        purchaseBatch(bought, now.minus(10, java.time.temporal.ChronoUnit.DAYS));
+
+        String quiet = item("FILTER-QUIET", "Filter quiet", "5", "20");
+        link(supplierId, quiet, "10", null, null);
+        stock(quiet, "1");
+        sale(quiet, now.minus(45, java.time.temporal.ChronoUnit.DAYS), branchId);
+        purchaseBatch(quiet, now.minus(50, java.time.temporal.ChronoUnit.DAYS));
+
+        String otherBranchSale = item("FILTER-ELSEWHERE", "Filter elsewhere", "5", "20");
+        link(supplierId, otherBranchSale, "10", null, null);
+        stock(otherBranchSale, "1");
+        String secondBranch = branch(TENANT, "Second shop");
+        sale(otherBranchSale, now.minus(1, java.time.temporal.ChronoUnit.DAYS), secondBranch);
+
+        String voided = item("FILTER-VOIDED", "Filter voided", "5", "20");
+        link(supplierId, voided, "10", null, null);
+        stock(voided, "1");
+        sale(voided, now.minus(2, java.time.temporal.ChronoUnit.DAYS), branchId,
+                "voided", now.minus(1, java.time.temporal.ChronoUnit.HOURS));
+
+        JsonNode body = generateAs(owner, ROLE_OWNER, null, 30);
+
+        assertThat(body.get("activityWindowDays").asInt()).isEqualTo(30);
+        assertThat(body.get("activityFilteredCount").asInt()).isEqualTo(3);
+        JsonNode lines = body.get("order").get("lines");
+        assertThat(lines).hasSize(2);
+        JsonNode soldLine = findLine(lines, sold);
+        assertThat(soldLine.get("lastSoldAt").asText()).isNotBlank();
+        assertThat(soldLine.get("lastBoughtAt").isNull()).isTrue();
+        JsonNode boughtLine = findLine(lines, bought);
+        assertThat(boughtLine.get("lastBoughtAt").asText()).isNotBlank();
+        assertThat(boughtLine.get("lastSoldAt").isNull()).isTrue();
+
+        JsonNode skipped = body.get("skipped");
+        assertThat(hasSkippedReason(skipped, quiet, "last 30 days")).isTrue();
+        assertThat(hasSkippedReason(skipped, otherBranchSale, "last 30 days")).isTrue();
+        assertThat(hasSkippedReason(skipped, voided, "last 30 days")).isTrue();
+        assertThat(body.get("order").get("notes").asText())
+                .contains("Only products sold or bought in the last 30 days were included");
+    }
+
+    @Test
+    void activitySwitch_removesQuietLinesThenRestoresThemWithoutLosingReviewerEdits() throws Exception {
+        Instant now = Instant.now();
+        String sold = item("SWITCH-SOLD", "Switch sold", "5", "20");
+        link(supplierId, sold, "10", null, null);
+        stock(sold, "1");
+        sale(sold, now.minus(2, java.time.temporal.ChronoUnit.DAYS), branchId);
+
+        String bought = item("SWITCH-BOUGHT", "Switch bought", "5", "20");
+        link(supplierId, bought, "10", null, null);
+        stock(bought, "1");
+        purchaseBatch(bought, now.minus(10, java.time.temporal.ChronoUnit.DAYS));
+
+        JsonNode first = generateAs(owner, ROLE_OWNER, null, 30);
+        assertThat(first.get("order").get("lines")).hasSize(2);
+        String poId = first.get("order").get("id").asText();
+        String soldLineId = findLine(first.get("order").get("lines"), sold).get("id").asText();
+        mockMvc.perform(patch(ordersPath() + "/" + poId + "/lines/" + soldLineId)
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"qtyOrdered\":7}")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isOk());
+
+        // A seven-day filter drops the product last bought ten days ago, but
+        // leaves the reviewer's changed quantity on the product that still sold.
+        JsonNode sevenDays = generateAs(owner, ROLE_OWNER, null, 7);
+        assertThat(sevenDays.get("activityWindowDays").asInt()).isEqualTo(7);
+        assertThat(sevenDays.get("activityFilteredCount").asInt()).isEqualTo(1);
+        assertThat(sevenDays.get("order").get("lines")).hasSize(1);
+        assertThat(findLine(sevenDays.get("order").get("lines"), sold)
+                .get("qtyOrdered").decimalValue()).isEqualByComparingTo("7");
+        assertThat(sevenDays.get("message").asText()).contains("edits were kept");
+        assertThat(sevenDays.get("order").get("notes").asText()).contains("last 7 days");
+        assertThat(hasSkippedReason(sevenDays.get("skipped"), bought, "last 7 days")).isTrue();
+
+        // Choosing "All time" explicitly brings the omitted suggestion back
+        // without clobbering the edited line or any other reviewer changes.
+        JsonNode allTime = generateAs(owner, ROLE_OWNER, null, 0);
+        assertThat(allTime.get("activityWindowDays").asInt()).isZero();
+        assertThat(allTime.get("activityFilteredCount").asInt()).isZero();
+        assertThat(allTime.get("order").get("lines")).hasSize(2);
+        assertThat(findLine(allTime.get("order").get("lines"), sold)
+                .get("qtyOrdered").decimalValue()).isEqualByComparingTo("7");
+        findLine(allTime.get("order").get("lines"), bought);
+        assertThat(allTime.get("message").asText()).contains("edits were kept");
+        assertThat(allTime.get("order").get("notes").asText())
+                .doesNotContain("Only products sold or bought");
+        assertThat(activityRepository.findByBusinessIdAndPurchaseOrderIdOrderByCreatedAtAscIdAsc(
+                        TENANT, poId))
+                .extracting(a -> a.getEvent())
+                .contains("filtered", "refreshed");
+    }
+
+    @Test
+    void activityWindow_clearsQuietLinesFromAnUntouchedWaitingDraft() throws Exception {
+        Instant now = Instant.now();
+        String quiet = item("DRAFT-QUIET", "Draft quiet", "5", "20");
+        link(supplierId, quiet, "10", null, null);
+        stock(quiet, "1");
+        sale(quiet, now.minus(45, java.time.temporal.ChronoUnit.DAYS), branchId);
+
+        JsonNode before = generateAs(owner, ROLE_OWNER, null);
+        assertThat(before.get("order").get("lines")).hasSize(1);
+        String poId = before.get("order").get("id").asText();
+
+        JsonNode filtered = generateAs(owner, ROLE_OWNER, null, 7);
+        assertThat(filtered.get("reusedExistingDraft").asBoolean()).isTrue();
+        assertThat(filtered.get("order").get("id").asText()).isEqualTo(poId);
+        assertThat(filtered.get("order").get("lineCount").asInt()).isZero();
+        assertThat(filtered.get("activityFilteredCount").asInt()).isEqualTo(1);
+        assertThat(filtered.get("message").asText()).contains("removed");
+        assertThat(filtered.get("skipped").get(0).get("reason").asText())
+                .contains("last 7 days");
+
+        // The untouched draft can be refreshed straight back to all time.
+        JsonNode restored = generateAs(owner, ROLE_OWNER, null, 0);
+        assertThat(restored.get("order").get("lines")).hasSize(1);
+        findLine(restored.get("order").get("lines"), quiet);
+    }
+
+    @Test
+    void activityWindow_rejectsWindowsOtherThanSevenOrThirtyDays() throws Exception {
+        mockMvc.perform(post(ordersPath())
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"branchId\":\"" + branchId + "\",\"activityWindowDays\":14}")
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isBadRequest());
+        assertThat(purchaseOrderRepository.count()).isZero();
     }
 
     @Test
@@ -887,9 +1043,20 @@ class SupplierReplenishmentIT {
     }
 
     private JsonNode generateAs(User user, String roleId, String branchHeader) throws Exception {
+        return generateAs(user, roleId, branchHeader, null);
+    }
+
+    private JsonNode generateAs(
+            User user, String roleId, String branchHeader, Integer activityWindowDays
+    ) throws Exception {
+        String body = "{\"branchId\":\"" + branchId + "\""
+                + (activityWindowDays == null
+                        ? ""
+                        : ",\"activityWindowDays\":" + activityWindowDays)
+                + "}";
         var builder = post(ordersPath())
                 .contentType(APPLICATION_JSON)
-                .content("{\"branchId\":\"" + branchId + "\"}")
+                .content(body)
                 .header("X-Tenant-Id", TENANT)
                 .header(TestAuthenticationFilter.HEADER_USER_ID, user.getId())
                 .header(TestAuthenticationFilter.HEADER_ROLE_ID, roleId);
@@ -900,6 +1067,16 @@ class SupplierReplenishmentIT {
                 .andExpect(status().isOk())
                 .andReturn();
         return objectMapper.readTree(result.getResponse().getContentAsString());
+    }
+
+    private static boolean hasSkippedReason(JsonNode skipped, String itemId, String reasonPart) {
+        for (JsonNode row : skipped) {
+            if (itemId.equals(row.get("itemId").asText())
+                    && row.get("reason").asText().contains(reasonPart)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private JsonNode getOrderAs(User user, String roleId, String poId) throws Exception {
@@ -1010,6 +1187,7 @@ class SupplierReplenishmentIT {
 
     private void link(String supplierId, String itemId, String defaultCost, String packSize, String minOrderQty) {
         SupplierProduct link = new SupplierProduct();
+        link.setBusinessId(TENANT);
         link.setSupplierId(supplierId);
         link.setItemId(itemId);
         link.setPrimaryLink(true);
@@ -1045,6 +1223,60 @@ class SupplierReplenishmentIT {
         inventoryBatchRepository.save(batch);
     }
 
+    /** A completed sale with one line, optionally voided. */
+    private void sale(String itemId, Instant soldAt, String atBranchId) {
+        sale(itemId, soldAt, atBranchId, "completed", null);
+    }
+
+    private void sale(
+            String itemId, Instant soldAt, String atBranchId, String status, Instant voidedAt
+    ) {
+        Sale sale = new Sale();
+        sale.setBusinessId(TENANT);
+        sale.setBranchId(atBranchId);
+        sale.setShiftId("test-shift");
+        sale.setStatus(status);
+        sale.setIdempotencyKey(UUID.randomUUID().toString());
+        sale.setGrandTotal(new BigDecimal("10"));
+        sale.setSoldBy(owner.getId());
+        sale.setSoldAt(soldAt);
+        sale.setVoidedAt(voidedAt);
+        saleRepository.save(sale);
+
+        SaleItem line = new SaleItem();
+        line.setBusinessId(TENANT);
+        line.setSaleId(sale.getId());
+        line.setItemId(itemId);
+        line.setQuantity(BigDecimal.ONE);
+        line.setUnitPrice(BigDecimal.TEN);
+        line.setLineTotal(BigDecimal.TEN);
+        line.setUnitCost(BigDecimal.ONE);
+        line.setCostTotal(BigDecimal.ONE);
+        line.setProfit(new BigDecimal("9"));
+        saleItemRepository.save(line);
+    }
+
+    /**
+     * A received purchase batch. Quantity remaining is zero so the fixture adds
+     * purchase movement without changing the stock-on-hand calculations.
+     */
+    private void purchaseBatch(String itemId, Instant receivedAt) {
+        InventoryBatch batch = new InventoryBatch();
+        batch.setBusinessId(TENANT);
+        batch.setBranchId(branchId);
+        batch.setItemId(itemId);
+        batch.setSupplierId(supplierId);
+        batch.setBatchNumber("P-" + UUID.randomUUID().toString().substring(0, 8));
+        batch.setSourceType(PurchasingConstants.BATCH_SOURCE_PATH_A_GRN);
+        batch.setSourceId("test");
+        batch.setInitialQuantity(BigDecimal.ZERO);
+        batch.setQuantityRemaining(BigDecimal.ZERO);
+        batch.setUnitCost(BigDecimal.ONE);
+        batch.setReceivedAt(receivedAt);
+        batch.setStatus("active");
+        inventoryBatchRepository.save(batch);
+    }
+
     private void history(String supplierId, String itemId, String qty, String unitCost) {
         PurchaseOrder po = new PurchaseOrder();
         po.setBusinessId(TENANT);
@@ -1056,6 +1288,7 @@ class SupplierReplenishmentIT {
         po.setSentToSupplierAt(Instant.now());
         purchaseOrderRepository.save(po);
         PurchaseOrderLine line = new PurchaseOrderLine();
+        line.setBusinessId(po.getBusinessId());
         line.setPurchaseOrderId(po.getId());
         line.setSortOrder(0);
         line.setItemId(itemId);
@@ -1077,6 +1310,7 @@ class SupplierReplenishmentIT {
         invoice.setStatus(PurchasingConstants.INVOICE_POSTED);
         supplierInvoiceRepository.save(invoice);
         SupplierInvoiceLine line = new SupplierInvoiceLine();
+        line.setBusinessId(invoice.getBusinessId());
         line.setInvoiceId(invoice.getId());
         line.setDescription("Direct supply");
         line.setItemId(itemId);
@@ -1097,6 +1331,7 @@ class SupplierReplenishmentIT {
         po.setSource(PurchasingConstants.PO_SOURCE_MANUAL);
         purchaseOrderRepository.save(po);
         PurchaseOrderLine line = new PurchaseOrderLine();
+        line.setBusinessId(po.getBusinessId());
         line.setPurchaseOrderId(po.getId());
         line.setSortOrder(0);
         line.setItemId(itemId);

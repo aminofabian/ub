@@ -49,6 +49,7 @@ class SupplyCostDefaultsServiceTest {
     void setUp() {
         service = new SupplyCostDefaultsService(supplierProductRepository, itemRepository, buyingPriceRepository);
         link = new SupplierProduct();
+        link.setBusinessId(BUSINESS);
         link.setSupplierId(SUPPLIER);
         link.setItemId(ITEM);
         link.setActive(true);

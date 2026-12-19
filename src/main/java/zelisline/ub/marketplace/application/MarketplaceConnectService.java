@@ -94,6 +94,7 @@ public class MarketplaceConnectService {
                         || (primary.getPhone() != null && !primary.getPhone().isBlank())
                         || (primary.getEmail() != null && !primary.getEmail().isBlank()))) {
             SupplierContact contact = new SupplierContact();
+            contact.setBusinessId(local.getBusinessId());
             contact.setSupplierId(local.getId());
             contact.setName(primary.getName() != null && !primary.getName().isBlank()
                     ? primary.getName()
@@ -177,6 +178,7 @@ public class MarketplaceConnectService {
             if (link.getId() != null && link.getDeletedAt() == null) {
                 continue;
             }
+            link.setBusinessId(businessId);
             link.setSupplierId(localSupplierId);
             link.setItemId(itemId);
             link.setSupplierSku(sourceLink.getSupplierSku());

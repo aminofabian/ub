@@ -441,6 +441,7 @@ public class AuthService {
             String tokenHash = TokenHasher.sha256Hex(raw);
             Instant now = Instant.now();
             PasswordResetToken entity = new PasswordResetToken();
+            entity.setBusinessId(businessId);
             entity.setUserId(user.getId());
             entity.setTokenHash(tokenHash);
             entity.setExpiresAt(now.plus(passwordResetTtlHours, ChronoUnit.HOURS));

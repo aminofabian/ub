@@ -187,6 +187,7 @@ public class PathBPurchaseService {
         RawPurchaseSession s = loadSession(businessId, sessionId);
         assertDraft(s);
         RawPurchaseLine line = new RawPurchaseLine();
+        line.setBusinessId(s.getBusinessId());
         line.setSessionId(s.getId());
         line.setSortOrder(lineRepository.maxSortOrder(sessionId) + 1);
         line.setDescriptionText(req.description().trim());
@@ -430,6 +431,7 @@ public class PathBPurchaseService {
             BigDecimal qty = line.getUsableQty().add(line.getWastageQty());
             BigDecimal unit = line.getAmountMoney().divide(qty, UNIT_SCALE, RoundingMode.HALF_UP);
             SupplierInvoiceLine sil = new SupplierInvoiceLine();
+            sil.setBusinessId(inv.getBusinessId());
             sil.setInvoiceId(inv.getId());
             sil.setDescription(line.getDescriptionText());
             sil.setItemId(line.getPostedItemId());

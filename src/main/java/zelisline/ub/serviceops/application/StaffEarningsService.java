@@ -400,7 +400,7 @@ public class StaffEarningsService {
             if (share.signum() <= 0) {
                 continue;
             }
-            String journalId = postTwoLine(businessId, original.getBranchId(), JOURNAL_SOURCE_COMMISSION_REVERSAL,
+            String journalId = postTwoLineNextRevision(businessId, original.getBranchId(), JOURNAL_SOURCE_COMMISSION_REVERSAL,
                     refundId, "Commission reversed: refund " + refundId,
                     LedgerAccountCodes.COMMISSIONS_PAYABLE, LedgerAccountCodes.COMMISSION_EXPENSE, share);
             StaffLedgerEntry reversal = entry(businessId, original.getBranchId(), original.getStaffProfileId(),
@@ -989,6 +989,16 @@ public class StaffEarningsService {
         journal.debit(ledgerAccountResolver.resolveId(businessId, debitCode), money(amount));
         journal.credit(ledgerAccountResolver.resolveId(businessId, creditCode), money(amount));
         return ledgerPostingPort.post(journal);
+    }
+
+    private String postTwoLineNextRevision(
+            String businessId, String branchId, String sourceType, String sourceId, String memo,
+            String debitCode, String creditCode, BigDecimal amount
+    ) {
+        JournalEntry journal = journal(businessId, branchId, sourceType, sourceId, memo);
+        journal.debit(ledgerAccountResolver.resolveId(businessId, debitCode), money(amount));
+        journal.credit(ledgerAccountResolver.resolveId(businessId, creditCode), money(amount));
+        return ledgerPostingPort.postNextRevision(journal);
     }
 
     private static JournalEntry journal(

@@ -80,6 +80,8 @@ public interface CreditAccountRepository extends JpaRepository<CreditAccount, St
             """)
     List<CreditAccount> findOutstandingByBusinessId(@Param("businessId") String businessId);
 
+    List<CreditAccount> findByBusinessIdOrderById(String businessId);
+
     @Query("""
             select distinct c.businessId
             from CreditAccount c

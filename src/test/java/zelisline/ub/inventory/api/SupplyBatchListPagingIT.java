@@ -319,6 +319,7 @@ class SupplyBatchListPagingIT {
         BigDecimal total = new BigDecimal(lineTotal);
 
         SaleItem item = new SaleItem();
+        item.setBusinessId(line.getBusinessId());
         item.setSaleId(UUID.randomUUID().toString());
         item.setBatchId(line.getId());
         item.setQuantity(BigDecimal.ONE);

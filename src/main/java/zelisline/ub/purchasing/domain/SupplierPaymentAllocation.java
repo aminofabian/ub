@@ -22,6 +22,9 @@ public class SupplierPaymentAllocation {
     @Column(name = "id", nullable = false, length = 36)
     private String id;
 
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @Column(name = "supplier_payment_id", nullable = false, length = 36)
     private String supplierPaymentId;
 

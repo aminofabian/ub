@@ -424,7 +424,8 @@ class DesktopSyncIngestServiceTest {
         service().ingest("cloud-biz", requestWithOneItemSale("sale-1", "idem-1", null));
 
         // A raw id would trip fk_si_item and roll back the whole batch.
-        verify(saleItemRepository).save(argThat((SaleItem si) -> si.getItemId() == null));
+        verify(saleItemRepository).save(argThat((SaleItem si) ->
+            si.getItemId() == null && "cloud-biz".equals(si.getBusinessId())));
     }
 
     @Test

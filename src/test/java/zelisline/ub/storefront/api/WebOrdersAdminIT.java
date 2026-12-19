@@ -185,6 +185,7 @@ class WebOrdersAdminIT {
         orderId = o.getId();
 
         WebOrderLine line = new WebOrderLine();
+        line.setBusinessId(o.getBusinessId());
         line.setOrderId(orderId);
         line.setItemId("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
         line.setItemName("Sample SKU");

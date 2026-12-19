@@ -482,6 +482,7 @@ class PathBPurchaseIT {
         SupplierProduct link = supplierProductRepository.findBySupplierIdAndItemId(supplierId, itemId)
                 .orElseGet(() -> {
                     SupplierProduct created = new SupplierProduct();
+                    created.setBusinessId(TENANT);
                     created.setSupplierId(supplierId);
                     created.setItemId(itemId);
                     created.setActive(true);
@@ -517,6 +518,7 @@ class PathBPurchaseIT {
         SupplierProduct link = supplierProductRepository.findBySupplierIdAndItemId(supplierId, itemId)
                 .orElseGet(() -> {
                     SupplierProduct created = new SupplierProduct();
+                    created.setBusinessId(TENANT);
                     created.setSupplierId(supplierId);
                     created.setItemId(itemId);
                     created.setActive(true);
@@ -688,6 +690,7 @@ class PathBPurchaseIT {
         item.setBuyingPrice(new BigDecimal("50.00"));
         itemRepository.save(item);
         SupplierProduct link = new SupplierProduct();
+        link.setBusinessId(TENANT);
         link.setSupplierId(supplierId);
         link.setItemId(itemId);
         link.setDefaultCostPrice(new BigDecimal("50.0000"));

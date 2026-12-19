@@ -133,6 +133,7 @@ public class InventoryTransferService {
             packageVariantStockResolver.requireInventoryHolder(businessId, lr.itemId());
             BigDecimal qty = lr.quantity().setScale(QTY_SCALE, RoundingMode.HALF_UP);
             StockTransferLine line = new StockTransferLine();
+            line.setBusinessId(businessId);
             line.setTransfer(t);
             line.setItemId(lr.itemId());
             line.setQuantity(qty);

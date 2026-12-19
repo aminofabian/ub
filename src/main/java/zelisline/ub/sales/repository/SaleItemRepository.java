@@ -139,6 +139,28 @@ public interface SaleItemRepository extends JpaRepository<SaleItem, String> {
             @Param("from") Instant from
     );
 
+    /**
+     * The latest completed, non-voided sale of each item at one branch. Voided
+     * sales and sales at other branches do not count as recent movement.
+     * Row: {@code [itemId, lastSoldAt]}.
+     */
+    @Query("""
+            select si.itemId, max(s.soldAt)
+              from SaleItem si
+              join Sale s on s.id = si.saleId
+             where s.businessId = :businessId
+               and s.branchId = :branchId
+               and si.itemId in :itemIds
+               and s.status = 'completed'
+               and s.voidedAt is null
+             group by si.itemId
+            """)
+    List<Object[]> findLastSoldAtByItemAtBranch(
+            @Param("businessId") String businessId,
+            @Param("branchId") String branchId,
+            @Param("itemIds") Collection<String> itemIds
+    );
+
     @Query("""
             select s.id, s.receiptNo, s.soldAt, s.branchId, si.itemId,
                    si.quantity, si.unitPrice, si.lineTotal, si.costTotal, si.profit,

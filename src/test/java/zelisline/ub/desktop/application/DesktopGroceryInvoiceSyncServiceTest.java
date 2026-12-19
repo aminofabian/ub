@@ -156,6 +156,7 @@ class DesktopGroceryInvoiceSyncServiceTest {
         GroceryInvoice local = localInvoice();
         GroceryInvoiceLine line = new GroceryInvoiceLine();
         line.setId("line-1");
+        line.setBusinessId("local-biz");
         line.setInvoiceId("inv-1");
         line.setItemId("item-1");
         line.setItemName("Sugar");

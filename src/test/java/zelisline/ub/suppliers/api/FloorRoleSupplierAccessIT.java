@@ -328,6 +328,7 @@ class FloorRoleSupplierAccessIT {
     private void assign(User who, String itemTypeId) {
         UserItemType row = new UserItemType();
         row.setId(new UserItemType.Id(who.getId(), itemTypeId));
+        row.setBusinessId(who.getBusinessId());
         userItemTypeRepository.save(row);
     }
 
@@ -351,6 +352,7 @@ class FloorRoleSupplierAccessIT {
 
     private void link(String supplierId, String itemId) {
         SupplierProduct sp = new SupplierProduct();
+        sp.setBusinessId(TENANT);
         sp.setSupplierId(supplierId);
         sp.setItemId(itemId);
         sp.setActive(true);

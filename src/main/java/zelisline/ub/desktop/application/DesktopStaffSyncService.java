@@ -346,6 +346,7 @@ public class DesktopStaffSyncService {
         for (String itemTypeId : ids) {
             UserItemType row = new UserItemType();
             row.setId(new UserItemType.Id(user.getId(), itemTypeId));
+            row.setBusinessId(user.getBusinessId());
             userItemTypeRepository.save(row);
         }
     }

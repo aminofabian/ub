@@ -21,6 +21,9 @@ public class EmailVerificationToken {
     @Column(name = "id", nullable = false, length = 36)
     private String id;
 
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @Column(name = "user_id", nullable = false, length = 36)
     private String userId;
 

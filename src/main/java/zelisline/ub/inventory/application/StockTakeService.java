@@ -178,6 +178,7 @@ public class StockTakeService {
                 .getOrDefault(itemId, BigDecimal.ZERO)
                 .setScale(QTY_SCALE, RoundingMode.HALF_UP);
             StockTakeLine line = new StockTakeLine();
+            line.setBusinessId(session.getBusinessId());
             line.setSession(session);
             line.setItemId(itemId);
             line.setSystemQtySnapshot(sys);
@@ -194,6 +195,7 @@ public class StockTakeService {
             int batchOrder = 0;
             for (InventoryBatch ib : itemBatches) {
                 StockTakeLineBatch slb = new StockTakeLineBatch();
+                slb.setBusinessId(line.getBusinessId());
                 slb.setLine(line);
                 slb.setBatchId(ib.getId());
                 slb.setBatchNumber(ib.getBatchNumber());
@@ -322,6 +324,7 @@ public class StockTakeService {
                 .getOrDefault(itemId, BigDecimal.ZERO)
                 .setScale(QTY_SCALE, RoundingMode.HALF_UP);
             StockTakeLine line = new StockTakeLine();
+            line.setBusinessId(session.getBusinessId());
             line.setSession(session);
             line.setItemId(itemId);
             line.setSystemQtySnapshot(sys);
@@ -336,6 +339,7 @@ public class StockTakeService {
             int batchOrder = 0;
             for (InventoryBatch ib : itemBatches) {
                 StockTakeLineBatch slb = new StockTakeLineBatch();
+                slb.setBusinessId(line.getBusinessId());
                 slb.setLine(line);
                 slb.setBatchId(ib.getId());
                 slb.setBatchNumber(ib.getBatchNumber());
@@ -661,6 +665,7 @@ public class StockTakeService {
             .max()
             .orElse(0);
         StockTakeLine line = new StockTakeLine();
+        line.setBusinessId(session.getBusinessId());
         line.setSession(session);
         line.setItemId(itemId);
         line.setSystemQtySnapshot(sys);
@@ -747,6 +752,7 @@ public class StockTakeService {
                 .max()
                 .orElse(0);
             StockTakeLine line = new StockTakeLine();
+            line.setBusinessId(session.getBusinessId());
             line.setSession(session);
             line.setItemId(itemId);
             line.setSystemQtySnapshot(sys);
@@ -1856,6 +1862,7 @@ public class StockTakeService {
         int batchOrder = 0;
         for (InventoryBatch ib : batches) {
             StockTakeLineBatch slb = new StockTakeLineBatch();
+            slb.setBusinessId(line.getBusinessId());
             slb.setLine(line);
             slb.setBatchId(ib.getId());
             slb.setBatchNumber(ib.getBatchNumber());

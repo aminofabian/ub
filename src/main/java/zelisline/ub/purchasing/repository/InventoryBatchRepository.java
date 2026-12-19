@@ -240,6 +240,41 @@ public interface InventoryBatchRepository extends JpaRepository<InventoryBatch, 
             @Param("itemIds") Collection<String> itemIds
     );
 
+    /**
+     * Business-wide active-batch quantity per item. This is the canonical sum behind
+     * {@code items.current_stock}; it intentionally spans all branches.
+     */
+    @Query("""
+            select b.itemId, coalesce(sum(b.quantityRemaining), 0)
+             from InventoryBatch b
+             where b.businessId = :businessId
+               and b.status = :status
+               and (b.supplyBatchId is null or b.supplyBatchId not in (
+                   select sb.id from zelisline.ub.inventory.domain.SupplyBatch sb where sb.status = 'closed'
+               ))
+             group by b.itemId
+            """)
+    List<Object[]> sumQuantityRemainingByItemForBusiness(
+            @Param("businessId") String businessId,
+            @Param("status") String status
+    );
+
+    @Query("""
+            select coalesce(sum(b.quantityRemaining), 0)
+             from InventoryBatch b
+             where b.businessId = :businessId
+               and b.status = :status
+               and b.itemId = :itemId
+               and (b.supplyBatchId is null or b.supplyBatchId not in (
+                   select sb.id from zelisline.ub.inventory.domain.SupplyBatch sb where sb.status = 'closed'
+               ))
+            """)
+    BigDecimal sumQuantityRemainingForItemForBusiness(
+            @Param("businessId") String businessId,
+            @Param("status") String status,
+            @Param("itemId") String itemId
+    );
+
     /** Earliest active batch expiry per item at a branch — the store room's use-first hint. */
     @Query("""
             select b.itemId, min(b.expiryDate)
@@ -391,6 +426,27 @@ public interface InventoryBatchRepository extends JpaRepository<InventoryBatch, 
             @Param("branchId") String branchId,
             @Param("itemIds") Collection<String> itemIds,
             @Param("since") java.time.Instant since
+    );
+
+    /**
+     * The latest purchase receipt of each item at one branch, looking only at
+     * the stock batch sources created by buying stock (not opening balances,
+     * transfers, refunds or stock-count gains). Row: {@code [itemId, receivedAt]}.
+     */
+    @Query("""
+            select b.itemId, max(b.receivedAt)
+              from InventoryBatch b
+             where b.businessId = :businessId
+               and b.branchId = :branchId
+               and b.itemId in :itemIds
+               and b.sourceType in :purchaseSources
+             group by b.itemId
+            """)
+    List<Object[]> findLastPurchaseAtByItemAtBranch(
+            @Param("businessId") String businessId,
+            @Param("branchId") String branchId,
+            @Param("itemIds") Collection<String> itemIds,
+            @Param("purchaseSources") Collection<String> purchaseSources
     );
 
     List<InventoryBatch> findBySupplyBatchId(String supplyBatchId);

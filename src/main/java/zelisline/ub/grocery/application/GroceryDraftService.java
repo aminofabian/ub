@@ -93,10 +93,10 @@ public class GroceryDraftService {
         recomputeTotals(draft, lines);
         draft = draftRepository.save(draft);
 
-        writeAudit(draft.getId(), userId, GroceryDraftConstants.AUDIT_CREATE_DRAFT, null, null, null);
+        writeAudit(businessId, draft.getId(), userId, GroceryDraftConstants.AUDIT_CREATE_DRAFT, null, null, null);
         for (GroceryDraftLine line : lines) {
             if (!line.isDeleted()) {
-                writeAudit(draft.getId(), userId, GroceryDraftConstants.AUDIT_ADD_LINE, line.getId(), null, lineSummary(line));
+                writeAudit(businessId, draft.getId(), userId, GroceryDraftConstants.AUDIT_ADD_LINE, line.getId(), null, lineSummary(line));
             }
         }
 
@@ -191,9 +191,9 @@ public class GroceryDraftService {
         applyQuantityAndPrice(line, request.quantity(), request.unitPrice(), request.discountAmount(), request.unitName());
         if (shouldDeleteLine(line)) {
             line.setDeleted(true);
-            writeAudit(draft.getId(), userId, GroceryDraftConstants.AUDIT_REMOVE_LINE, line.getId(), oldSummary, null);
+            writeAudit(businessId, draft.getId(), userId, GroceryDraftConstants.AUDIT_REMOVE_LINE, line.getId(), oldSummary, null);
         } else {
-            writeAudit(draft.getId(), userId, GroceryDraftConstants.AUDIT_UPDATE_LINE, line.getId(), oldSummary, lineSummary(line));
+            writeAudit(businessId, draft.getId(), userId, GroceryDraftConstants.AUDIT_UPDATE_LINE, line.getId(), oldSummary, lineSummary(line));
         }
 
         lineRepository.saveAll(existing);
@@ -220,7 +220,7 @@ public class GroceryDraftService {
 
         String oldSummary = lineSummary(line);
         line.setDeleted(true);
-        writeAudit(draft.getId(), userId, GroceryDraftConstants.AUDIT_REMOVE_LINE, line.getId(), oldSummary, null);
+        writeAudit(businessId, draft.getId(), userId, GroceryDraftConstants.AUDIT_REMOVE_LINE, line.getId(), oldSummary, null);
 
         lineRepository.saveAll(existing);
         recomputeTotals(draft, existing);
@@ -323,7 +323,7 @@ public class GroceryDraftService {
         draft.setIssuedAt(Instant.now());
         draft = draftRepository.save(draft);
 
-        writeAudit(draft.getId(), userId, GroceryDraftConstants.AUDIT_ISSUE, null, null,
+        writeAudit(businessId, draft.getId(), userId, GroceryDraftConstants.AUDIT_ISSUE, null, null,
                 "{\"invoiceId\":\"" + invoice.id() + "\",\"barcodeCode\":\"" + invoice.barcodeCode() + "\"}");
 
         return new IssueGroceryDraftResponse(
@@ -354,7 +354,7 @@ public class GroceryDraftService {
             draft.setCancelledReason(request.reason().trim());
         }
         draft = draftRepository.save(draft);
-        writeAudit(draft.getId(), userId, GroceryDraftConstants.AUDIT_CANCEL, null, null, null);
+        writeAudit(businessId, draft.getId(), userId, GroceryDraftConstants.AUDIT_CANCEL, null, null, null);
         return toResponse(draft, loadActiveLines(draftId));
     }
 
@@ -382,7 +382,7 @@ public class GroceryDraftService {
             existing.add(line);
             populateLineFromItem(line, requireItem(businessId, input.itemId()));
             applyQuantityAndPrice(line, input.quantity(), input.unitPrice(), input.discountAmount(), input.unitName());
-            writeAudit(draft.getId(), userId, GroceryDraftConstants.AUDIT_ADD_LINE, line.getId(), null, lineSummary(line));
+            writeAudit(businessId, draft.getId(), userId, GroceryDraftConstants.AUDIT_ADD_LINE, line.getId(), null, lineSummary(line));
             return;
         }
 
@@ -390,9 +390,9 @@ public class GroceryDraftService {
         applyQuantityAndPrice(line, input.quantity(), input.unitPrice(), input.discountAmount(), input.unitName());
         if (shouldDeleteLine(line)) {
             line.setDeleted(true);
-            writeAudit(draft.getId(), userId, GroceryDraftConstants.AUDIT_REMOVE_LINE, line.getId(), oldSummary, null);
+            writeAudit(businessId, draft.getId(), userId, GroceryDraftConstants.AUDIT_REMOVE_LINE, line.getId(), oldSummary, null);
         } else {
-            writeAudit(draft.getId(), userId, GroceryDraftConstants.AUDIT_UPDATE_LINE, line.getId(), oldSummary, lineSummary(line));
+            writeAudit(businessId, draft.getId(), userId, GroceryDraftConstants.AUDIT_UPDATE_LINE, line.getId(), oldSummary, lineSummary(line));
         }
     }
 
@@ -530,6 +530,7 @@ public class GroceryDraftService {
     }
 
     private void writeAudit(
+            String businessId,
             String draftId,
             String userId,
             String action,
@@ -538,6 +539,7 @@ public class GroceryDraftService {
             String newValue
     ) {
         GroceryDraftAuditLog log = new GroceryDraftAuditLog();
+        log.setBusinessId(businessId);
         log.setDraftId(draftId);
         log.setUserId(userId);
         log.setAction(action);

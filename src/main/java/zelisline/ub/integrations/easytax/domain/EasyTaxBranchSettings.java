@@ -29,6 +29,9 @@ public class EasyTaxBranchSettings {
     @Column(name = "branch_id", nullable = false, length = 36)
     private String branchId;
 
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @Column(name = "kra_branch_id", length = 32)
     private String kraBranchId;
 

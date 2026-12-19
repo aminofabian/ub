@@ -44,6 +44,7 @@ public class PlatformSokoMindSettingsService {
     private final PlatformSokoMindSettingsRepository repository;
     private final CredentialEncryptionService encryptionService;
     private final SokoMindProperties envProperties;
+    private final PlatformIntegrationSettingsService platformIntegrationSettingsService;
 
     @Transactional(readOnly = true)
     public SokoMindSettingsResponse getForSuperAdmin() {
@@ -114,20 +115,15 @@ public class PlatformSokoMindSettingsService {
             row.setAnthropicSmartModel(blankToNull(body.anthropicSmartModel()));
         }
 
-        if (body.deepseekApiKey() != null) {
-            row.setDeepseekApiKeyEnc(encryptOrClear(body.deepseekApiKey()));
+        if (body.deepseekApiKey() != null
+                || body.deepseekBaseUrl() != null
+                || body.deepseekHost() != null
+                || body.deepseekModel() != null) {
+            platformIntegrationSettingsService.updateDeepseekConfig(
+                    body.deepseekApiKey(), body.deepseekHost(), body.deepseekBaseUrl(), body.deepseekModel());
         }
         if (body.rapidapiDeepseekApiKey() != null) {
             row.setRapidapiDeepseekApiKeyEnc(encryptOrClear(body.rapidapiDeepseekApiKey()));
-        }
-        if (body.deepseekBaseUrl() != null) {
-            row.setDeepseekBaseUrl(normalizeUrl(blankToNull(body.deepseekBaseUrl())));
-        }
-        if (body.deepseekHost() != null) {
-            row.setDeepseekHost(stripScheme(blankToNull(body.deepseekHost())));
-        }
-        if (body.deepseekModel() != null) {
-            row.setDeepseekModel(blankToNull(body.deepseekModel()));
         }
 
         if (body.openrouterApiKey() != null) {
@@ -182,6 +178,7 @@ public class PlatformSokoMindSettingsService {
         var anthropicEnv = env.anthropic();
         var openrouterEnv = env.openrouter();
         var deepseekEnv = env.deepseek();
+        var canonicalDeepseek = platformIntegrationSettingsService.getForSuperAdmin();
 
         // Master switch: Super Admin DB OR emergency env force-enable.
         boolean enabled = row.isSokomindEnabled() || env.enabled();
@@ -194,10 +191,7 @@ public class PlatformSokoMindSettingsService {
                 secrets.readable
                         ? firstNonBlank(secrets.anthropicApiKey, anthropicEnv.apiKey())
                         : blankToNull(anthropicEnv.apiKey());
-        String deepseekKey =
-                secrets.readable
-                        ? firstNonBlank(secrets.deepseekApiKey, deepseekEnv.apiKey())
-                        : blankToNull(deepseekEnv.apiKey());
+        String deepseekKey = platformIntegrationSettingsService.resolveCatalogAi().apiKey();
         String rapidapiDeepseekKey =
                 secrets.readable
                         ? firstNonBlank(secrets.rapidapiDeepseekApiKey, deepseekEnv.rapidapiApiKey())
@@ -245,16 +239,9 @@ public class PlatformSokoMindSettingsService {
                         anthropicEnv.smartModel(),
                         DEFAULT_ANTHROPIC_SMART),
                 deepseekKey,
-                firstNonBlank(
-                        trimToNull(row.getDeepseekBaseUrl()),
-                        deepseekEnv.baseUrl(),
-                        DEFAULT_DEEPSEEK_URL),
-                firstNonBlank(
-                        trimToNull(row.getDeepseekHost()), deepseekEnv.host(), DEFAULT_DEEPSEEK_HOST),
-                firstNonBlank(
-                        trimToNull(row.getDeepseekModel()),
-                        deepseekEnv.model(),
-                        DEFAULT_DEEPSEEK_MODEL),
+                canonicalDeepseek.deepseekUrl(),
+                canonicalDeepseek.deepseekHost(),
+                canonicalDeepseek.deepseekModel(),
                 rapidapiDeepseekKey,
                 openrouterKey,
                 firstNonBlank(
@@ -292,6 +279,7 @@ public class PlatformSokoMindSettingsService {
         var anthropicEnv = env.anthropic();
         var openrouterEnv = env.openrouter();
         var deepseekEnv = env.deepseek();
+        var canonicalDeepseek = platformIntegrationSettingsService.getForSuperAdmin();
 
         return new SokoMindSettingsResponse(
                 row.isSokomindEnabled(),
@@ -327,18 +315,11 @@ public class PlatformSokoMindSettingsService {
                         trimToNull(row.getAnthropicSmartModel()),
                         anthropicEnv.smartModel(),
                         DEFAULT_ANTHROPIC_SMART),
-                secrets.hasDeepseekApiKey,
+                canonicalDeepseek.hasDeepseekApiKey(),
                 secrets.hasRapidapiDeepseekApiKey,
-                firstNonBlank(
-                        trimToNull(row.getDeepseekBaseUrl()),
-                        deepseekEnv.baseUrl(),
-                        DEFAULT_DEEPSEEK_URL),
-                firstNonBlank(
-                        trimToNull(row.getDeepseekHost()), deepseekEnv.host(), DEFAULT_DEEPSEEK_HOST),
-                firstNonBlank(
-                        trimToNull(row.getDeepseekModel()),
-                        deepseekEnv.model(),
-                        DEFAULT_DEEPSEEK_MODEL),
+                canonicalDeepseek.deepseekUrl(),
+                canonicalDeepseek.deepseekHost(),
+                canonicalDeepseek.deepseekModel(),
                 secrets.hasOpenrouterApiKey,
                 firstNonBlank(
                         trimToNull(row.getOpenrouterBaseUrl()),
@@ -396,12 +377,10 @@ public class PlatformSokoMindSettingsService {
                     true,
                     hasEncrypted(row.getOpenaiApiKeyEnc()),
                     hasEncrypted(row.getAnthropicApiKeyEnc()),
-                    hasEncrypted(row.getDeepseekApiKeyEnc()),
                     hasEncrypted(row.getRapidapiDeepseekApiKeyEnc()),
                     hasEncrypted(row.getOpenrouterApiKeyEnc()),
                     decryptOrNull(row.getOpenaiApiKeyEnc()),
                     decryptOrNull(row.getAnthropicApiKeyEnc()),
-                    decryptOrNull(row.getDeepseekApiKeyEnc()),
                     decryptOrNull(row.getRapidapiDeepseekApiKeyEnc()),
                     decryptOrNull(row.getOpenrouterApiKeyEnc()),
                     persistenceHint);
@@ -410,10 +389,8 @@ public class PlatformSokoMindSettingsService {
                     false,
                     hasEncrypted(row.getOpenaiApiKeyEnc()),
                     hasEncrypted(row.getAnthropicApiKeyEnc()),
-                    hasEncrypted(row.getDeepseekApiKeyEnc()),
                     hasEncrypted(row.getRapidapiDeepseekApiKeyEnc()),
                     hasEncrypted(row.getOpenrouterApiKeyEnc()),
-                    null,
                     null,
                     null,
                     null,
@@ -495,12 +472,10 @@ public class PlatformSokoMindSettingsService {
             boolean readable,
             boolean hasOpenaiApiKey,
             boolean hasAnthropicApiKey,
-            boolean hasDeepseekApiKey,
             boolean hasRapidapiDeepseekApiKey,
             boolean hasOpenrouterApiKey,
             String openaiApiKey,
             String anthropicApiKey,
-            String deepseekApiKey,
             String rapidapiDeepseekApiKey,
             String openrouterApiKey,
             String errorMessage

@@ -1366,6 +1366,7 @@ class ItemCatalogIT {
         supplierRepository.save(supplier);
 
         SupplierProduct link = new SupplierProduct();
+        link.setBusinessId(TENANT_A);
         link.setSupplierId(supplier.getId());
         link.setItemId(itemId);
         link.setPrimaryLink(true);

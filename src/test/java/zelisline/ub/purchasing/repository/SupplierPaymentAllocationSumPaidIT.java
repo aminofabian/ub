@@ -62,10 +62,10 @@ class SupplierPaymentAllocationSumPaidIT {
         paidB = invoice(BIZ_B, "800.00");
 
         String payA = payment(BIZ_A, "700.00");
-        allocate(payA, paidPartlyA, "300.00");
-        allocate(payA, paidPartlyA, "400.00");
+        allocate(BIZ_A, payA, paidPartlyA, "300.00");
+        allocate(BIZ_A, payA, paidPartlyA, "400.00");
         String payB = payment(BIZ_B, "800.00");
-        allocate(payB, paidB, "800.00");
+        allocate(BIZ_B, payB, paidB, "800.00");
     }
 
     @AfterEach
@@ -128,8 +128,9 @@ class SupplierPaymentAllocationSumPaidIT {
         return supplierPaymentRepository.save(p).getId();
     }
 
-    private void allocate(String paymentId, String invoiceId, String amount) {
+    private void allocate(String businessId, String paymentId, String invoiceId, String amount) {
         SupplierPaymentAllocation a = new SupplierPaymentAllocation();
+        a.setBusinessId(businessId);
         a.setSupplierPaymentId(paymentId);
         a.setSupplierInvoiceId(invoiceId);
         a.setAmount(new BigDecimal(amount));

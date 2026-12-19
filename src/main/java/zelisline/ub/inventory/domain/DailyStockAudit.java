@@ -63,6 +63,7 @@ public class DailyStockAudit {
 
     public void addItem(String itemId, int sortOrder) {
         DailyStockAuditItem row = new DailyStockAuditItem();
+        row.setBusinessId(businessId);
         row.setAuditId(id);
         row.setItemId(itemId);
         row.setSortOrder(sortOrder);

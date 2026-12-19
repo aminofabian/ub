@@ -17,6 +17,9 @@ public class CategoryPriceRule {
     @EmbeddedId
     private CategoryPriceRuleId id;
 
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @Column(name = "precedence", nullable = false)
     private int precedence;
 }

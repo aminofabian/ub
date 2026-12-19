@@ -23,6 +23,10 @@ public class PurchaseOrderLine {
     @Column(name = "id", nullable = false, length = 36)
     private String id;
 
+    /** Tenant key copied from the purchase order; the contract migration makes it required. */
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @Column(name = "purchase_order_id", nullable = false, length = 36)
     private String purchaseOrderId;
 

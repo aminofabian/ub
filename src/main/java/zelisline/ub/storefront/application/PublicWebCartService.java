@@ -130,6 +130,7 @@ public class PublicWebCartService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Cart is full");
         }
         WebCartLine line = row.orElseGet(() -> newWebLine(cartId, itemId));
+        line.setBusinessId(cart.getBusinessId());
         line.setQuantity(q);
         webCartLineRepository.save(line);
         touchCart(cart);

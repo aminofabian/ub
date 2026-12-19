@@ -28,6 +28,7 @@ import zelisline.ub.identity.domain.User;
 import zelisline.ub.identity.domain.UserStatus;
 import zelisline.ub.identity.repository.SuperAdminRepository;
 import zelisline.ub.identity.repository.UserRepository;
+import zelisline.ub.serving.repository.ServingTicketCounterRepository;
 import zelisline.ub.serving.repository.ServingTicketEventRepository;
 import zelisline.ub.serving.repository.ServingTicketNoteRepository;
 import zelisline.ub.serving.repository.ServingTicketPointRepository;
@@ -78,6 +79,9 @@ class ServingPortalIT {
     private ServingTicketRepository servingTicketRepository;
 
     @Autowired
+    private ServingTicketCounterRepository servingTicketCounterRepository;
+
+    @Autowired
     private ServingTicketNoteRepository servingTicketNoteRepository;
 
     @Autowired
@@ -101,6 +105,7 @@ class ServingPortalIT {
         servingTicketNoteRepository.deleteAll();
         servingTicketEventRepository.deleteAll();
         servingTicketRepository.deleteAll();
+        servingTicketCounterRepository.deleteAll();
         supportMessageRepository.deleteAll();
         supportConversationRepository.deleteAll();
         userRepository.deleteAll();

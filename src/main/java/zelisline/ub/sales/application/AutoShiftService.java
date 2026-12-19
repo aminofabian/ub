@@ -115,6 +115,7 @@ public class AutoShiftService {
 
     private void recordAudit(Shift s, String businessId, String userId) {
         ShiftAuditLog log = new ShiftAuditLog();
+        log.setBusinessId(businessId);
         log.setShiftId(s.getId());
         log.setEventType(SalesConstants.AUDIT_SHIFT_OPENED);
         log.setPerformedBy(userId);

@@ -378,7 +378,7 @@ public class BillService {
         bill.setClosedBy(userId);
         bill.setClosedAt(now);
         billRepository.saveAndFlush(bill);
-        activity.record(orderId, userId,
+        activity.record(businessId, orderId, userId,
                 OrderBill.COMP.equals(status) ? OrderActivityService.BILL_COMP : OrderActivityService.BILL_UNPAID, null,
                 "Bill " + bill.getBillNo() + (OrderBill.COMP.equals(status) ? " on the house" : " left unpaid")
                         + " — " + bill.getReason());

@@ -513,7 +513,8 @@ class DesktopSyncPullServiceTest {
         server.verify();
         assertEquals(0, inserted, "an existing sale is not counted as new");
         verify(saleItemRepository).save(argThat(item ->
-            "line-2".equals(item.getId()) && "sale-1".equals(item.getSaleId())));
+            "line-2".equals(item.getId()) && "sale-1".equals(item.getSaleId())
+                && LOCAL_BUSINESS.equals(item.getBusinessId())));
         verify(saleItemRepository, never()).save(argThat(item -> "line-1".equals(item.getId())));
         verify(saleRepository, never()).save(any());
     }

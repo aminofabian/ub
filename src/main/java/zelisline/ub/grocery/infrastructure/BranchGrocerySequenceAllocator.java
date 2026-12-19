@@ -6,12 +6,14 @@ import org.springframework.transaction.annotation.Transactional;
 import lombok.RequiredArgsConstructor;
 import zelisline.ub.grocery.domain.BranchGrocerySequence;
 import zelisline.ub.grocery.repository.BranchGrocerySequenceRepository;
+import zelisline.ub.tenancy.repository.BranchRepository;
 
 @Component
 @RequiredArgsConstructor
 public class BranchGrocerySequenceAllocator {
 
     private final BranchGrocerySequenceRepository repository;
+    private final BranchRepository branchRepository;
 
     @Transactional
     public long allocateCounterNumber(String branchId) {
@@ -19,6 +21,8 @@ public class BranchGrocerySequenceAllocator {
                 .orElseGet(() -> {
                     BranchGrocerySequence created = new BranchGrocerySequence();
                     created.setBranchId(branchId);
+                    created.setBusinessId(branchRepository.findById(branchId)
+                            .orElseThrow().getBusinessId());
                     created.setNextCounter(1L);
                     return repository.save(created);
                 });

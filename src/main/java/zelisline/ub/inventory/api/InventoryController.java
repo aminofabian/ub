@@ -170,7 +170,7 @@ public class InventoryController {
     }
 
     @PostMapping("/wastage")
-    @PreAuthorize("hasPermission(null, 'inventory.write')")
+    @PreAuthorize("hasPermission(null, 'inventory.write') or hasPermission(null, 'inventory.wastage.write')")
     @ResponseStatus(HttpStatus.CREATED)
     public InventoryMutationResponse wastage(
             @Valid @RequestBody PostStandaloneWastageRequest body,

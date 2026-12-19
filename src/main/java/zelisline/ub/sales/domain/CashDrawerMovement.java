@@ -28,6 +28,9 @@ public class CashDrawerMovement {
     @Column(name = "id", nullable = false, length = 36)
     private String id;
 
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @Column(name = "shift_id", nullable = false, length = 36)
     private String shiftId;
 

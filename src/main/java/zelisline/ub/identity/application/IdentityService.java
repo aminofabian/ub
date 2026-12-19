@@ -791,6 +791,7 @@ public class IdentityService {
         for (String itemTypeId : deduped) {
             UserItemType row = new UserItemType();
             row.setId(new UserItemType.Id(userId, itemTypeId));
+            row.setBusinessId(businessId);
             userItemTypeRepository.save(row);
         }
         return userItemTypeRepository.findItemTypeIdsByUserId(userId);

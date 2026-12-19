@@ -353,6 +353,7 @@ public class CashDrawerLedgerService {
             return;
         }
         CashDrawerMovement m = new CashDrawerMovement();
+        m.setBusinessId(shiftRepository.findById(shiftId).orElseThrow().getBusinessId());
         m.setShiftId(shiftId);
         m.setEventType(eventType);
         m.setReferenceId(referenceId);

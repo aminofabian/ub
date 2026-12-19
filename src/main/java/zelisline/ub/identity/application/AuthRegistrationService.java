@@ -543,6 +543,7 @@ public class AuthRegistrationService {
         String raw = newRawToken();
         String otp = newOtpCode();
         EmailVerificationToken token = new EmailVerificationToken();
+        token.setBusinessId(user.getBusinessId());
         token.setUserId(user.getId());
         token.setTokenHash(TokenHasher.sha256Hex(raw));
         token.setOtpHash(TokenHasher.sha256Hex(otp));

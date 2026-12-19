@@ -43,6 +43,7 @@ public class UserInvitationService {
         }
         String raw = newSecureToken();
         PasswordResetToken token = new PasswordResetToken();
+        token.setBusinessId(businessId);
         token.setUserId(user.getId());
         token.setTokenHash(TokenHasher.sha256Hex(raw));
         token.setExpiresAt(Instant.now().plus(inviteTtlHours, ChronoUnit.HOURS));

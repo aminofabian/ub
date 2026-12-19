@@ -23,6 +23,10 @@ public class WebCartLine {
     @Column(name = "id", nullable = false, length = 36)
     private String id;
 
+    /** Tenant key copied from the cart; the contract migration makes it required. */
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @Column(name = "cart_id", nullable = false, length = 36)
     private String cartId;
 

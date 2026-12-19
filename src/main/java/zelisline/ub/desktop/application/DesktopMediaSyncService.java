@@ -115,6 +115,7 @@ public class DesktopMediaSyncService {
                 .orElseGet(() -> {
                     ItemImage created = new ItemImage();
                     created.setId(d.id());
+                    created.setBusinessId(localId);
                     created.setItemId(d.itemId());
                     created.setProvider(ItemImageStorageProvider.LEGACY);
                     return created;

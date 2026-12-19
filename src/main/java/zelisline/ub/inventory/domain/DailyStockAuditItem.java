@@ -23,6 +23,9 @@ public class DailyStockAuditItem {
     @Column(name = "item_id", nullable = false, length = 36)
     private String itemId;
 
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @Column(name = "sort_order", nullable = false)
     private int sortOrder;
 }

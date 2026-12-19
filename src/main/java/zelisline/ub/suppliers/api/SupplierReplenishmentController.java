@@ -65,7 +65,7 @@ public class SupplierReplenishmentController {
         String branchId = branchResolutionService.requireBranchForLockedRole(
                 principal.roleId(), principal.branchId(), body.branchId());
         return supplierReplenishmentService.generateDraft(
-                businessId, supplierId, branchId, principal.userId());
+                businessId, supplierId, branchId, principal.userId(), body.activityWindowDays());
     }
 
     @GetMapping

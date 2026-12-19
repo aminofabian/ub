@@ -96,6 +96,7 @@ public class DrawoutMirrorWriter {
                 row.setShiftId(shift.getId());
                 row.setCreatedAt(d.createdAt());
             }
+            row.setBusinessId(businessId);
             row.setRegisterId(null);
             row.setRecurringItemId(null);
             row.setCategory(d.category());

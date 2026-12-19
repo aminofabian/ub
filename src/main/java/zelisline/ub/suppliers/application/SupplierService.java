@@ -328,6 +328,7 @@ public class SupplierService {
         contactUniquenessService.assertPhoneAvailable(businessId, phone, supplierId);
         contactUniquenessService.assertEmailAvailable(businessId, email, supplierId);
         SupplierContact c = new SupplierContact();
+        c.setBusinessId(businessId);
         c.setSupplierId(supplierId);
         c.setName(blankToNull(body.name()));
         c.setRoleLabel(blankToNull(body.roleLabel()));

@@ -93,6 +93,7 @@ class PasswordResetIT {
         userRepository.save(user);
 
         PasswordResetToken token = new PasswordResetToken();
+        token.setBusinessId(user.getBusinessId());
         token.setUserId(user.getId());
         token.setTokenHash(TokenHasher.sha256Hex(RAW_TOKEN));
         token.setExpiresAt(Instant.now().plus(1, ChronoUnit.HOURS));

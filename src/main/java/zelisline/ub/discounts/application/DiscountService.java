@@ -423,6 +423,7 @@ public class DiscountService {
                 id.setDiscountId(discountId);
                 id.setItemId(itemId);
                 row.setId(id);
+                row.setBusinessId(discount.getBusinessId());
                 discountItemRepository.save(row);
             }
         }
@@ -433,6 +434,7 @@ public class DiscountService {
                 id.setDiscountId(discountId);
                 id.setCategoryId(categoryId);
                 row.setId(id);
+                row.setBusinessId(discount.getBusinessId());
                 discountCategoryRepository.save(row);
             }
         }
@@ -443,6 +445,7 @@ public class DiscountService {
                 id.setDiscountId(discountId);
                 id.setSupplierId(supplierId);
                 row.setId(id);
+                row.setBusinessId(discount.getBusinessId());
                 row.setIncludeAnyLinked(Boolean.TRUE.equals(includeAnyLinked));
                 discountSupplierRepository.save(row);
             }
@@ -453,6 +456,7 @@ public class DiscountService {
             id.setDiscountId(discountId);
             id.setItemId(excludedId);
             row.setId(id);
+            row.setBusinessId(discount.getBusinessId());
             discountExclusionRepository.save(row);
         }
     }

@@ -215,6 +215,7 @@ public class SalePaymentAdjustService {
         int order = 0;
         for (NormalizedPayment p : newPayments) {
             SalePayment row = new SalePayment();
+            row.setBusinessId(businessId);
             row.setSaleId(saleId);
             row.setMethod(p.method());
             row.setAmount(p.amount());
@@ -348,7 +349,7 @@ public class SalePaymentAdjustService {
                 entry.credit(accountId, amt.abs());
             }
         }
-        ledgerPostingPort.post(entry);
+        ledgerPostingPort.postNextRevision(entry);
     }
 
     private static Map<String, BigDecimal> tenderByLedgerCode(List<SalePayment> payments) {

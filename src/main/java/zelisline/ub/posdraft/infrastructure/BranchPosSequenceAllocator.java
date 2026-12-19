@@ -6,12 +6,14 @@ import org.springframework.transaction.annotation.Transactional;
 import lombok.RequiredArgsConstructor;
 import zelisline.ub.posdraft.domain.BranchPosSequence;
 import zelisline.ub.posdraft.repository.BranchPosSequenceRepository;
+import zelisline.ub.tenancy.repository.BranchRepository;
 
 @Component
 @RequiredArgsConstructor
 public class BranchPosSequenceAllocator {
 
     private final BranchPosSequenceRepository repository;
+    private final BranchRepository branchRepository;
 
     @Transactional
     public long allocateTicketNumber(String branchId) {
@@ -19,6 +21,8 @@ public class BranchPosSequenceAllocator {
                 .orElseGet(() -> {
                     BranchPosSequence created = new BranchPosSequence();
                     created.setBranchId(branchId);
+                    created.setBusinessId(branchRepository.findById(branchId)
+                            .orElseThrow().getBusinessId());
                     created.setNextTicket(1L);
                     return repository.save(created);
                 });

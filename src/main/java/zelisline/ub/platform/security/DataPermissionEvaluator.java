@@ -71,6 +71,13 @@ public class DataPermissionEvaluator implements PermissionEvaluator {
                     tenant.roleId()
             );
         }
+        if ("inventory.wastage.write".equals(perm)) {
+            // The till's spoils switch opens this one write, not inventory.write.
+            return inventoryAccess.grantsDelegatedWastageWrite(
+                    tenant.businessId(),
+                    tenant.roleId()
+            );
+        }
         if ("suppliers.write".equals(perm)) {
             return inventoryAccess.grantsDelegatedSupplierWrite(
                     tenant.businessId(),

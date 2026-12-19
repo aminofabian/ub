@@ -32,6 +32,12 @@ public interface JournalEntryRepository extends JpaRepository<JournalEntry, Stri
             String sourceId
     );
 
+    List<JournalEntry> findAllByBusinessIdAndSourceTypeAndSourceIdOrderByRevisionDescIdDesc(
+            String businessId,
+            String sourceType,
+            String sourceId
+    );
+
     /**
      * Batch-clearance journals that debited shrinkage ({@code 5210}) for equity-funded
      * supply batches (opening / stock-count gain), with no correction journal yet.

@@ -414,6 +414,7 @@ class SaleSlice2IT {
         Sale sale = saleRepository.findById(saleId).orElseThrow();
         List<JournalLine> lines = journalLineRepository.findByJournalEntryId(sale.getJournalEntryId());
         assertJournalBalanced(lines);
+        assertThat(lines).allMatch(line -> TENANT.equals(line.getBusinessId()));
         assertThat(lines).hasSize(4);
 
         StockMovement sm = stockMovementRepository.findAll().stream()
@@ -818,6 +819,7 @@ class SaleSlice2IT {
         assertThat(sales).hasSize(1);
         List<SalePayment> pays = salePaymentRepository.findBySaleIdOrderBySortOrderAsc(sales.getFirst().getId());
         assertThat(pays).hasSize(2);
+        assertThat(pays).allMatch(payment -> TENANT.equals(payment.getBusinessId()));
         assertThat(pays.getFirst().getSortOrder()).isZero();
         assertThat(pays.get(1).getSortOrder()).isEqualTo(1);
     }
@@ -2034,6 +2036,7 @@ class SaleSlice2IT {
         List<SaleItem> items = saleItemRepository.findBySaleIdOrderByLineIndexAsc(saleId);
         assertThat(items).hasSize(1);
         SaleItem line = items.getFirst();
+        assertThat(line.getBusinessId()).isEqualTo(TENANT);
         assertThat(line.getLineTotal()).isEqualByComparingTo(new BigDecimal("180.00"));
         assertThat(line.getCostTotal()).isEqualByComparingTo(new BigDecimal("120.00"));
         assertThat(line.getProfit()).isEqualByComparingTo(new BigDecimal("60.00"));

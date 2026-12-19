@@ -205,6 +205,7 @@ public class PathAPurchaseService {
         itemRepository.findByIdAndBusinessIdAndDeletedAtIsNull(req.itemId(), businessId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Item not found"));
         PurchaseOrderLine line = new PurchaseOrderLine();
+        line.setBusinessId(businessId);
         line.setPurchaseOrderId(po.getId());
         line.setSortOrder(purchaseOrderLineRepository.maxSortOrder(po.getId()) + 1);
         line.setItemId(req.itemId());
@@ -484,6 +485,7 @@ public class PathAPurchaseService {
             grniTotal = grniTotal.add(lineMoney);
 
             GoodsReceiptLine gl = new GoodsReceiptLine();
+            gl.setBusinessId(grn.getBusinessId());
             gl.setGoodsReceiptId(grn.getId());
             gl.setPurchaseOrderLineId(pol.getId());
             gl.setQtyReceived(incoming);
@@ -781,6 +783,7 @@ public class PathAPurchaseService {
         int sort = 0;
         for (PostGrnSupplierInvoiceLineInput il : req.lines()) {
             SupplierInvoiceLine sil = new SupplierInvoiceLine();
+            sil.setBusinessId(inv.getBusinessId());
             sil.setInvoiceId(inv.getId());
             String name = itemNames.get(il.itemId());
             sil.setDescription(

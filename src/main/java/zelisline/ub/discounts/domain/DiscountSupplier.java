@@ -20,6 +20,9 @@ public class DiscountSupplier {
     @EmbeddedId
     private DiscountSupplierId id;
 
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @Column(name = "include_any_linked", nullable = false)
     private boolean includeAnyLinked;
 

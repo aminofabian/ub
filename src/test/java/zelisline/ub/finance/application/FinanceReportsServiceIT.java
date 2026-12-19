@@ -194,6 +194,7 @@ class FinanceReportsServiceIT {
         sale.setSoldAt(soldAt);
         saleRepository.save(sale);
         SaleItem line = new SaleItem();
+        line.setBusinessId(sale.getBusinessId());
         line.setSaleId(sale.getId());
         line.setLineIndex(0);
         line.setItemId(UUID.randomUUID().toString());
@@ -249,6 +250,7 @@ class FinanceReportsServiceIT {
         sale.setSoldAt(noon);
         saleRepository.save(sale);
         SaleItem line = new SaleItem();
+        line.setBusinessId(sale.getBusinessId());
         line.setSaleId(sale.getId());
         line.setLineIndex(0);
         line.setItemId(UUID.randomUUID().toString());
@@ -272,6 +274,7 @@ class FinanceReportsServiceIT {
         refund.setRefundedAt(noon.plusSeconds(60));
         refundRepository.save(refund);
         RefundLine refundLine = new RefundLine();
+        refundLine.setBusinessId(refund.getBusinessId());
         refundLine.setRefundId(refund.getId());
         refundLine.setSaleItemId(line.getId());
         refundLine.setQuantity(new BigDecimal("4.0000"));
@@ -318,6 +321,7 @@ class FinanceReportsServiceIT {
         sale.setSoldAt(noon);
         saleRepository.save(sale);
         SaleItem line = new SaleItem();
+        line.setBusinessId(sale.getBusinessId());
         line.setSaleId(sale.getId());
         line.setLineIndex(0);
         line.setItemId(UUID.randomUUID().toString());
@@ -515,6 +519,7 @@ class FinanceReportsServiceIT {
         je.setMemo(sourceType + " fixture");
         journalEntryRepository.save(je);
         for (JournalLine line : lines) {
+            line.setBusinessId(je.getBusinessId());
             line.setJournalEntryId(je.getId());
             journalLineRepository.save(line);
         }

@@ -1765,6 +1765,7 @@ public class ItemCatalogService {
                 ? request.sortOrder()
                 : itemImageRepository.maxSortOrderForItem(itemId) + 1;
         ItemImage img = new ItemImage();
+        img.setBusinessId(businessId);
         img.setItemId(itemId);
         img.setSortOrder(sortOrder);
         img.setWidth(request.width());
@@ -1811,6 +1812,7 @@ public class ItemCatalogService {
         CloudinaryUploadResult r = cloudinaryImageService.uploadImage(bytes, originalFilename, businessId, itemId);
         int sortOrder = itemImageRepository.maxSortOrderForItem(itemId) + 1;
         ItemImage img = new ItemImage();
+        img.setBusinessId(businessId);
         img.setItemId(itemId);
         img.setProvider(ItemImageStorageProvider.CLOUDINARY);
         img.setCloudinaryPublicId(r.publicId());

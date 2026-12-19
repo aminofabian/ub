@@ -340,6 +340,7 @@ class PathAPurchaseIT {
         rice.setBuyingPrice(new BigDecimal("50.00"));
         itemRepository.save(rice);
         SupplierProduct link = new SupplierProduct();
+        link.setBusinessId(TENANT);
         link.setSupplierId(supplierId);
         link.setItemId(itemId);
         link.setDefaultCostPrice(new BigDecimal("50.0000"));

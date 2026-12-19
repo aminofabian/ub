@@ -224,6 +224,7 @@ class SupplierMonthlySpendIT {
         supplierInvoiceRepository.save(si);
 
         SupplierInvoiceLine line = new SupplierInvoiceLine();
+        line.setBusinessId(si.getBusinessId());
         line.setInvoiceId(si.getId());
         line.setDescription("goods");
         line.setItemId(itemId);

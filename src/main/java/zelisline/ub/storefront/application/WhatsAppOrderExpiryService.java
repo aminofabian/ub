@@ -240,17 +240,10 @@ public class WhatsAppOrderExpiryService {
         webOrderRepository.save(order);
     }
 
-    /** Align item-level stock with summed batches before re-picking (mirrors checkout). */
+    /** Rebuild the business-wide item projection from active batches before re-picking. */
     private void reconcileCurrentStockFromBatches(Item item, String businessId, String branchId) {
-        List<Object[]> rows = inventoryBatchRepository.sumQuantityRemainingForItemsAtBranch(
-                businessId,
-                branchId,
-                InventoryConstants.BATCH_STATUS_ACTIVE,
-                List.of(item.getId()));
-        BigDecimal sum = BigDecimal.ZERO;
-        if (!rows.isEmpty() && rows.getFirst()[1] instanceof BigDecimal bd) {
-            sum = bd;
-        }
+        BigDecimal sum = inventoryBatchRepository.sumQuantityRemainingForItemForBusiness(
+                businessId, InventoryConstants.BATCH_STATUS_ACTIVE, item.getId());
         item.setCurrentStock(round(sum));
         itemRepository.save(item);
     }

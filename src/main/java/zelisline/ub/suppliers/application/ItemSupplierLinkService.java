@@ -166,6 +166,7 @@ public class ItemSupplierLinkService {
         SupplierProduct sp = supplierProductRepository.findBySupplierIdAndItemId(supplier.getId(), itemId).orElse(null);
         if (sp == null) {
             SupplierProduct created = new SupplierProduct();
+            created.setBusinessId(businessId);
             created.setSupplierId(supplier.getId());
             created.setItemId(itemId);
             created.setSupplierSku(blankToNull(body.supplierSku()));

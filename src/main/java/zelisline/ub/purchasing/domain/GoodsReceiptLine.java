@@ -22,6 +22,10 @@ public class GoodsReceiptLine {
     @Column(name = "id", nullable = false, length = 36)
     private String id;
 
+    /** Tenant key copied from the goods receipt; the contract migration makes it required. */
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @Column(name = "goods_receipt_id", nullable = false, length = 36)
     private String goodsReceiptId;
 

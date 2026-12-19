@@ -1,5 +1,8 @@
 package zelisline.ub.finance.application;
 
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.springframework.stereotype.Service;
@@ -22,63 +25,111 @@ public class LedgerPostingService implements LedgerPostingPort {
     @Override
     @Transactional
     public String post(JournalEntry entry) {
-        ledgerBootstrapService.ensureStandardAccounts(entry.getBusinessId());
-        entry.assertBalanced();
-        journalEntryRepository.save(entry);
-        for (JournalLine line : entry.getLines()) {
-            line.setJournalEntryId(entry.getId());
-        }
-        journalLineRepository.saveAll(entry.getLines());
+        prepare(entry);
+        entry.setRevision(1);
+        entry.setReversalOfId(null);
+        persist(entry);
+        return entry.getId();
+    }
+
+    @Override
+    @Transactional
+    public String postNextRevision(JournalEntry entry) {
+        prepare(entry);
+        List<JournalEntry> history = history(entry.getBusinessId(), entry.getSourceType(), entry.getSourceId());
+        entry.setRevision(history.isEmpty() ? 1 : history.getFirst().getRevision() + 1);
+        entry.setReversalOfId(null);
+        persist(entry);
         return entry.getId();
     }
 
     @Override
     @Transactional
     public String replace(String businessId, String sourceType, String sourceId, JournalEntry entry) {
-        ledgerBootstrapService.ensureStandardAccounts(businessId);
-        entry.assertBalanced();
-        List<JournalEntry> matches = journalEntryRepository
-                .findAllByBusinessIdAndSourceTypeAndSourceIdOrderByCreatedAtAscIdAsc(
-                        businessId, sourceType, sourceId);
-        if (matches.isEmpty()) {
+        prepare(entry);
+        List<JournalEntry> history = history(businessId, sourceType, sourceId);
+        if (history.isEmpty()) {
             throw new IllegalStateException(
                     "Journal entry not found for replacement: " + sourceType + "/" + sourceId);
         }
-        // Keep the oldest; drop duplicate journals left by partial/double posts.
-        JournalEntry existing = matches.getFirst();
-        for (int i = 1; i < matches.size(); i++) {
-            deleteJournalEntry(matches.get(i));
+        JournalEntry current = history.getFirst();
+        if (current.getReversalOfId() != null) {
+            throw new IllegalStateException(
+                    "Journal entry is already reversed: " + current.getId());
         }
-        List<JournalLine> oldLines = journalLineRepository.findByJournalEntryId(existing.getId());
-        if (!oldLines.isEmpty()) {
-            journalLineRepository.deleteAll(oldLines);
-        }
-        existing.setEntryDate(entry.getEntryDate());
-        existing.setMemo(entry.getMemo());
-        journalEntryRepository.save(existing);
-        for (JournalLine line : entry.getLines()) {
-            line.setJournalEntryId(existing.getId());
-        }
-        journalLineRepository.saveAll(entry.getLines());
-        return existing.getId();
+        persist(reversal(current, current.getRevision() + 1));
+        entry.setBusinessId(businessId);
+        entry.setSourceType(sourceType);
+        entry.setSourceId(sourceId);
+        entry.setRevision(current.getRevision() + 2);
+        entry.setReversalOfId(null);
+        persist(entry);
+        return entry.getId();
     }
 
     @Override
     @Transactional
-    public void deleteBySource(String businessId, String sourceType, String sourceId) {
-        List<JournalEntry> matches = journalEntryRepository
-                .findAllByBusinessIdAndSourceTypeAndSourceIdOrderByCreatedAtAscIdAsc(
-                        businessId, sourceType, sourceId);
-        for (JournalEntry existing : matches) {
-            deleteJournalEntry(existing);
+    public void reverseBySource(String businessId, String sourceType, String sourceId) {
+        List<JournalEntry> history = history(businessId, sourceType, sourceId);
+        if (history.isEmpty()) {
+            return;
+        }
+        JournalEntry current = history.getFirst();
+        if (current.getReversalOfId() != null) {
+            return;
+        }
+        persist(reversal(current, current.getRevision() + 1));
+    }
+
+    private void prepare(JournalEntry entry) {
+        ledgerBootstrapService.ensureStandardAccounts(entry.getBusinessId());
+        entry.assertBalanced();
+        for (JournalLine line : entry.getLines()) {
+            line.setBusinessId(entry.getBusinessId());
         }
     }
 
-    private void deleteJournalEntry(JournalEntry existing) {
-        List<JournalLine> oldLines = journalLineRepository.findByJournalEntryId(existing.getId());
-        if (!oldLines.isEmpty()) {
-            journalLineRepository.deleteAll(oldLines);
+    private void persist(JournalEntry entry) {
+        journalEntryRepository.saveAndFlush(entry);
+        for (JournalLine line : entry.getLines()) {
+            line.setJournalEntryId(entry.getId());
         }
-        journalEntryRepository.delete(existing);
+        journalLineRepository.saveAll(entry.getLines());
+    }
+
+    private List<JournalEntry> history(String businessId, String sourceType, String sourceId) {
+        return journalEntryRepository
+                .findAllByBusinessIdAndSourceTypeAndSourceIdOrderByRevisionDescIdDesc(
+                        businessId, sourceType, sourceId);
+    }
+
+    private JournalEntry reversal(JournalEntry current, int revision) {
+        List<JournalLine> oldLines = journalLineRepository.findByJournalEntryId(current.getId());
+        if (oldLines.isEmpty()) {
+            throw new IllegalStateException("Cannot reverse a journal with no lines: " + current.getId());
+        }
+        JournalEntry reversal = new JournalEntry();
+        reversal.setBusinessId(current.getBusinessId());
+        reversal.setBranchId(current.getBranchId());
+        reversal.setEntryDate(LocalDate.now(ZoneOffset.UTC));
+        reversal.setSourceType(current.getSourceType());
+        reversal.setSourceId(current.getSourceId());
+        reversal.setRevision(revision);
+        reversal.setReversalOfId(current.getId());
+        reversal.setMemo("Reversal of journal " + current.getId());
+        List<JournalLine> lines = new ArrayList<>(oldLines.size());
+        for (JournalLine line : oldLines) {
+            JournalLine mirrored = new JournalLine();
+            mirrored.setLedgerAccountId(line.getLedgerAccountId());
+            mirrored.setDebit(line.getCredit());
+            mirrored.setCredit(line.getDebit());
+            lines.add(mirrored);
+        }
+        reversal.setLines(lines);
+        for (JournalLine line : lines) {
+            line.setBusinessId(current.getBusinessId());
+        }
+        reversal.assertBalanced();
+        return reversal;
     }
 }

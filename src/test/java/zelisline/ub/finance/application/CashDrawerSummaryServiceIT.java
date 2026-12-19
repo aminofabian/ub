@@ -181,6 +181,7 @@ class CashDrawerSummaryServiceIT {
         saleRepository.save(sale);
 
         SalePayment salePayment = new SalePayment();
+        salePayment.setBusinessId(sale.getBusinessId());
         salePayment.setSaleId(sale.getId());
         salePayment.setMethod("cash");
         salePayment.setAmount(new BigDecimal("50.00"));
@@ -198,6 +199,7 @@ class CashDrawerSummaryServiceIT {
         refundRepository.save(refund);
 
         RefundPayment refundPayment = new RefundPayment();
+        refundPayment.setBusinessId(refund.getBusinessId());
         refundPayment.setRefundId(refund.getId());
         refundPayment.setMethod("cash");
         refundPayment.setAmount(new BigDecimal("10.00"));

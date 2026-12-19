@@ -331,6 +331,7 @@ class CashDrawerLedgerIT {
         sale.setReceiptNo(1L);
         saleRepository.save(sale);
         SalePayment payment = new SalePayment();
+        payment.setBusinessId(sale.getBusinessId());
         payment.setSaleId(sale.getId());
         payment.setMethod(SalesConstants.PAYMENT_METHOD_CASH);
         payment.setAmount(new BigDecimal("700.00"));
@@ -339,6 +340,7 @@ class CashDrawerLedgerIT {
 
         // Approved drawout of 500.
         CashDrawout drawout = new CashDrawout();
+        drawout.setBusinessId(TENANT);
         drawout.setShiftId(shiftId);
         drawout.setCategory(SalesConstants.DRAWOUT_CATEGORY_PETTY_CASH);
         drawout.setAmount(new BigDecimal("500.00"));

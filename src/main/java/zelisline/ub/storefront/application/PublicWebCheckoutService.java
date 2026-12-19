@@ -203,6 +203,7 @@ public class PublicWebCheckoutService {
 
         for (PublicWebCartService.CheckoutLine line : elig.lines()) {
             WebOrderLine ol = new WebOrderLine();
+            ol.setBusinessId(businessId);
             ol.setOrderId(order.getId());
             ol.setItemId(line.item().getId());
             Item item = line.item();
@@ -289,20 +290,13 @@ public class PublicWebCheckoutService {
     }
 
     /**
-     * Align {@link Item#getCurrentStock()} with summed batch quantities so the batch picker's aggregate
-     * adjustment matches physical FIFO/FEFO allocations (avoids failure when batches were updated without
-     * refreshing the item-level counter).
+     * Rebuild the business-wide {@link Item#getCurrentStock()} projection from active batches
+     * before the batch picker adjusts it. The branch argument is retained for existing callers;
+     * branch staff must read their on-hand from batches, never from this business-wide field.
      */
     public void reconcileCurrentStockFromBatches(Item item, String businessId, String branchId) {
-        List<Object[]> rows = inventoryBatchRepository.sumQuantityRemainingForItemsAtBranch(
-                businessId,
-                branchId,
-                InventoryConstants.BATCH_STATUS_ACTIVE,
-                List.of(item.getId()));
-        BigDecimal sum = BigDecimal.ZERO;
-        if (!rows.isEmpty() && rows.getFirst()[1] instanceof BigDecimal bd) {
-            sum = bd;
-        }
+        BigDecimal sum = inventoryBatchRepository.sumQuantityRemainingForItemForBusiness(
+                businessId, InventoryConstants.BATCH_STATUS_ACTIVE, item.getId());
         item.setCurrentStock(sum.setScale(QTY_SCALE, RoundingMode.HALF_UP));
         itemRepository.save(item);
     }

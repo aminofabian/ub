@@ -765,6 +765,7 @@ class MarketplaceAttachSelectionIT {
 
     private String saveLink(String supplierId, String itemId) {
         SupplierProduct link = new SupplierProduct();
+        link.setBusinessId(supplierRepository.findById(supplierId).orElseThrow().getBusinessId());
         link.setSupplierId(supplierId);
         link.setItemId(itemId);
         link.setActive(true);

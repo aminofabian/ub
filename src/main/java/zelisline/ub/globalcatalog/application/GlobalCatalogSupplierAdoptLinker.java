@@ -54,7 +54,7 @@ public class GlobalCatalogSupplierAdoptLinker {
         }
 
         Supplier supplier = getOrCreateTenantSupplier(businessId, template);
-        upsertPrimaryLink(item.getId(), supplier.getId(), primary);
+        upsertPrimaryLink(businessId, item.getId(), supplier.getId(), primary);
         systemUnassignedLinkDemoter.demote(businessId, item.getId());
         primaryService.normalizeAfterChange(businessId, item.getId());
         return Optional.of(supplier.getId());
@@ -82,12 +82,14 @@ public class GlobalCatalogSupplierAdoptLinker {
     }
 
     private void upsertPrimaryLink(
+            String businessId,
             String itemId,
             String supplierId,
             GlobalProductSupplierLink templateLink
     ) {
         SupplierProduct sp = supplierProductRepository.findBySupplierIdAndItemId(supplierId, itemId)
                 .orElseGet(SupplierProduct::new);
+        sp.setBusinessId(businessId);
         sp.setSupplierId(supplierId);
         sp.setItemId(itemId);
         sp.setDeletedAt(null);

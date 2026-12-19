@@ -204,6 +204,7 @@ class SupplierIntelligenceIT {
 
         Item priceItem = manualItem("SKU-PRICE", "Sugar");
         SupplierProduct primary = new SupplierProduct();
+        primary.setBusinessId(TENANT);
         primary.setSupplierId(supplierAId);
         primary.setItemId(priceItem.getId());
         primary.setPrimaryLink(true);
@@ -212,6 +213,7 @@ class SupplierIntelligenceIT {
         supplierProductRepository.save(primary);
 
         SupplierProduct secondary = new SupplierProduct();
+        secondary.setBusinessId(TENANT);
         secondary.setSupplierId(supplierBId);
         secondary.setItemId(priceItem.getId());
         secondary.setPrimaryLink(false);
@@ -223,6 +225,7 @@ class SupplierIntelligenceIT {
 
         Item soleItem = manualItem("SKU-SOLE", "Only One");
         SupplierProduct sole = new SupplierProduct();
+        sole.setBusinessId(TENANT);
         sole.setSupplierId(supplierBId);
         sole.setItemId(soleItem.getId());
         sole.setPrimaryLink(true);
@@ -377,6 +380,7 @@ class SupplierIntelligenceIT {
 
     private static SupplierInvoiceLine line(String itemId, BigDecimal unitCost, int qty, BigDecimal lineTotal) {
         SupplierInvoiceLine sil = new SupplierInvoiceLine();
+        sil.setBusinessId(TENANT);
         sil.setDescription("line");
         sil.setItemId(itemId);
         sil.setQty(BigDecimal.valueOf(qty));

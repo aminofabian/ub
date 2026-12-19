@@ -56,6 +56,7 @@ class PurchaseUnitConversionServiceTest {
         item.setStocked(true);
 
         SupplierProduct link = new SupplierProduct();
+        link.setBusinessId(TENANT);
         link.setId("link-1");
         link.setSupplierId(SUPPLIER);
         link.setItemId(ITEM);

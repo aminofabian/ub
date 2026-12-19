@@ -53,6 +53,7 @@ public class SupplierLinkProvisioner {
             supplierProductRepository.save(sp);
         } else {
             SupplierProduct sp = new SupplierProduct();
+            sp.setBusinessId(businessId);
             sp.setSupplierId(sys.getId());
             sp.setItemId(item.getId());
             sp.setPrimaryLink(true);

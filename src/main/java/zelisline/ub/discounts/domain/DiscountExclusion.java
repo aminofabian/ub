@@ -20,6 +20,9 @@ public class DiscountExclusion {
     @EmbeddedId
     private DiscountExclusionId id;
 
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @Embeddable
     @Getter
     @Setter

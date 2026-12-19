@@ -44,6 +44,14 @@ public class JournalEntry {
     @Column(name = "source_id", nullable = false, length = 36)
     private String sourceId;
 
+    /** Immutable revision for this (business, source_type, source_id) journal history. */
+    @Column(name = "revision", nullable = false)
+    private int revision = 1;
+
+    /** Set on a reversal journal; the original remains in place. */
+    @Column(name = "reversal_of_id", length = 36)
+    private String reversalOfId;
+
     @Column(name = "memo", length = 500)
     private String memo;
 

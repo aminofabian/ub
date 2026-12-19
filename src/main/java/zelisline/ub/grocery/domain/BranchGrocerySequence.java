@@ -18,6 +18,9 @@ public class BranchGrocerySequence {
     @Column(name = "branch_id", nullable = false, length = 36)
     private String branchId;
 
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @Column(name = "next_counter", nullable = false)
     private long nextCounter = 1L;
 }

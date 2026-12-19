@@ -524,14 +524,12 @@ public class ExpenseService {
 
         if (FinanceConstants.EXPENSE_APPROVAL_POSTED.equals(e.getApprovalStatus()) && booksChanged) {
             if (e.getJournalEntryId() != null) {
-                // Clear the FK before deleting the old journal entry — otherwise
-                // fk_expenses_journal_entry blocks the delete and edits 500.
-                e.setJournalEntryId(null);
-                expenseRepository.saveAndFlush(e);
-                ledgerPostingPort.deleteBySource(
-                        businessId, FinanceConstants.JOURNAL_SOURCE_EXPENSE, e.getId());
+                e.setJournalEntryId(ledgerPostingPort.replace(
+                        businessId, FinanceConstants.JOURNAL_SOURCE_EXPENSE, e.getId(),
+                        buildExpenseJournal(e)));
+            } else {
+                e.setJournalEntryId(postExpenseJournal(e));
             }
-            e.setJournalEntryId(postExpenseJournal(e));
         }
         if (reapplyDrawer) {
             applyDrawerIfNeeded(e, userId, null);
@@ -553,11 +551,7 @@ public class ExpenseService {
             cashDrawerLedgerService.reverseExpensePaidOut(e.getId(), e.getAmount());
         }
         if (e.getJournalEntryId() != null) {
-            // Same FK rule as update: detach the expense from the journal
-            // before deleting the journal entry.
-            e.setJournalEntryId(null);
-            expenseRepository.saveAndFlush(e);
-            ledgerPostingPort.deleteBySource(
+            ledgerPostingPort.reverseBySource(
                     businessId, FinanceConstants.JOURNAL_SOURCE_EXPENSE, e.getId());
         }
         payslipRepository.clearExpenseLink(businessId, e.getId());
@@ -586,6 +580,10 @@ public class ExpenseService {
     }
 
     private String postExpenseJournal(Expense e) {
+        return ledgerPostingPort.post(buildExpenseJournal(e));
+    }
+
+    private JournalEntry buildExpenseJournal(Expense e) {
         LedgerAccount expenseAcc = resolveExpenseAccount(e.getBusinessId(), null, e.getCategoryCode());
         e.setExpenseLedgerAccountId(expenseAcc.getId());
         LedgerAccount creditAcc = resolvePaymentLedger(e.getBusinessId(), e.getPaymentMethod());
@@ -598,7 +596,7 @@ public class ExpenseService {
         entry.setMemo("Expense " + e.getId());
         entry.debit(expenseAcc.getId(), e.getAmount());
         entry.credit(creditAcc.getId(), e.getAmount());
-        return ledgerPostingPort.post(entry);
+        return entry;
     }
 
     /**
@@ -677,7 +675,7 @@ public class ExpenseService {
                 businessId, FinanceConstants.EXPENSE_SOURCE_DRAWER, drawoutId)
                 .ifPresent(e -> {
                     if (e.getJournalEntryId() != null) {
-                        ledgerPostingPort.deleteBySource(
+                        ledgerPostingPort.reverseBySource(
                                 businessId, FinanceConstants.JOURNAL_SOURCE_EXPENSE, e.getId());
                     }
                     expenseRepository.delete(e);

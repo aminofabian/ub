@@ -635,6 +635,7 @@ public class DesktopSyncPullService {
             for (SupplySyncSnapshot.SupplyLineData lineData : data.lines()) {
                 RawPurchaseLine line = new RawPurchaseLine();
                 line.setId(lineData.id());
+                line.setBusinessId(session.getBusinessId());
                 line.setSessionId(session.getId());
                 line.setSortOrder(lineData.sortOrder());
                 line.setDescriptionText(lineData.descriptionText());
@@ -693,6 +694,7 @@ public class DesktopSyncPullService {
                 for (SupplySyncSnapshot.InvoiceLineData lineData : data.invoice().lines()) {
                     SupplierInvoiceLine line = new SupplierInvoiceLine();
                     line.setId(lineData.id());
+                    line.setBusinessId(invoice.getBusinessId());
                     line.setInvoiceId(invoice.getId());
                     line.setDescription(lineData.description());
                     line.setItemId(knownLocalItem(localId, lineData.itemId()));
@@ -1341,6 +1343,7 @@ public class DesktopSyncPullService {
                 for (WebOrderSyncSnapshot.LineData lineData : data.lines()) {
                     WebOrderLine line = new WebOrderLine();
                     line.setId(lineData.id());
+                    line.setBusinessId(order.getBusinessId());
                     line.setOrderId(order.getId());
                     line.setItemId(lineData.itemId());
                     line.setItemName(lineData.itemName());
@@ -1798,6 +1801,7 @@ public class DesktopSyncPullService {
             for (CloudSalesSnapshot.CloudSalePaymentData paymentData : data.payments()) {
                 SalePayment payment = new SalePayment();
                 payment.setId(paymentData.id());
+                payment.setBusinessId(sale.getBusinessId());
                 payment.setSaleId(sale.getId());
                 payment.setMethod(paymentData.method());
                 payment.setAmount(paymentData.amount());
@@ -1815,9 +1819,10 @@ public class DesktopSyncPullService {
      * total with no product link, rather than being dropped — a dropped line
      * made the sale vanish from the till's activity feed and revenue.
      */
-    private SaleItem toSaleItem(String localId, String saleId, CloudSalesSnapshot.CloudSaleItemData itemData) {
+    private SaleItem toSaleItem(String businessId, String saleId, CloudSalesSnapshot.CloudSaleItemData itemData) {
         SaleItem item = new SaleItem();
         item.setId(itemData.id());
+        item.setBusinessId(businessId);
         item.setSaleId(saleId);
         item.setLineIndex(itemData.lineIndex());
         item.setLineKind(itemData.lineKind() == null
@@ -1825,7 +1830,7 @@ public class DesktopSyncPullService {
             : itemData.lineKind());
         item.setLineLabel(itemData.lineLabel());
         item.setDisplayName(itemData.displayName());
-        item.setItemId(knownItem(localId, itemData.itemId()));
+        item.setItemId(knownItem(businessId, itemData.itemId()));
         item.setBatchId(null);
         item.setQuantity(itemData.quantity());
         item.setUnitPrice(itemData.unitPrice());
@@ -1986,6 +1991,7 @@ public class DesktopSyncPullService {
             for (CloudSalesSnapshot.CloudSalePaymentData p : d.payments()) {
                 SalePayment payment = new SalePayment();
                 payment.setId(p.id());
+                payment.setBusinessId(sale.getBusinessId());
                 payment.setSaleId(sale.getId());
                 payment.setMethod(p.method());
                 payment.setAmount(p.amount());
@@ -2725,6 +2731,7 @@ public class DesktopSyncPullService {
                     .forEach(supplierContactRepository::delete);
                 for (MasterDataSnapshot.SupplierContactData c : d.contacts()) {
                     SupplierContact contact = new SupplierContact();
+                    contact.setBusinessId(supplier.getBusinessId());
                     contact.setId(c.id());
                     contact.setSupplierId(supplier.getId());
                     contact.setName(c.name());

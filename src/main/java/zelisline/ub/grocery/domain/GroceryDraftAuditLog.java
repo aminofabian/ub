@@ -22,6 +22,10 @@ public class GroceryDraftAuditLog {
     @Column(name = "id", nullable = false, length = 36)
     private String id;
 
+    /** Tenant key copied from the draft; the contract migration makes it required. */
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @Column(name = "draft_id", nullable = false, length = 36)
     private String draftId;
 

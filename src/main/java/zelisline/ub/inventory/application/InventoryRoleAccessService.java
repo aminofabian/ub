@@ -46,6 +46,19 @@ public class InventoryRoleAccessService {
         };
     }
 
+    /**
+     * The cashier spoils slip writes only the standalone wastage endpoint.
+     * Deliberately narrower than {@link #grantsDelegatedInventoryWrite}: turning
+     * spoils on must not hand the till the rest of the stock-write surface.
+     */
+    public boolean grantsDelegatedWastageWrite(String businessId, String roleId) {
+        String key = resolveRoleKey(roleId);
+        if (!CASHIER.equals(key) && !BUTCHER_CASHIER.equals(key)) {
+            return false;
+        }
+        return readStockLevels(businessId).allowSpoilsForCashier();
+    }
+
     /** Delegates {@code suppliers.write} (create/edit suppliers). */
     public boolean grantsDelegatedSupplierWrite(String businessId, String roleId) {
         SuppliersAccessSettingsResponse settings = readSuppliers(businessId);

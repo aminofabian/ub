@@ -150,7 +150,7 @@ public class ShiftService {
         // Save opening denominations if provided
         List<DenominationResponse> openingDenoms = Collections.emptyList();
         if (req.denominations() != null && !req.denominations().isEmpty()) {
-            openingDenoms = saveDenominations(s.getId(), SalesConstants.DENOM_COUNT_TYPE_OPENING, req.denominations());
+            openingDenoms = saveDenominations(s.getBusinessId(), s.getId(), SalesConstants.DENOM_COUNT_TYPE_OPENING, req.denominations());
             // Recompute opening cash from denominations if they were provided
             BigDecimal denomTotal = openingDenoms.stream()
                     .map(DenominationResponse::total)
@@ -164,7 +164,7 @@ public class ShiftService {
         cashDrawerLedgerService.recordOpening(s.getId(), req.denominations(), s.getOpeningCash(), userId);
 
         // Record legacy audit log
-        recordAudit(s.getId(), SalesConstants.AUDIT_SHIFT_OPENED, userId,
+        recordAudit(s.getBusinessId(), s.getId(), SalesConstants.AUDIT_SHIFT_OPENED, userId,
                 "{\"openingCash\":\"" + s.getOpeningCash() + "\"}", null);
 
         // Record unified audit event
@@ -313,7 +313,7 @@ public class ShiftService {
             billsMoved++;
         }
 
-        recordAudit(s.getId(), SalesConstants.AUDIT_SHIFT_TRANSFERRED, userId,
+        recordAudit(s.getBusinessId(), s.getId(), SalesConstants.AUDIT_SHIFT_TRANSFERRED, userId,
                 "{\"fromTill\":\"" + escapeJson(fromKey) + "\",\"toTill\":\"" + escapeJson(targetKey)
                         + "\",\"billsMoved\":" + billsMoved + "}",
                 null);
@@ -471,7 +471,7 @@ public class ShiftService {
         // Save closing denominations if provided
         List<DenominationResponse> closingDenoms = Collections.emptyList();
         if (req.denominations() != null && !req.denominations().isEmpty()) {
-            closingDenoms = saveDenominations(s.getId(), SalesConstants.DENOM_COUNT_TYPE_CLOSING, req.denominations());
+            closingDenoms = saveDenominations(s.getBusinessId(), s.getId(), SalesConstants.DENOM_COUNT_TYPE_CLOSING, req.denominations());
             BigDecimal denomTotal = closingDenoms.stream()
                     .map(DenominationResponse::total)
                     .reduce(BigDecimal.ZERO, BigDecimal::add)
@@ -521,7 +521,7 @@ public class ShiftService {
         String meta = String.format(
                 "{\"counted\":\"%s\",\"expected\":\"%s\",\"variance\":\"%s\",\"cashTakenOut\":\"%s\"}",
                 counted, expected, variance, takenOut == null ? "" : takenOut.toPlainString());
-        recordAudit(s.getId(), SalesConstants.AUDIT_SHIFT_CLOSED, userId, meta, null);
+        recordAudit(s.getBusinessId(), s.getId(), SalesConstants.AUDIT_SHIFT_CLOSED, userId, meta, null);
 
         // Record unified audit event
         auditEventPublisher.publish(auditEventBuilder.builder(AuditEventCategory.CASH_DRAWER, AuditEventTypes.SHIFT_CLOSED, AuditEventSeverity.INFO)
@@ -601,7 +601,7 @@ public class ShiftService {
             cashDrawerLedgerService.ensureLedgerInitialized(s.getId());
             cashDrawerSummaryService.upsertForClosedShift(s);
 
-            recordAudit(s.getId(), SalesConstants.AUDIT_SHIFT_CLOSED, userId,
+            recordAudit(s.getBusinessId(), s.getId(), SalesConstants.AUDIT_SHIFT_CLOSED, userId,
                     "{\"counted\":\"" + expected + "\",\"expected\":\"" + expected
                             + "\",\"variance\":\"" + noVariance + "\",\"autoManaged\":true}",
                     null);
@@ -660,7 +660,7 @@ public class ShiftService {
         if (req.denominations() != null) {
             // Present (even empty) means replace opening denomination rows.
             openingDenoms = saveDenominations(
-                    s.getId(), SalesConstants.DENOM_COUNT_TYPE_OPENING, req.denominations());
+                    s.getBusinessId(), s.getId(), SalesConstants.DENOM_COUNT_TYPE_OPENING, req.denominations());
             newOpening = openingDenoms.stream()
                     .map(DenominationResponse::total)
                     .reduce(BigDecimal.ZERO, BigDecimal::add)
@@ -704,7 +704,7 @@ public class ShiftService {
                 newOpening.toPlainString(),
                 delta.toPlainString(),
                 escapeJson(req.reason().trim()));
-        recordAudit(s.getId(), SalesConstants.AUDIT_SHIFT_OPENING_UPDATED, userId, meta, null);
+        recordAudit(s.getBusinessId(), s.getId(), SalesConstants.AUDIT_SHIFT_OPENING_UPDATED, userId, meta, null);
 
         auditEventPublisher.publish(auditEventBuilder.builder(
                         AuditEventCategory.CASH_DRAWER,
@@ -908,7 +908,7 @@ public class ShiftService {
     }
 
     private List<DenominationResponse> saveDenominations(
-            String shiftId, String countType, List<DenominationEntry> entries) {
+            String businessId, String shiftId, String countType, List<DenominationEntry> entries) {
         // Delete any existing entries for this count type
         shiftDenominationRepository.deleteByShiftIdAndCountType(shiftId, countType);
 
@@ -925,6 +925,7 @@ public class ShiftService {
                     : determineDenominationType(entry.denomination());
 
             ShiftDenomination sd = new ShiftDenomination();
+            sd.setBusinessId(businessId);
             sd.setShiftId(shiftId);
             sd.setCountType(countType);
             sd.setDenomination(entry.denomination());
@@ -944,9 +945,10 @@ public class ShiftService {
     // AUDIT LOGGING
     // ========================================================================
 
-    void recordAudit(String shiftId, String eventType, String performedBy,
+    void recordAudit(String businessId, String shiftId, String eventType, String performedBy,
                               String metadata, String ipAddress) {
         ShiftAuditLog log = new ShiftAuditLog();
+        log.setBusinessId(businessId);
         log.setShiftId(shiftId);
         log.setEventType(eventType);
         log.setPerformedBy(performedBy);

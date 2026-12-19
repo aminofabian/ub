@@ -21,6 +21,9 @@ public class ItemImage {
     @Column(name = "id", nullable = false, length = 36)
     private String id;
 
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @Column(name = "item_id", nullable = false, length = 36)
     private String itemId;
 

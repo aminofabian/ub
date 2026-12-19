@@ -29,6 +29,8 @@ public class SupplierOrderActivity {
     public static final String EVENT_SENT = "sent";
     public static final String EVENT_PRINTED = "printed";
     public static final String EVENT_REFRESHED = "refreshed";
+    /** The reviewer applied a sales / purchase movement window to the draft. */
+    public static final String EVENT_FILTERED = "filtered";
     public static final String EVENT_DISCARDED = "discarded";
 
     @Id

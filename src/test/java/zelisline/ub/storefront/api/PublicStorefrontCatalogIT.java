@@ -690,6 +690,7 @@ class PublicStorefrontCatalogIT {
         patchWebPublished(variantId, true);
 
         ItemImage parentImage = new ItemImage();
+        parentImage.setBusinessId(TENANT);
         parentImage.setItemId(parentId);
         parentImage.setSecureUrl("https://cdn.example.com/eggs.jpg");
         parentImage.setProvider("cloudinary");

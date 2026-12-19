@@ -374,6 +374,7 @@ class SuperAdminGlobalCatalogPromoteIT {
         itemRepository.save(item);
 
         ItemImage second = new ItemImage();
+        second.setBusinessId(item.getBusinessId());
         second.setItemId(item.getId());
         second.setSecureUrl("https://res.cloudinary.com/demo/image/upload/gallery-2.jpg");
         second.setSortOrder(0);
@@ -382,6 +383,7 @@ class SuperAdminGlobalCatalogPromoteIT {
         itemImageRepository.save(second);
 
         ItemImage third = new ItemImage();
+        third.setBusinessId(item.getBusinessId());
         third.setItemId(item.getId());
         third.setSecureUrl("https://res.cloudinary.com/demo/image/upload/gallery-3.jpg");
         third.setSortOrder(1);

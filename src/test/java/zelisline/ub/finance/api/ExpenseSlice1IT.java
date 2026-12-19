@@ -28,8 +28,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import zelisline.ub.finance.LedgerAccountCodes;
 import zelisline.ub.finance.domain.Expense;
+import zelisline.ub.finance.domain.JournalEntry;
 import zelisline.ub.finance.domain.JournalLine;
 import zelisline.ub.finance.repository.ExpenseRepository;
+import zelisline.ub.finance.repository.JournalEntryRepository;
 import zelisline.ub.finance.repository.JournalLineRepository;
 import zelisline.ub.finance.repository.LedgerAccountRepository;
 import zelisline.ub.identity.domain.Permission;
@@ -83,6 +85,8 @@ class ExpenseSlice1IT {
     private ShiftRepository shiftRepository;
     @Autowired
     private LedgerAccountRepository ledgerAccountRepository;
+    @Autowired
+    private JournalEntryRepository journalEntryRepository;
     @Autowired
     private JournalLineRepository journalLineRepository;
     @Autowired
@@ -570,7 +574,18 @@ class ExpenseSlice1IT {
                 .andExpect(status().isNoContent());
 
         assertThat(expenseRepository.findByIdAndBusinessId(expenseId, TENANT)).isEmpty();
-        assertThat(journalLineRepository.count()).isZero();
+
+        List<JournalEntry> history = journalEntryRepository
+                .findAllByBusinessIdAndSourceTypeAndSourceIdOrderByRevisionDescIdDesc(
+                        TENANT, zelisline.ub.finance.FinanceConstants.JOURNAL_SOURCE_EXPENSE, expenseId);
+        assertThat(history).extracting(JournalEntry::getRevision).containsExactly(4, 3, 2, 1);
+        assertThat(history.get(0).getReversalOfId()).isEqualTo(history.get(1).getId());
+        assertThat(history.get(1).getReversalOfId()).isNull();
+        assertThat(history.get(2).getReversalOfId()).isEqualTo(history.get(3).getId());
+        assertThat(history.get(3).getReversalOfId()).isNull();
+        assertThat(journalLineRepository.count()).isEqualTo(8);
+        assertJournalBalanced(journalLineRepository.findByJournalEntryId(history.get(0).getId()));
+        assertJournalBalanced(journalLineRepository.findByJournalEntryId(history.get(1).getId()));
     }
 
     private static Permission perm(String id, String key, String desc) {

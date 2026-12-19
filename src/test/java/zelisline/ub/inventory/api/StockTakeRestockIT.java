@@ -259,6 +259,7 @@ class StockTakeRestockIT {
         supplierId = supplier.getId();
 
         SupplierProduct link = new SupplierProduct();
+        link.setBusinessId(TENANT);
         link.setSupplierId(supplierId);
         link.setItemId(itemId);
         link.setPrimaryLink(true);
@@ -477,6 +478,7 @@ class StockTakeRestockIT {
         saleRepository.save(sale);
 
         SaleItem line = new SaleItem();
+        line.setBusinessId(sale.getBusinessId());
         line.setSaleId(sale.getId());
         line.setLineIndex(0);
         line.setItemId(soldItemId);

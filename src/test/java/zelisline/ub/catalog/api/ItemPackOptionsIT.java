@@ -289,12 +289,14 @@ class ItemPackOptionsIT {
         supplierRepository.save(supplier);
 
         SupplierProduct link = new SupplierProduct();
+        link.setBusinessId(TENANT_A);
         link.setSupplierId(supplier.getId());
         link.setItemId(itemA);
         link.setActive(true);
         supplierProductRepository.save(link);
 
         SupplierProductPackOffer override = new SupplierProductPackOffer();
+        override.setBusinessId(TENANT_A);
         override.setSupplierProductId(link.getId());
         override.setItemPackOptionId(option12);
         override.setPackPrice(new java.math.BigDecimal("110.00"));

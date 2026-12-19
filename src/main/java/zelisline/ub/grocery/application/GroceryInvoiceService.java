@@ -132,6 +132,7 @@ public class GroceryInvoiceService {
             BigDecimal lineTotal = qty.multiply(unitPrice).setScale(MONEY_SCALE, RoundingMode.HALF_UP);
 
             GroceryInvoiceLine line = new GroceryInvoiceLine();
+            line.setBusinessId(businessId);
             line.setItemId(item.getId());
             line.setItemName(item.getName());
             line.setLineIndex(lineIndex);

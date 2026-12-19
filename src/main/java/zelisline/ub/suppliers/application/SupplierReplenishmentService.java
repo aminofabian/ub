@@ -2,10 +2,12 @@ package zelisline.ub.suppliers.application;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -45,6 +47,7 @@ import zelisline.ub.purchasing.repository.PurchaseOrderLineRepository.SupplierPu
 import zelisline.ub.purchasing.repository.PurchaseOrderRepository;
 import zelisline.ub.purchasing.repository.SupplierInvoiceLineRepository;
 import zelisline.ub.purchasing.repository.SupplierInvoiceLineRepository.SupplierInvoiceHistoryRow;
+import zelisline.ub.sales.repository.SaleItemRepository;
 import zelisline.ub.suppliers.SupplierCodes;
 import zelisline.ub.suppliers.api.dto.SupplierReplenishmentDtos.AddSupplierReplenishmentOrderLineRequest;
 import zelisline.ub.suppliers.api.dto.SupplierReplenishmentDtos.RecordSupplierOrderActivityRequest;
@@ -85,6 +88,9 @@ public class SupplierReplenishmentService {
     private static final int RECENT_PURCHASE_WINDOW = 5;
     private static final BigDecimal ZERO = BigDecimal.ZERO;
     private static final int QTY_SCALE = 4;
+    private static final Set<String> PURCHASE_BATCH_SOURCES = Set.of(
+            PurchasingConstants.BATCH_SOURCE_PATH_A_GRN,
+            PurchasingConstants.BATCH_SOURCE_PATH_B);
 
     private final SupplierRepository supplierRepository;
     private final BranchRepository branchRepository;
@@ -100,6 +106,7 @@ public class SupplierReplenishmentService {
     private final TillPrintService tillPrintService;
     private final BusinessRepository businessRepository;
     private final UserRepository userRepository;
+    private final SaleItemRepository saleItemRepository;
 
     // ── Generate ─────────────────────────────────────────────────────────────
 
@@ -108,8 +115,10 @@ public class SupplierReplenishmentService {
             String businessId,
             String supplierId,
             String branchId,
-            String userId
+            String userId,
+            Integer activityWindowDays
     ) {
+        Integer window = normaliseActivityWindow(activityWindowDays);
         // Lock the supplier row first so a double press cannot create two drafts.
         Supplier supplier = supplierRepository.findForUpdate(supplierId, businessId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Supplier not found"));
@@ -119,12 +128,12 @@ public class SupplierReplenishmentService {
             return new SupplierReplenishmentGenerateResponse(
                     null, false,
                     "These products are not linked to a real supplier yet. Link them to a supplier first.",
-                    0, 0, List.of());
+                    0, 0, List.of(), window, 0);
         }
         if (!"active".equalsIgnoreCase(supplier.getStatus())) {
             return new SupplierReplenishmentGenerateResponse(
                     null, false, "This supplier is not active. Reactivate the supplier before ordering.",
-                    0, 0, List.of());
+                    0, 0, List.of(), window, 0);
         }
 
         // One waiting draft is enough: pressing Generate again never piles up a
@@ -136,38 +145,37 @@ public class SupplierReplenishmentService {
                         businessId, supplierId, branchId,
                         PurchasingConstants.PO_SOURCE_REPLENISHMENT, PurchasingConstants.PO_DRAFT)
                 .orElse(null);
-        if (existing != null && hasUserEdits(businessId, existing.getId())) {
+        boolean edited = existing != null && hasUserEdits(businessId, existing.getId());
+        // Without an explicit filter, keeping an edited draft untouched stays the
+        // rule. A chosen filter is an explicit instruction, so it is applied below
+        // while preserving every line the reviewer has already edited.
+        if (existing != null && edited && window == null) {
             return new SupplierReplenishmentGenerateResponse(
                     toOrderView(existing), true,
                     "Draft " + existing.getPoNumber()
                             + " already has your edits. Review it, or discard it and generate again for a fresh list.",
-                    0, 0, List.of());
+                    0, 0, List.of(), window, 0);
         }
 
         // When refreshing, the waiting draft must not count as inbound cover for itself.
         Analysis analysis = analyse(
-                businessId, supplierId, branchId, existing == null ? null : existing.getId());
+                businessId, supplierId, branchId, existing == null ? null : existing.getId(), window);
 
         if (existing != null) {
+            if (window != null) {
+                return applyExplicitActivityWindow(
+                        businessId, supplierId, existing, userId, analysis, window, edited);
+            }
             if (analysis.suggestions().isEmpty()) {
                 return new SupplierReplenishmentGenerateResponse(
                         toOrderView(existing), true,
                         "Nothing needs replenishing right now. The earlier draft "
                                 + existing.getPoNumber()
                                 + " is still waiting; discard it if you no longer need it.",
-                        analysis.consideredCount(), analysis.lowStockCount(), analysis.skipped());
+                        analysis.consideredCount(), analysis.lowStockCount(), analysis.skipped(),
+                        window, analysis.activityFilteredCount());
             }
-            for (PurchaseOrderLine line : purchaseOrderLineRepository
-                    .findByPurchaseOrderIdOrderBySortOrderAscIdAsc(existing.getId())) {
-                pathAPurchaseService.deletePurchaseOrderLine(businessId, existing.getId(), line.getId());
-            }
-            for (Suggestion suggestion : analysis.suggestions()) {
-                pathAPurchaseService.addPurchaseOrderLine(
-                        businessId,
-                        existing.getId(),
-                        new AddPathAPurchaseOrderLineRequest(
-                                suggestion.itemId(), suggestion.qty(), suggestion.unitCost()));
-            }
+            replaceLinesWithSuggestions(businessId, existing.getId(), analysis.suggestions());
             recordActivity(businessId, supplierId, existing.getId(),
                     SupplierOrderActivity.EVENT_REFRESHED, userId,
                     "Refreshed the draft from stock and history: " + analysis.suggestions().size()
@@ -180,17 +188,19 @@ public class SupplierReplenishmentService {
                             + analysis.suggestions().size()
                             + " product" + (analysis.suggestions().size() == 1 ? "" : "s")
                             + " need replenishing. Review it before sending.",
-                    analysis.consideredCount(), analysis.lowStockCount(), analysis.skipped());
+                    analysis.consideredCount(), analysis.lowStockCount(), analysis.skipped(),
+                    window, analysis.activityFilteredCount());
         }
 
         if (analysis.suggestions().isEmpty()) {
             return new SupplierReplenishmentGenerateResponse(
-                    null, false, nothingToOrderMessage(analysis),
-                    analysis.consideredCount(), analysis.lowStockCount(), analysis.skipped());
+                    null, false, nothingToOrderMessage(analysis, window),
+                    analysis.consideredCount(), analysis.lowStockCount(), analysis.skipped(),
+                    window, analysis.activityFilteredCount());
         }
 
         CreatePathAPurchaseOrderRequest createReq = new CreatePathAPurchaseOrderRequest(
-                supplierId, branchId, null, null, NOTES);
+                supplierId, branchId, null, null, notesFor(window));
         String poId = pathAPurchaseService.createPurchaseOrder(businessId, createReq).id();
         PurchaseOrder po = purchaseOrderRepository.findByIdAndBusinessId(poId, businessId)
                 .orElseThrow(() -> new ResponseStatusException(
@@ -216,7 +226,188 @@ public class SupplierReplenishmentService {
                 analysis.suggestions().size()
                         + " product" + (analysis.suggestions().size() == 1 ? "" : "s")
                         + " need replenishing. Review the draft before sending.",
-                analysis.consideredCount(), analysis.lowStockCount(), analysis.skipped());
+                analysis.consideredCount(), analysis.lowStockCount(), analysis.skipped(),
+                window, analysis.activityFilteredCount());
+    }
+
+    /**
+     * Applies an explicitly chosen activity window to a waiting draft. An
+     * untouched draft is rebuilt like a normal refresh. A draft with reviewer
+     * edits is never rebuilt: only products with no recent movement are removed,
+     * and qualifying suggestions missing from the draft are added alongside the
+     * edits the reviewer already made.
+     */
+    private SupplierReplenishmentGenerateResponse applyExplicitActivityWindow(
+            String businessId,
+            String supplierId,
+            PurchaseOrder existing,
+            String userId,
+            Analysis analysis,
+            Integer window,
+            boolean edited
+    ) {
+        String windowLabel = window == 0 ? "all time" : "the last " + window + " days";
+
+        if (!edited && !analysis.suggestions().isEmpty()) {
+            replaceLinesWithSuggestions(businessId, existing.getId(), analysis.suggestions());
+            boolean noteChanged = applyActivityNote(existing, window);
+            recordActivity(businessId, supplierId, existing.getId(),
+                    SupplierOrderActivity.EVENT_REFRESHED, userId,
+                    "Refreshed the draft for " + windowLabel + ": "
+                            + analysis.suggestions().size()
+                            + " product" + (analysis.suggestions().size() == 1 ? "" : "s")
+                            + " need replenishing"
+                            + (noteChanged ? " · activity filter updated" : ""));
+            return new SupplierReplenishmentGenerateResponse(
+                    toOrderView(existing), true,
+                    "Draft " + existing.getPoNumber() + " refreshed for " + windowLabel + ": "
+                            + analysis.suggestions().size()
+                            + " product" + (analysis.suggestions().size() == 1 ? "" : "s")
+                            + " need replenishing. Review it before sending.",
+                    analysis.consideredCount(), analysis.lowStockCount(), analysis.skipped(),
+                    window, analysis.activityFilteredCount());
+        }
+
+        List<PurchaseOrderLine> lines = purchaseOrderLineRepository
+                .findByPurchaseOrderIdOrderBySortOrderAscIdAsc(existing.getId());
+        int removed = 0;
+        if (window > 0 && !lines.isEmpty()) {
+            Set<String> lineItemIds = new HashSet<>();
+            for (PurchaseOrderLine line : lines) {
+                lineItemIds.add(line.getItemId());
+            }
+            Map<String, Item> lineItems = loadItems(businessId, lineItemIds);
+            Map<String, MovementActivity> movement = loadMovementActivity(
+                    businessId, existing.getBranchId(), lineItems.values());
+            Instant since = Instant.now().minus(Duration.ofDays(window));
+            for (PurchaseOrderLine line : lines) {
+                if (!MovementActivity.movedSince(movement.get(line.getItemId()), since)) {
+                    pathAPurchaseService.deletePurchaseOrderLine(
+                            businessId, existing.getId(), line.getId());
+                    removed++;
+                }
+            }
+        }
+
+        int added = 0;
+        if (edited) {
+            Set<String> present = new HashSet<>();
+            for (PurchaseOrderLine line : purchaseOrderLineRepository
+                    .findByPurchaseOrderIdOrderBySortOrderAscIdAsc(existing.getId())) {
+                present.add(line.getItemId());
+            }
+            for (Suggestion suggestion : analysis.suggestions()) {
+                if (present.add(suggestion.itemId())) {
+                    pathAPurchaseService.addPurchaseOrderLine(
+                            businessId, existing.getId(),
+                            new AddPathAPurchaseOrderLineRequest(
+                                    suggestion.itemId(), suggestion.qty(), suggestion.unitCost()));
+                    added++;
+                }
+            }
+        }
+
+        boolean noteChanged = applyActivityNote(existing, window);
+        if (removed > 0 || added > 0 || noteChanged) {
+            StringBuilder detail = new StringBuilder("Applied ").append(windowLabel)
+                    .append(" activity filter");
+            if (removed > 0) {
+                detail.append(" · removed ").append(removed)
+                        .append(" quiet product").append(removed == 1 ? "" : "s");
+            }
+            if (added > 0) {
+                detail.append(" · added ").append(added)
+                        .append(" suggestion").append(added == 1 ? "" : "s");
+            }
+            if (edited) {
+                detail.append(" · reviewer edits kept");
+            }
+            recordActivity(businessId, supplierId, existing.getId(),
+                    window > 0 ? SupplierOrderActivity.EVENT_FILTERED
+                            : SupplierOrderActivity.EVENT_REFRESHED,
+                    userId, detail.toString());
+        }
+
+        String message;
+        if (edited) {
+            if (removed == 0 && added == 0) {
+                message = "Draft " + existing.getPoNumber() + " already matches " + windowLabel
+                        + ". Your edits were kept.";
+            } else {
+                List<String> changes = new ArrayList<>();
+                if (removed > 0) {
+                    changes.add(removed + " quiet product" + (removed == 1 ? "" : "s") + " removed");
+                }
+                if (added > 0) {
+                    changes.add(added + " suggestion" + (added == 1 ? "" : "s") + " added");
+                }
+                message = "Draft " + existing.getPoNumber() + " updated for " + windowLabel + ": "
+                        + String.join(", ", changes) + ". Your edits were kept.";
+            }
+        } else if (removed > 0) {
+            message = "Draft " + existing.getPoNumber() + " updated for " + windowLabel + ": "
+                    + removed + " quiet product" + (removed == 1 ? "" : "s") + " removed.";
+        } else if (window == 0) {
+            message = "Nothing needs replenishing right now. The earlier draft "
+                    + existing.getPoNumber() + " is still waiting; discard it if you no longer need it.";
+        } else {
+            message = nothingToOrderMessage(analysis, window);
+        }
+
+        return new SupplierReplenishmentGenerateResponse(
+                toOrderView(existing), true, message,
+                analysis.consideredCount(), analysis.lowStockCount(), analysis.skipped(),
+                window, analysis.activityFilteredCount());
+    }
+
+    private void replaceLinesWithSuggestions(
+            String businessId, String purchaseOrderId, List<Suggestion> suggestions
+    ) {
+        for (PurchaseOrderLine line : purchaseOrderLineRepository
+                .findByPurchaseOrderIdOrderBySortOrderAscIdAsc(purchaseOrderId)) {
+            pathAPurchaseService.deletePurchaseOrderLine(businessId, purchaseOrderId, line.getId());
+        }
+        for (Suggestion suggestion : suggestions) {
+            pathAPurchaseService.addPurchaseOrderLine(
+                    businessId,
+                    purchaseOrderId,
+                    new AddPathAPurchaseOrderLineRequest(
+                            suggestion.itemId(), suggestion.qty(), suggestion.unitCost()));
+        }
+    }
+
+    private static Integer normaliseActivityWindow(Integer activityWindowDays) {
+        if (activityWindowDays == null
+                || activityWindowDays == 0
+                || activityWindowDays == 7
+                || activityWindowDays == 30) {
+            return activityWindowDays;
+        }
+        throw new ResponseStatusException(
+                HttpStatus.BAD_REQUEST, "activityWindowDays must be 0, 7 or 30");
+    }
+
+    private static String notesFor(Integer window) {
+        if (window == null || window == 0) {
+            return NOTES;
+        }
+        return NOTES + " Only products sold or bought in the last " + window + " days were included.";
+    }
+
+    /** Keeps the generated-by note in step without overwriting a reviewer's own note. */
+    private boolean applyActivityNote(PurchaseOrder po, Integer window) {
+        String current = po.getNotes();
+        String next = notesFor(window);
+        if (next.equals(current)) {
+            return false;
+        }
+        if (current == null || current.isBlank() || current.equals(NOTES)
+                || current.startsWith(NOTES + " ")) {
+            po.setNotes(next);
+            purchaseOrderRepository.save(po);
+            return true;
+        }
+        return false;
     }
 
     // ── Read ─────────────────────────────────────────────────────────────────
@@ -471,7 +662,8 @@ public class SupplierReplenishmentService {
             String businessId,
             String supplierId,
             String branchId,
-            String excludePurchaseOrderId
+            String excludePurchaseOrderId,
+            Integer window
     ) {
         List<SupplierProduct> links = supplierProductRepository.listForSupplier(businessId, supplierId)
                 .stream()
@@ -489,18 +681,25 @@ public class SupplierReplenishmentService {
         candidateIds.addAll(poHistory.keySet());
         candidateIds.addAll(invoiceHistory.keySet());
         if (candidateIds.isEmpty()) {
-            return new Analysis(0, 0, List.of(), List.of());
+            return new Analysis(0, 0, 0, List.of(), List.of());
         }
 
         Map<String, Item> items = loadItems(businessId, candidateIds);
         Map<String, BigDecimal> onHand = loadOnHand(businessId, branchId, items);
         Map<String, BigDecimal> inbound = loadInbound(businessId, branchId, excludePurchaseOrderId);
         Map<String, HistoryStats> history = historyStats(poHistory, invoiceHistory, candidateIds);
+        Map<String, MovementActivity> movement = window != null && window > 0
+                ? loadMovementActivity(businessId, branchId, items.values())
+                : Map.of();
+        Instant movementSince = window != null && window > 0
+                ? Instant.now().minus(Duration.ofDays(window))
+                : null;
 
         List<Suggestion> suggestions = new ArrayList<>();
         List<SupplierReplenishmentSkipped> skipped = new ArrayList<>();
         int considered = 0;
         int lowStock = 0;
+        int activityFiltered = 0;
 
         for (String itemId : candidateIds) {
             Item item = items.get(itemId);
@@ -579,6 +778,14 @@ public class SupplierReplenishmentService {
                                 : "Stock already at the order target"));
                 continue;
             }
+            if (movementSince != null
+                    && !MovementActivity.movedSince(movement.get(itemId), movementSince)) {
+                skipped.add(new SupplierReplenishmentSkipped(
+                        itemId, item.getName(),
+                        "No sale or purchase in the last " + window + " days"));
+                activityFiltered++;
+                continue;
+            }
 
             BigDecimal unitCost = unitCost(link, stats);
             String evidence = estimated
@@ -597,10 +804,10 @@ public class SupplierReplenishmentService {
         }
 
         suggestions.sort(Comparator.comparing(Suggestion::itemName, String.CASE_INSENSITIVE_ORDER));
-        return new Analysis(considered, lowStock, suggestions, skipped);
+        return new Analysis(considered, lowStock, activityFiltered, suggestions, skipped);
     }
 
-    private static String nothingToOrderMessage(Analysis analysis) {
+    private static String nothingToOrderMessage(Analysis analysis, Integer window) {
         if (analysis.consideredCount() == 0) {
             return "No supply history for this supplier yet. Link products to this supplier "
                     + "or record a purchase first.";
@@ -608,6 +815,10 @@ public class SupplierReplenishmentService {
         if (analysis.lowStockCount() == 0) {
             return "No products need replenishing right now. Stock is above the reorder level "
                     + "for this supplier's products.";
+        }
+        if (window != null && window > 0 && analysis.activityFilteredCount() > 0) {
+            return "No low-stock products were sold or bought in the last " + window
+                    + " days. Try Any time or a longer window.";
         }
         return "Every low-stock product is already covered by an open purchase order.";
     }
@@ -635,6 +846,8 @@ public class SupplierReplenishmentService {
                 purchaseHistory(po.getBusinessId(), po.getSupplierId()),
                 invoiceHistory(po.getBusinessId(), po.getSupplierId()),
                 itemIds);
+        Map<String, MovementActivity> movement = loadMovementActivity(
+                po.getBusinessId(), po.getBranchId(), items.values());
 
         List<SupplierReplenishmentLineResponse> lineViews = new ArrayList<>(lines.size());
         BigDecimal total = ZERO;
@@ -674,6 +887,8 @@ public class SupplierReplenishmentService {
                     ordered,
                     stats == null ? ZERO : stats.avgQty(),
                     stats == null ? 0 : stats.count(),
+                    movement.getOrDefault(line.getItemId(), MovementActivity.NONE).lastSoldAt(),
+                    movement.getOrDefault(line.getItemId(), MovementActivity.NONE).lastBoughtAt(),
                     evidence(stock, ordered, threshold, usualQty, estimated)));
         }
 
@@ -778,6 +993,62 @@ public class SupplierReplenishmentService {
                 .anyMatch(row -> itemId.equals(row.getItemId()))
                 || supplierInvoiceLineRepository.findSupplierInvoiceHistory(businessId, supplierId).stream()
                 .anyMatch(row -> itemId.equals(row.getItemId()));
+    }
+
+    /**
+     * Latest completed sale and latest purchase receipt for each item at the
+     * branch. Package variants that draw from the same stock pool share their
+     * movement, so selling a tray counts for its parent product and vice versa.
+     */
+    private Map<String, MovementActivity> loadMovementActivity(
+            String businessId, String branchId, Collection<Item> items
+    ) {
+        if (items == null || items.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Set<String>> poolByItem = new HashMap<>();
+        Set<String> poolIds = new HashSet<>();
+        for (Item item : items) {
+            Set<String> pool = packageVariantStockResolver.branchStockPoolItemIds(businessId, item);
+            poolByItem.put(item.getId(), pool);
+            poolIds.addAll(pool);
+        }
+        if (poolIds.isEmpty()) {
+            return Map.of();
+        }
+
+        Map<String, Instant> lastSold = new HashMap<>();
+        for (Object[] row : saleItemRepository.findLastSoldAtByItemAtBranch(
+                businessId, branchId, poolIds)) {
+            lastSold.put((String) row[0], (Instant) row[1]);
+        }
+        Map<String, Instant> lastBought = new HashMap<>();
+        for (Object[] row : inventoryBatchRepository.findLastPurchaseAtByItemAtBranch(
+                businessId, branchId, poolIds, PURCHASE_BATCH_SOURCES)) {
+            lastBought.put((String) row[0], (Instant) row[1]);
+        }
+
+        Map<String, MovementActivity> out = new HashMap<>();
+        for (Map.Entry<String, Set<String>> entry : poolByItem.entrySet()) {
+            Instant sold = null;
+            Instant bought = null;
+            for (String id : entry.getValue()) {
+                sold = latest(sold, lastSold.get(id));
+                bought = latest(bought, lastBought.get(id));
+            }
+            out.put(entry.getKey(), new MovementActivity(sold, bought));
+        }
+        return out;
+    }
+
+    private static Instant latest(Instant left, Instant right) {
+        if (left == null) {
+            return right;
+        }
+        if (right == null) {
+            return left;
+        }
+        return left.isAfter(right) ? left : right;
     }
 
     private Map<String, Item> loadItems(String businessId, Set<String> itemIds) {
@@ -960,6 +1231,18 @@ public class SupplierReplenishmentService {
     private record HistoryStats(BigDecimal avgQty, BigDecimal lastCost, int count) {
     }
 
+    private record MovementActivity(Instant lastSoldAt, Instant lastBoughtAt) {
+        private static final MovementActivity NONE = new MovementActivity(null, null);
+
+        private static boolean movedSince(MovementActivity activity, Instant since) {
+            if (activity == null || since == null) {
+                return false;
+            }
+            return (activity.lastSoldAt != null && !activity.lastSoldAt.isBefore(since))
+                    || (activity.lastBoughtAt != null && !activity.lastBoughtAt.isBefore(since));
+        }
+    }
+
     private record Suggestion(
             String itemId,
             String itemName,
@@ -972,6 +1255,7 @@ public class SupplierReplenishmentService {
     private record Analysis(
             int consideredCount,
             int lowStockCount,
+            int activityFilteredCount,
             List<Suggestion> suggestions,
             List<SupplierReplenishmentSkipped> skipped
     ) {

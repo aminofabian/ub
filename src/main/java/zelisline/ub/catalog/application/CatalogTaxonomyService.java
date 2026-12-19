@@ -239,6 +239,7 @@ public class CatalogTaxonomyService {
         int prec = req.precedence() != null ? req.precedence() : nextCategoryPriceRulePrecedence(categoryId);
         CategoryPriceRule row = new CategoryPriceRule();
         row.setId(pk);
+        row.setBusinessId(businessId);
         row.setPrecedence(prec);
         categoryPriceRuleRepository.save(row);
         PriceRule pr = priceRuleRepository.findByIdAndBusinessId(rid, businessId).orElseThrow();
@@ -295,6 +296,7 @@ public class CatalogTaxonomyService {
                 true);
         int sortOrder = categoryImageRepository.maxSortOrderForCategory(categoryId) + 1;
         CategoryImage img = new CategoryImage();
+        img.setBusinessId(businessId);
         img.setCategoryId(categoryId);
         img.setProvider(ItemImageStorageProvider.CLOUDINARY);
         img.setCloudinaryPublicId(r.publicId());

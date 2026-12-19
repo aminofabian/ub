@@ -541,7 +541,7 @@ public class DineInService {
                         ModifierSnapshots.decode(target.modifiers()), target.quantity());
             }
         }
-        activity.record(orderId, userId, OrderActivityService.LINE_CANCELLED, lineId,
+        activity.record(businessId, orderId, userId, OrderActivityService.LINE_CANCELLED, lineId,
                 OrderActivityService.lineWords(target.name(), target.quantity())
                         + (reason == null || reason.isBlank() ? "" : " — " + reason.trim())
                         + (voided.wasSent() ? " (after it went to the kitchen)" : ""));
@@ -576,7 +576,7 @@ public class DineInService {
                     java.util.stream.Stream.of(from, target).filter(java.util.Objects::nonNull).toList());
             String fromWords = from == null ? "" : " from " + names.getOrDefault(from, "its table");
             String toWords = target == null ? " off the table" : " to " + names.getOrDefault(target, "another table");
-            activity.record(orderId, userId, OrderActivityService.ORDER_MOVED, null, "Moved" + fromWords + toWords);
+            activity.record(businessId, orderId, userId, OrderActivityService.ORDER_MOVED, null, "Moved" + fromWords + toWords);
         }
         return toResponse(businessId, moved);
     }
@@ -656,9 +656,9 @@ public class DineInService {
         OrderTicketService.Order from = require(businessId, orderId);
         OrderTicketService.Order into = orderTicketService.merge(businessId, orderId, intoOrderId, userId, Instant.now());
         saleSupport.ordersJoined(businessId, orderId, into);
-        activity.record(orderId, userId, OrderActivityService.ORDER_MERGED, null,
+        activity.record(businessId, orderId, userId, OrderActivityService.ORDER_MERGED, null,
                 "Joined into order " + into.orderNumber());
-        activity.record(intoOrderId, userId, OrderActivityService.ORDER_MERGED, null,
+        activity.record(businessId, intoOrderId, userId, OrderActivityService.ORDER_MERGED, null,
                 "Order " + from.orderNumber() + " joined into this one");
         return toResponse(businessId, into);
     }
@@ -703,7 +703,7 @@ public class DineInService {
             String name = after.servedByStaffProfileId() == null ? "nobody"
                     : staffProfileService.displayNamesByIds(businessId, List.of(after.servedByStaffProfileId()))
                             .getOrDefault(after.servedByStaffProfileId(), "another waiter");
-            activity.record(orderId, userId, OrderActivityService.SERVED_BY_CHANGED, null, "Now served by " + name);
+            activity.record(businessId, orderId, userId, OrderActivityService.SERVED_BY_CHANGED, null, "Now served by " + name);
         }
         return toResponse(businessId, after);
     }
@@ -811,7 +811,7 @@ public class DineInService {
         }
         OrderTicketService.Order cancelled = orderTicketService.cancel(businessId, orderId, reason, userId,
                 Instant.now(), refundsDeposit, depositBack, tillDeviceKey);
-        activity.record(orderId, userId, OrderActivityService.ORDER_CANCELLED, null,
+        activity.record(businessId, orderId, userId, OrderActivityService.ORDER_CANCELLED, null,
                 reason == null || reason.isBlank() ? "Order cancelled" : "Order cancelled — " + reason.trim());
         return toResponse(businessId, cancelled);
     }

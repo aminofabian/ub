@@ -20,7 +20,13 @@ public final class SupplierReplenishmentDtos {
     }
 
     public record GenerateSupplierReplenishmentOrderRequest(
-            @NotBlank String branchId
+            @NotBlank String branchId,
+            /**
+             * Null keeps the original "Generate Order" behaviour. 7 / 30 keep only
+             * products sold or bought in that many days; 0 explicitly refreshes with
+             * no activity window while preserving the reviewer's edits.
+             */
+            Integer activityWindowDays
     ) {
     }
 
@@ -71,6 +77,10 @@ public final class SupplierReplenishmentDtos {
             BigDecimal inboundQty,
             BigDecimal historicalAvgQty,
             int purchaseCount,
+            /** Last completed, non-voided sale of this product at this branch. */
+            Instant lastSoldAt,
+            /** Last purchase receipt of this product at this branch. */
+            Instant lastBoughtAt,
             String evidence
     ) {
     }
@@ -108,7 +118,11 @@ public final class SupplierReplenishmentDtos {
             String message,
             int consideredCount,
             int lowStockCount,
-            List<SupplierReplenishmentSkipped> skipped
+            List<SupplierReplenishmentSkipped> skipped,
+            /** The window used for this check: 7 or 30; 0 for an explicit all-time check. */
+            Integer activityWindowDays,
+            /** Low-stock products that were ready to order but had no recent movement. */
+            int activityFilteredCount
     ) {
     }
 

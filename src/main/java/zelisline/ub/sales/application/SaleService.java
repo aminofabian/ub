@@ -482,6 +482,7 @@ public class SaleService {
         int order = 0;
         for (NormalizedPayment p : paymentsNorm) {
             SalePayment row = new SalePayment();
+            row.setBusinessId(sale.getBusinessId());
             row.setSaleId(saleId);
             row.setMethod(p.method());
             row.setAmount(p.amount());
@@ -722,6 +723,9 @@ public class SaleService {
             all.addAll(buildItemsForCartLine(
                     saleId, lineIndex, line, allocations, pricing, sold, soldDisplayName));
             lineIndex++;
+        }
+        for (SaleItem item : all) {
+            item.setBusinessId(businessId);
         }
         return all;
     }

@@ -3,10 +3,12 @@ package zelisline.ub.configuration;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.Locale;
 
 import javax.sql.DataSource;
 
 import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.MigrationInfo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.flyway.autoconfigure.FlywayMigrationStrategy;
@@ -16,13 +18,11 @@ import org.springframework.context.annotation.Configuration;
 /**
  * Flyway migration strategy.
  *
- * <p>Aligns with {@code spring.flyway.repair-on-migrate=true}: clear failed history
- * rows / checksum drift, then migrate. Without {@code repair()}, a single failed
- * migration (e.g. V204) blocks every subsequent boot forever.
- *
- * <p>Repair only removes failed entries and realigns checksums; it does not drop
- * schema objects. Migrations that are not idempotent can still fail on retry —
- * fix the SQL in that case, then redeploy.
+ * <p>It deliberately never repairs the schema history on startup. Flyway's
+ * {@code repair()} realigns checksums, so running it automatically would make an
+ * edited applied migration look current and silently hide schema drift. A failed
+ * migration blocks the next boot until an operator repairs the history as an
+ * explicit, audited action (see {@code docs/ops/DATABASE_MIGRATIONS.md}).
  */
 @Configuration
 public class FlywayConfig {
@@ -30,12 +30,93 @@ public class FlywayConfig {
     private static final Logger log = LoggerFactory.getLogger(FlywayConfig.class);
 
     @Bean
-    public FlywayMigrationStrategy repairThenMigrate() {
+    public FlywayMigrationStrategy migrateWithoutAutoRepair() {
         return flyway -> {
+            requireTriggerPrivilegeBeforeFreshInstall(flyway);
             warnOnCollationMismatch(flyway);
-            flyway.repair();
             flyway.migrate();
         };
+    }
+
+    /**
+     * V1 and V2 create triggers. On MySQL with binary logging enabled, that needs
+     * SUPER unless {@code log_bin_trust_function_creators=1}. Managed databases
+     * commonly give the application only database-scoped privileges, so a fresh
+     * install would otherwise create three tables and then fail with error 1419.
+     *
+     * <p>Only fresh installs (where V1 or V2 is still pending) are stopped here.
+     * Existing databases applying an ordinary migration are unaffected. MariaDB
+     * and servers without binary logging are not affected. If the privilege
+     * cannot be inspected (for example H2), the normal Flyway error remains.
+     */
+    private static void requireTriggerPrivilegeBeforeFreshInstall(Flyway flyway) {
+        try {
+            MigrationInfo[] pending = flyway.info().pending();
+            if (pending.length == 0 || !containsInitialTriggerMigration(pending)) {
+                return;
+            }
+            DataSource dataSource = flyway.getConfiguration().getDataSource();
+            if (dataSource == null) {
+                return;
+            }
+            try (Connection connection = dataSource.getConnection();
+                 Statement statement = connection.createStatement()) {
+                try (ResultSet rs = statement.executeQuery(
+                        "SELECT VERSION(), @@log_bin, @@log_bin_trust_function_creators")) {
+                    if (!rs.next()) {
+                        return;
+                    }
+                    String version = rs.getString(1);
+                    if (version == null || version.toLowerCase(Locale.ROOT).contains("mariadb")) {
+                        return;
+                    }
+                    // Binary logging off: CREATE TRIGGER needs only TRIGGER privilege.
+                    if (rs.getInt(2) == 0 || rs.getInt(3) != 0) {
+                        return;
+                    }
+                }
+                if (currentUserHasSuper(statement)) {
+                    return;
+                }
+                throw new IllegalStateException(
+                        "Fresh database install cannot start: MySQL binary logging is on, "
+                                + "log_bin_trust_function_creators=0 and this account has no SUPER. "
+                                + "V1/V2 create triggers and would fail with ERROR 1419 after creating "
+                                + "tables. Set log_bin_trust_function_creators=1 on the database "
+                                + "(preferred) or run the migration with a SUPER account; see "
+                                + "docs/ops/DATABASE_MIGRATIONS.md.");
+            }
+        } catch (java.sql.SQLException ex) {
+            // H2/test databases and unusual metadata permissions: let the actual
+            // migration report its own error rather than masking it here.
+            log.debug("Trigger privilege preflight skipped: {}", ex.getMessage());
+        }
+    }
+
+    private static boolean containsInitialTriggerMigration(MigrationInfo[] pending) {
+        for (MigrationInfo info : pending) {
+            String script = info.getScript();
+            if (script != null && (script.startsWith("V1__") || script.startsWith("V2__"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean currentUserHasSuper(Statement statement) throws java.sql.SQLException {
+        try (ResultSet rs = statement.executeQuery("SHOW GRANTS FOR CURRENT_USER()")) {
+            while (rs.next()) {
+                String grant = rs.getString(1);
+                if (grant == null) {
+                    continue;
+                }
+                String upper = grant.toUpperCase(Locale.ROOT);
+                if (upper.contains("GRANT ALL PRIVILEGES ON *.*") || upper.contains(" SUPER")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**

@@ -1191,6 +1191,7 @@ class StoreRoomMovementIT {
         purchaseOrderRepository.save(po);
 
         PurchaseOrderLine line = new PurchaseOrderLine();
+        line.setBusinessId(po.getBusinessId());
         line.setPurchaseOrderId(po.getId());
         line.setSortOrder(0);
         line.setItemId(itemId);

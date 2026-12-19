@@ -24,7 +24,7 @@ public class EasyTaxBranchSettingsService {
     public EasyTaxBranchSettingsResponse get(String businessId, String branchId) {
         requireBranch(businessId, branchId);
         return toResponse(repository.findById(branchId)
-                .orElseGet(() -> emptyRow(branchId)));
+                .orElseGet(() -> emptyRow(businessId, branchId)));
     }
 
     @Transactional
@@ -35,7 +35,7 @@ public class EasyTaxBranchSettingsService {
     ) {
         requireBranch(businessId, branchId);
         EasyTaxBranchSettings row = repository.findById(branchId)
-                .orElseGet(() -> emptyRow(branchId));
+                .orElseGet(() -> emptyRow(businessId, branchId));
         if (request.kraBranchId() != null) {
             row.setKraBranchId(trimToNull(request.kraBranchId()));
         }
@@ -61,8 +61,9 @@ public class EasyTaxBranchSettingsService {
         }
     }
 
-    private static EasyTaxBranchSettings emptyRow(String branchId) {
+    private static EasyTaxBranchSettings emptyRow(String businessId, String branchId) {
         EasyTaxBranchSettings row = new EasyTaxBranchSettings();
+        row.setBusinessId(businessId);
         row.setBranchId(branchId);
         return row;
     }

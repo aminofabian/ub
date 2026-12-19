@@ -604,6 +604,7 @@ class CsvImportIT {
 
         // Item sits in the "Suppliers Not Linked" bucket: the synthetic unassigned link is primary.
         SupplierProduct unassignedLink = new SupplierProduct();
+        unassignedLink.setBusinessId(TENANT);
         unassignedLink.setSupplierId(unassigned.getId());
         unassignedLink.setItemId(item.getId());
         unassignedLink.setPrimaryLink(true);
@@ -630,6 +631,7 @@ class CsvImportIT {
 
         // Real supplier already linked but not primary — the stuck state from the bucket page.
         SupplierProduct primeLink = new SupplierProduct();
+        primeLink.setBusinessId(TENANT);
         primeLink.setSupplierId(prime.getId());
         primeLink.setItemId(item.getId());
         primeLink.setPrimaryLink(false);

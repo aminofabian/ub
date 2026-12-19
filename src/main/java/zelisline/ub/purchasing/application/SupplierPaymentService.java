@@ -413,6 +413,7 @@ public class SupplierPaymentService {
 
             for (PostSupplierPaymentAllocationLine line : allocations) {
                 SupplierPaymentAllocation a = new SupplierPaymentAllocation();
+                a.setBusinessId(businessId);
                 a.setSupplierPaymentId(payment.getId());
                 a.setSupplierInvoiceId(line.supplierInvoiceId());
                 a.setAmount(line.amount().setScale(2, RoundingMode.HALF_UP));

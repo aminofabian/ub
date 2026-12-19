@@ -90,6 +90,7 @@ public class StockCountCycle {
     public void addItem(String itemId, int sortOrder) {
         StockCountCycleItem row = new StockCountCycleItem();
         row.setId(UUID.randomUUID().toString());
+        row.setBusinessId(businessId);
         row.setItemId(itemId);
         row.setSortOrder(sortOrder);
         items.add(row);

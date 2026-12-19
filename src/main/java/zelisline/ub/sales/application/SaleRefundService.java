@@ -715,6 +715,7 @@ public class SaleRefundService {
 
         for (RefundRow row : comp.rows()) {
             RefundLine rl = new RefundLine();
+            rl.setBusinessId(businessId);
             rl.setRefundId(refundId);
             rl.setSaleItemId(row.saleItem().getId());
             rl.setQuantity(row.quantity());
@@ -724,6 +725,7 @@ public class SaleRefundService {
         int o = 0;
         for (NormalizedPay p : pays) {
             RefundPayment rp = new RefundPayment();
+            rp.setBusinessId(businessId);
             rp.setRefundId(refundId);
             rp.setMethod(p.method());
             rp.setAmount(p.amount());

@@ -64,6 +64,10 @@ public class CreditAccount {
     @Column(name = "last_activity_at")
     private Instant lastActivityAt;
 
+    /** Last time the cached totals were checked against movements and GL. */
+    @Column(name = "balances_reconciled_at")
+    private Instant balancesReconciledAt;
+
     @Column(name = "reminders_opt_out", nullable = false)
     private boolean remindersOptOut;
 

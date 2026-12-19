@@ -239,6 +239,7 @@ public class DesktopGroceryInvoiceSyncService {
         List<GroceryInvoiceLine> lines = data.lines().stream().map(l -> {
             GroceryInvoiceLine line = new GroceryInvoiceLine();
             line.setId(l.id());
+            line.setBusinessId(localId);
             line.setInvoiceId(data.id());
             line.setItemId(l.itemId());
             line.setItemName(l.itemName());

@@ -26,6 +26,11 @@ public record StockLevelsSettingsResponse(
          */
         boolean allowSpoilsForGroceryClerk,
         /**
+         * Cashier till Spoils slip for {@code cashier} and {@code butcher_cashier}.
+         * Default on — admin can turn off in business settings.
+         */
+        boolean allowSpoilsForCashier,
+        /**
          * Grocery counter: set minimum / reorder level in Edit stock. Default on.
          */
         boolean allowMinStockForGroceryClerk,
@@ -44,6 +49,6 @@ public record StockLevelsSettingsResponse(
 ) {
     public static StockLevelsSettingsResponse defaults() {
         return new StockLevelsSettingsResponse(
-                true, true, true, true, true, true, true, true, true, true);
+                true, true, true, true, true, true, true, true, true, true, true);
     }
 }

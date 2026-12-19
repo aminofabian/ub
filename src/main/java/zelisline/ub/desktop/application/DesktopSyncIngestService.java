@@ -594,6 +594,7 @@ public class DesktopSyncIngestService {
             for (GroceryInvoiceSyncSnapshot.LineData l : d.lines()) {
                 GroceryInvoiceLine line = new GroceryInvoiceLine();
                 line.setId(l.id());
+                line.setBusinessId(invoice.getBusinessId());
                 line.setInvoiceId(d.id());
                 line.setItemId(l.itemId());
                 line.setItemName(l.itemName());
@@ -836,6 +837,7 @@ public class DesktopSyncIngestService {
                 .forEach(supplierContactRepository::delete);
             for (ShiftSyncRequest.SupplierContactData c : data.contacts()) {
                 SupplierContact contact = new SupplierContact();
+                contact.setBusinessId(supplier.getBusinessId());
                 contact.setId(c.id());
                 contact.setSupplierId(supplier.getId());
                 contact.setName(c.name());
@@ -1065,6 +1067,7 @@ public class DesktopSyncIngestService {
             for (SupplySyncSnapshot.SupplyLineData lineData : data.lines()) {
                 RawPurchaseLine line = new RawPurchaseLine();
                 line.setId(lineData.id());
+                line.setBusinessId(session.getBusinessId());
                 line.setSessionId(session.getId());
                 line.setSortOrder(lineData.sortOrder());
                 line.setDescriptionText(lineData.descriptionText());
@@ -1146,6 +1149,7 @@ public class DesktopSyncIngestService {
                 for (SupplySyncSnapshot.InvoiceLineData lineData : data.invoice().lines()) {
                     SupplierInvoiceLine line = new SupplierInvoiceLine();
                     line.setId(lineData.id());
+                    line.setBusinessId(invoice.getBusinessId());
                     line.setInvoiceId(invoice.getId());
                     line.setDescription(lineData.description());
                     line.setItemId(resolveKnownItem(businessId, lineData.itemId()));
@@ -1256,6 +1260,7 @@ public class DesktopSyncIngestService {
             for (ShiftSyncRequest.SalePaymentData p : data.payments()) {
                 SalePayment payment = new SalePayment();
                 payment.setId(p.id());
+                payment.setBusinessId(sale.getBusinessId());
                 payment.setSaleId(sale.getId());
                 payment.setMethod(p.method());
                 payment.setAmount(p.amount());
@@ -1389,6 +1394,7 @@ public class DesktopSyncIngestService {
             for (ShiftSyncRequest.SaleItemData itemData : data.items()) {
                 SaleItem item = new SaleItem();
                 item.setId(itemData.id());
+                item.setBusinessId(businessId);
                 item.setSaleId(sale.getId());
                 item.setLineIndex(itemData.lineIndex());
                 item.setLineKind(itemData.lineKind() == null
@@ -1433,6 +1439,7 @@ public class DesktopSyncIngestService {
             for (ShiftSyncRequest.SalePaymentData paymentData : data.payments()) {
                 SalePayment payment = new SalePayment();
                 payment.setId(paymentData.id());
+                payment.setBusinessId(sale.getBusinessId());
                 payment.setSaleId(sale.getId());
                 payment.setMethod(paymentData.method());
                 payment.setAmount(paymentData.amount());

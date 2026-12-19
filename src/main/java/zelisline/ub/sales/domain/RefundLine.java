@@ -21,6 +21,10 @@ public class RefundLine {
     @Column(name = "id", nullable = false, length = 36)
     private String id;
 
+    /** Tenant key copied from the refund; the contract migration makes it required. */
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @Column(name = "refund_id", nullable = false, length = 36)
     private String refundId;
 

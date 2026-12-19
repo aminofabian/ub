@@ -136,6 +136,7 @@ public class DrawoutService {
 
         // Create drawout
         CashDrawout drawout = new CashDrawout();
+        drawout.setBusinessId(businessId);
         drawout.setShiftId(shiftId);
         drawout.setCategory(request.category());
         drawout.setRecurringItemId(request.recurringItemId());
@@ -152,7 +153,7 @@ public class DrawoutService {
             drawout.setStatus(SalesConstants.DRAWOUT_STATUS_APPROVED);
             drawout.setApprovedBy(userId);
             drawout.setApprovedAt(Instant.now());
-            recordDrawoutExpense(shiftId, request.amount(), request.description(), userId);
+            recordDrawoutExpense(businessId, shiftId, request.amount(), request.description(), userId);
         } else {
             drawout.setStatus(SalesConstants.DRAWOUT_STATUS_PENDING_APPROVAL);
             drawout.setExpiresAt(Instant.now().plusSeconds(PENDING_EXPIRY_MINUTES * 60));
@@ -176,7 +177,7 @@ public class DrawoutService {
                 "{\"category\":\"%s\",\"amount\":\"%s\",\"recipient\":\"%s\",\"tier\":%d,\"status\":\"%s\"}",
                 drawout.getCategory(), drawout.getAmount(), drawout.getRecipientName(),
                 drawout.getApprovalTier(), drawout.getStatus());
-        recordAudit(shiftId, SalesConstants.AUDIT_DRAWOUT_INITIATED, userId, auditMeta, null);
+        recordAudit(businessId, shiftId, SalesConstants.AUDIT_DRAWOUT_INITIATED, userId, auditMeta, null);
         publishDrawoutEvent(businessId, shift, drawout, userId, AuditEventTypes.DRAWOUT_INITIATED, null);
         drawoutApprovalNotifier.notifyInitiated(
                 businessId, shift, drawout, getUserName(businessId, userId));
@@ -218,14 +219,14 @@ public class DrawoutService {
                 CashDrawerLedgerService.REF_DRAWOUT, drawout.getId(),
                 drawout.getAmount().negate(), CashDrawerLedgerService.CONFIDENCE_INFERRED, userId, null);
 
-        recordDrawoutExpense(drawout.getShiftId(), drawout.getAmount(), drawout.getDescription(), userId);
+        recordDrawoutExpense(businessId, drawout.getShiftId(), drawout.getAmount(), drawout.getDescription(), userId);
         postOperatingDrawoutExpense(businessId, shift, drawout, userId);
 
         // Record audit log
         String auditMeta = String.format(
                 "{\"approvalMethod\":\"%s\",\"amount\":\"%s\",\"tier\":%d}",
                 request.approvalMethod(), drawout.getAmount(), drawout.getApprovalTier());
-        recordAudit(drawout.getShiftId(), SalesConstants.AUDIT_DRAWOUT_APPROVED, userId, auditMeta, null);
+        recordAudit(businessId, drawout.getShiftId(), SalesConstants.AUDIT_DRAWOUT_APPROVED, userId, auditMeta, null);
         publishDrawoutEvent(businessId, shift, drawout, userId, AuditEventTypes.DRAWOUT_APPROVED, null);
 
         return toDrawoutResponse(drawout, businessId);
@@ -264,7 +265,7 @@ public class DrawoutService {
         String auditMeta = String.format(
                 "{\"rejectionReason\":\"%s\",\"amount\":\"%s\"}",
                 request.rejectionReason(), drawout.getAmount());
-        recordAudit(drawout.getShiftId(), SalesConstants.AUDIT_DRAWOUT_REJECTED, userId, auditMeta, null);
+        recordAudit(businessId, drawout.getShiftId(), SalesConstants.AUDIT_DRAWOUT_REJECTED, userId, auditMeta, null);
         publishDrawoutEvent(businessId, shift, drawout, userId, AuditEventTypes.DRAWOUT_REJECTED, request.rejectionReason());
         // Pending drawouts never posted an expense; harmless no-op if none exists.
         expenseService.reverseDrawoutExpense(businessId, drawout.getId());
@@ -306,7 +307,7 @@ public class DrawoutService {
         String auditMeta = String.format(
                 "{\"voidReason\":\"%s\",\"amountReversed\":\"%s\"}",
                 request.voidReason(), drawout.getAmount());
-        recordAudit(drawout.getShiftId(), SalesConstants.AUDIT_DRAWOUT_VOIDED, userId, auditMeta, null);
+        recordAudit(businessId, drawout.getShiftId(), SalesConstants.AUDIT_DRAWOUT_VOIDED, userId, auditMeta, null);
         publishDrawoutEvent(businessId, shift, drawout, userId, AuditEventTypes.DRAWOUT_VOIDED, request.voidReason());
         expenseService.reverseDrawoutExpense(businessId, drawout.getId());
 
@@ -634,12 +635,13 @@ public class DrawoutService {
         }
         cashDrawoutRepository.save(drawout);
         expenseService.reverseDrawoutExpense(businessId, drawout.getId());
-        recordAudit(drawout.getShiftId(), SalesConstants.AUDIT_DRAWOUT_EXPIRED, userId,
+        recordAudit(businessId, drawout.getShiftId(), SalesConstants.AUDIT_DRAWOUT_EXPIRED, userId,
                 "{\"reason\":\"Auto-expired\",\"originalAmount\":\"" + drawout.getAmount() + "\"}", null);
     }
 
-    private void recordDrawoutExpense(String shiftId, BigDecimal amount, String description, String userId) {
+    private void recordDrawoutExpense(String businessId, String shiftId, BigDecimal amount, String description, String userId) {
         ShiftExpense expense = new ShiftExpense();
+        expense.setBusinessId(businessId);
         expense.setShiftId(shiftId);
         expense.setType(SalesConstants.EXPENSE_TYPE_DRAWOUT);
         expense.setAmount(amount);
@@ -742,9 +744,10 @@ public class DrawoutService {
         return "Till drawout";
     }
 
-    private void recordAudit(String shiftId, String eventType, String performedBy,
+    private void recordAudit(String businessId, String shiftId, String eventType, String performedBy,
                               String metadata, String ipAddress) {
         ShiftAuditLog log = new ShiftAuditLog();
+        log.setBusinessId(businessId);
         log.setShiftId(shiftId);
         log.setEventType(eventType);
         log.setPerformedBy(performedBy);

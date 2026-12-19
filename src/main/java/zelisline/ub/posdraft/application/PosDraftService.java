@@ -141,10 +141,10 @@ public class PosDraftService {
         recomputeTotals(draft, lines);
         draft = draftRepository.save(draft);
 
-        writeAudit(draft.getId(), userId, PosDraftConstants.AUDIT_CREATE_DRAFT, null, null, null);
+        writeAudit(businessId, draft.getId(), userId, PosDraftConstants.AUDIT_CREATE_DRAFT, null, null, null);
         for (PosDraftLine line : lines) {
             if (!line.isDeleted()) {
-                writeAudit(draft.getId(), userId, PosDraftConstants.AUDIT_ADD_LINE, line.getId(), null, lineSummary(line));
+                writeAudit(businessId, draft.getId(), userId, PosDraftConstants.AUDIT_ADD_LINE, line.getId(), null, lineSummary(line));
             }
         }
 
@@ -290,9 +290,9 @@ public class PosDraftService {
         applyQuantityAndPrice(line, request.quantity(), request.unitPrice(), request.discountAmount());
         if (shouldDeleteLine(line)) {
             line.setDeleted(true);
-            writeAudit(draft.getId(), userId, PosDraftConstants.AUDIT_REMOVE_LINE, line.getId(), oldSummary, null);
+            writeAudit(businessId, draft.getId(), userId, PosDraftConstants.AUDIT_REMOVE_LINE, line.getId(), oldSummary, null);
         } else {
-            writeAudit(draft.getId(), userId, PosDraftConstants.AUDIT_UPDATE_LINE, line.getId(), oldSummary, lineSummary(line));
+            writeAudit(businessId, draft.getId(), userId, PosDraftConstants.AUDIT_UPDATE_LINE, line.getId(), oldSummary, lineSummary(line));
         }
 
         lineRepository.saveAll(existing);
@@ -321,7 +321,7 @@ public class PosDraftService {
 
         String oldSummary = lineSummary(line);
         line.setDeleted(true);
-        writeAudit(draft.getId(), userId, PosDraftConstants.AUDIT_REMOVE_LINE, line.getId(), oldSummary, null);
+        writeAudit(businessId, draft.getId(), userId, PosDraftConstants.AUDIT_REMOVE_LINE, line.getId(), oldSummary, null);
 
         lineRepository.saveAll(existing);
         recomputeTotals(draft, existing);
@@ -447,7 +447,7 @@ public class PosDraftService {
         }
         draft = draftRepository.save(draft);
 
-        writeAudit(draft.getId(), userId, PosDraftConstants.AUDIT_COMPLETE, null, null,
+        writeAudit(businessId, draft.getId(), userId, PosDraftConstants.AUDIT_COMPLETE, null, null,
                 "{\"saleId\":\"" + outcome.response().id() + "\"}");
         publishDraftCompleted(draft);
 
@@ -480,7 +480,7 @@ public class PosDraftService {
             draft.setCancelledReason(request.reason().trim());
         }
         draft = draftRepository.save(draft);
-        writeAudit(draft.getId(), userId, PosDraftConstants.AUDIT_CANCEL, null, null, null);
+        writeAudit(businessId, draft.getId(), userId, PosDraftConstants.AUDIT_CANCEL, null, null, null);
         List<PosDraftLine> lines = loadActiveLines(draftId);
         publishClearedToDiary(draft, lines, userId, request != null && Boolean.TRUE.equals(request.clearAll()));
         publishDraftCancelled(draft);
@@ -611,6 +611,7 @@ public class PosDraftService {
             }
             draftRepository.save(draft);
             writeAudit(
+                    businessId,
                     draft.getId(),
                     closedByUserId,
                     PosDraftConstants.AUDIT_CANCEL_SHIFT_CLOSE,
@@ -677,7 +678,7 @@ public class PosDraftService {
             existing.add(line);
             populateLineFromItem(line, requireItem(businessId, input.itemId()));
             applyQuantityAndPrice(line, input.quantity(), input.unitPrice(), input.discountAmount());
-            writeAudit(draft.getId(), userId, PosDraftConstants.AUDIT_ADD_LINE, line.getId(), null, lineSummary(line));
+            writeAudit(businessId, draft.getId(), userId, PosDraftConstants.AUDIT_ADD_LINE, line.getId(), null, lineSummary(line));
             return;
         }
 
@@ -685,9 +686,9 @@ public class PosDraftService {
         applyQuantityAndPrice(line, input.quantity(), input.unitPrice(), input.discountAmount());
         if (shouldDeleteLine(line)) {
             line.setDeleted(true);
-            writeAudit(draft.getId(), userId, PosDraftConstants.AUDIT_REMOVE_LINE, line.getId(), oldSummary, null);
+            writeAudit(businessId, draft.getId(), userId, PosDraftConstants.AUDIT_REMOVE_LINE, line.getId(), oldSummary, null);
         } else {
-            writeAudit(draft.getId(), userId, PosDraftConstants.AUDIT_UPDATE_LINE, line.getId(), oldSummary, lineSummary(line));
+            writeAudit(businessId, draft.getId(), userId, PosDraftConstants.AUDIT_UPDATE_LINE, line.getId(), oldSummary, lineSummary(line));
         }
     }
 
@@ -839,6 +840,7 @@ public class PosDraftService {
     }
 
     private void writeAudit(
+            String businessId,
             String draftId,
             String userId,
             String action,
@@ -847,6 +849,7 @@ public class PosDraftService {
             String newValue
     ) {
         PosDraftAuditLog log = new PosDraftAuditLog();
+        log.setBusinessId(businessId);
         log.setDraftId(draftId);
         log.setUserId(userId);
         log.setAction(action);

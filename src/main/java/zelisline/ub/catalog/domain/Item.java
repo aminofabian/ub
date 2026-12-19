@@ -85,8 +85,17 @@ public class Item {
     @Column(name = "is_package_variant", nullable = false)
     private boolean packageVariant;
 
+    /**
+     * Disposable business-wide read projection: the sum of active inventory-batches
+     * quantity_remaining across all branches. Not a branch on-hand value and not a
+     * source of truth; StockProjectionService rebuilds it from batches.
+     */
     @Column(name = "current_stock", nullable = false, precision = 14, scale = 4)
     private BigDecimal currentStock = BigDecimal.ZERO;
+
+    /** Last time the business-wide active-batch projection was rebuilt. */
+    @Column(name = "stock_reconciled_at")
+    private Instant stockReconciledAt;
 
     @Column(name = "packaging_unit_name", length = 255)
     private String packagingUnitName;

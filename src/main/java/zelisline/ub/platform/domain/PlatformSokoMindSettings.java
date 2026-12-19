@@ -72,9 +72,6 @@ public class PlatformSokoMindSettings {
     @Column(name = "anthropic_smart_model", length = 128)
     private String anthropicSmartModel;
 
-    @Column(name = "deepseek_api_key_enc", columnDefinition = "TEXT")
-    private String deepseekApiKeyEnc;
-
     @Column(name = "rapidapi_deepseek_api_key_enc", columnDefinition = "TEXT")
     private String rapidapiDeepseekApiKeyEnc;
 
@@ -92,15 +89,6 @@ public class PlatformSokoMindSettings {
 
     @Column(name = "openrouter_image_model", length = 128)
     private String openrouterImageModel;
-
-    @Column(name = "deepseek_base_url", length = 512)
-    private String deepseekBaseUrl;
-
-    @Column(name = "deepseek_host", length = 255)
-    private String deepseekHost;
-
-    @Column(name = "deepseek_model", length = 128)
-    private String deepseekModel;
 
     @Column(name = "industry_compare_enabled", nullable = false)
     private boolean industryCompareEnabled = false;

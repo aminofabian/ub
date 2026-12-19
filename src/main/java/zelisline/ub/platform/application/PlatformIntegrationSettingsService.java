@@ -158,6 +158,32 @@ public class PlatformIntegrationSettingsService {
     }
 
     /**
+     * Compatibility write path for the SokoMind settings screen. DeepSeek has one
+     * canonical record: this table. Null leaves a field unchanged; blank clears it.
+     */
+    @Transactional
+    public void updateDeepseekConfig(String apiKey, String host, String url, String model) {
+        PlatformIntegrationSettings row = loadSingleton();
+        if (apiKey != null) {
+            row.setDeepseekApiKeyEnc(encryptOrClear(apiKey));
+        }
+        if (host != null) {
+            String value = blankToNull(host);
+            row.setDeepseekHost(value == null ? null : value.replaceFirst("^https?://", ""));
+        }
+        if (url != null) {
+            String value = blankToNull(url);
+            row.setDeepseekUrl(value == null || value.matches("^https?://.*$")
+                    ? value : "https://" + value);
+        }
+        if (model != null) {
+            row.setDeepseekModel(blankToNull(model));
+        }
+        row.setUpdatedAt(Instant.now());
+        repository.save(row);
+    }
+
+    /**
      * Enforce the selected provider's required credentials. Only runs when the request
      * chooses a provider — a follow-up save that just clears a stale secret (e.g. the
      * "remove key" action sends only the secret field) must not be blocked by it.

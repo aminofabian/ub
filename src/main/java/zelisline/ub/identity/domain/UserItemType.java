@@ -32,6 +32,9 @@ public class UserItemType {
     @EmbeddedId
     private Id id;
 
+    @Column(name = "business_id", nullable = false, length = 36)
+    private String businessId;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 

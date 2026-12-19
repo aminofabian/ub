@@ -834,6 +834,7 @@ public class DesktopConnectService {
                         .forEach(supplierContactRepository::delete);
                     for (MasterDataSnapshot.SupplierContactData c : d.contacts()) {
                         SupplierContact contact = new SupplierContact();
+                        contact.setBusinessId(supplier.getBusinessId());
                         contact.setId(c.id());
                         contact.setSupplierId(supplier.getId());
                         contact.setName(c.name());

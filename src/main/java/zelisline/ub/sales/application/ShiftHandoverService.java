@@ -305,8 +305,8 @@ public class ShiftHandoverService {
                 + "\",\"toUserId\":\"" + userId + "\",\"counted\":\"" + counted.toPlainString()
                 + "\",\"fromShiftId\":\"" + outgoing.getId() + "\",\"toShiftId\":\"" + incoming.id()
                 + "\",\"cartsMoved\":" + cartsMoved + "}";
-        shiftService.recordAudit(outgoing.getId(), SalesConstants.AUDIT_SHIFT_HANDED_OVER, userId, meta, null);
-        shiftService.recordAudit(incoming.id(), SalesConstants.AUDIT_SHIFT_HANDED_OVER, userId, meta, null);
+        shiftService.recordAudit(businessId, outgoing.getId(), SalesConstants.AUDIT_SHIFT_HANDED_OVER, userId, meta, null);
+        shiftService.recordAudit(businessId, incoming.id(), SalesConstants.AUDIT_SHIFT_HANDED_OVER, userId, meta, null);
         Map<String, Object> state = new LinkedHashMap<>();
         state.put("fromUserId", h.getFromUserId());
         state.put("toUserId", userId);

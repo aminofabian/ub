@@ -46,4 +46,16 @@ public interface WalletTransactionRepository extends JpaRepository<WalletTransac
             @org.springframework.data.repository.query.Param("floor") java.time.Instant floor,
             org.springframework.data.domain.Pageable pageable
     );
+
+    /** F-06 reconciliation: signed movement sum and rows whose legacy delta is unknown. */
+    @org.springframework.data.jpa.repository.Query("""
+            select t.creditAccountId, coalesce(sum(t.delta), 0),
+                   sum(case when t.delta is null then 1 else 0 end)
+            from WalletTransaction t
+            where t.businessId = :businessId
+            group by t.creditAccountId
+            """)
+    java.util.List<Object[]> sumDeltaAndCountMissingForBusiness(
+            @org.springframework.data.repository.query.Param("businessId") String businessId
+    );
 }

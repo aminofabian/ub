@@ -31,6 +31,7 @@ import zelisline.ub.serving.domain.ServingTicketEvent;
 import zelisline.ub.serving.domain.ServingTicketNote;
 import zelisline.ub.serving.domain.ServingTicketPoint;
 import zelisline.ub.serving.repository.ServingTicketEventRepository;
+import zelisline.ub.serving.repository.ServingTicketCounterRepository;
 import zelisline.ub.serving.repository.ServingTicketNoteRepository;
 import zelisline.ub.serving.repository.ServingTicketPointRepository;
 import zelisline.ub.serving.repository.ServingTicketRepository;
@@ -57,6 +58,7 @@ public class ServingTicketService {
     private final ServingTicketNoteRepository noteRepository;
     private final ServingTicketEventRepository eventRepository;
     private final ServingTicketPointRepository pointRepository;
+    private final ServingTicketCounterRepository ticketCounterRepository;
     private final SuperAdminRepository superAdminRepository;
     private final BusinessRepository businessRepository;
     private final ContactMessageRepository contactMessageRepository;
@@ -846,9 +848,20 @@ public class ServingTicketService {
     }
 
     private int nextNumber() {
-        return ticketRepository.findTopByOrderByTicketNumberDesc()
+        ServingTicketCounter counter = ticketCounterRepository.lockById(ServingTicketCounter.DEFAULT_ID);
+        if (counter == null) {
+            // Flyway seeds this row in real databases. Tests use Hibernate schema
+            // without Flyway, so initialise the same singleton from the max once.
+            counter = new ServingTicketCounter();
+            counter.setId(ServingTicketCounter.DEFAULT_ID);
+        }
+        int highestNext = ticketRepository.findTopByOrderByTicketNumberDesc()
                 .map(existing -> existing.getTicketNumber() + 1)
                 .orElse(ServingTicketCounter.FIRST_NUMBER);
+        int allocated = Math.max(counter.getNextNumber(), highestNext);
+        counter.setNextNumber(allocated + 1);
+        ticketCounterRepository.save(counter);
+        return allocated;
     }
 
     private void applyStatus(ServingTicket ticket, String status, SuperAdmin actor, String reason) {

@@ -1,15 +1,20 @@
 -- F-01b: every direct tenant table must point at a real business.
 --
--- 85 tables carry business_id but have no FK from it to businesses(id). This adds the missing
+-- 84 tables carry business_id but have no FK from it to businesses(id). This adds the missing
 -- FK. Nullable business_id columns are included: NULL remains legal for the deliberate global
 -- rows, while every non-NULL value must resolve. The FK uses the default RESTRICT delete rule.
--- For the 15 tables with no index whose leftmost column is business_id, an index is added in
+-- For the 14 tables with no index whose leftmost column is business_id, an index is added in
 -- the same ALTER so the new FK is not left to an implicitly named index.
 --
 -- Deliberately excluded from this slice: audit_events, realtime_ws_tickets and
 -- support_conversations. They store the sentinel business_id values 'unknown', 'platform'
 -- and 'guest' for platform and guest-scoped records, so a plain FK to businesses(id) cannot
 -- apply. They need a nullable-scope design first.
+--
+-- Also excluded: platform_request_log (16.3M rows, 7.6GB). Its missing business_id
+-- index and FK require a full table copy; in production that blocked every writer to
+-- the request log for over 10 minutes. It needs a dedicated online-DDL maintenance
+-- window instead of riding a deploy healthcheck.
 --
 -- SAFETY: the guard sums orphan business_id values before any DDL. A temporary table CHECK
 -- requires zero, so this aborts before adding any constraint if the data is not ready.
@@ -110,8 +115,6 @@ UNION ALL
   SELECT COUNT(*) AS orphan_rows FROM `payroll_automation_settings` c LEFT JOIN `businesses` b ON b.`id` = c.`business_id` WHERE c.`business_id` IS NOT NULL AND b.`id` IS NULL
 UNION ALL
   SELECT COUNT(*) AS orphan_rows FROM `pickup_mtaani_quotes` c LEFT JOIN `businesses` b ON b.`id` = c.`business_id` WHERE c.`business_id` IS NOT NULL AND b.`id` IS NULL
-UNION ALL
-  SELECT COUNT(*) AS orphan_rows FROM `platform_request_log` c LEFT JOIN `businesses` b ON b.`id` = c.`business_id` WHERE c.`business_id` IS NOT NULL AND b.`id` IS NULL
 UNION ALL
   SELECT COUNT(*) AS orphan_rows FROM `pos_draft_lines` c LEFT JOIN `businesses` b ON b.`id` = c.`business_id` WHERE c.`business_id` IS NOT NULL AND b.`id` IS NULL
 UNION ALL
@@ -378,10 +381,6 @@ ALTER TABLE `payroll_automation_settings`
 ALTER TABLE `pickup_mtaani_quotes`
   ADD CONSTRAINT `fk_tntbiz_045_pickup_mtaani_quotes` FOREIGN KEY (`business_id`) REFERENCES `businesses` (`id`);
 
--- platform_request_log
-ALTER TABLE `platform_request_log`
-  ADD KEY `fk_tntbiz_046_platform_request_log` (`business_id`),
-  ADD CONSTRAINT `fk_tntbiz_046_platform_request_log` FOREIGN KEY (`business_id`) REFERENCES `businesses` (`id`);
 
 -- pos_draft_lines
 ALTER TABLE `pos_draft_lines`

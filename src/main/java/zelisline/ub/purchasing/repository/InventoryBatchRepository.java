@@ -428,27 +428,6 @@ public interface InventoryBatchRepository extends JpaRepository<InventoryBatch, 
             @Param("since") java.time.Instant since
     );
 
-    /**
-     * The latest purchase receipt of each item at one branch, looking only at
-     * the stock batch sources created by buying stock (not opening balances,
-     * transfers, refunds or stock-count gains). Row: {@code [itemId, receivedAt]}.
-     */
-    @Query("""
-            select b.itemId, max(b.receivedAt)
-              from InventoryBatch b
-             where b.businessId = :businessId
-               and b.branchId = :branchId
-               and b.itemId in :itemIds
-               and b.sourceType in :purchaseSources
-             group by b.itemId
-            """)
-    List<Object[]> findLastPurchaseAtByItemAtBranch(
-            @Param("businessId") String businessId,
-            @Param("branchId") String branchId,
-            @Param("itemIds") Collection<String> itemIds,
-            @Param("purchaseSources") Collection<String> purchaseSources
-    );
-
     List<InventoryBatch> findBySupplyBatchId(String supplyBatchId);
 
     List<InventoryBatch> findBySupplyBatchIdIn(Collection<String> supplyBatchIds);

@@ -23,6 +23,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -32,8 +33,15 @@ import zelisline.ub.catalog.api.dto.CreateItemRequest;
 import zelisline.ub.catalog.application.CatalogBootstrapService;
 import zelisline.ub.catalog.application.ItemCatalogService;
 import zelisline.ub.catalog.domain.Item;
+import zelisline.ub.catalog.repository.IdempotencyKeyRepository;
 import zelisline.ub.catalog.repository.ItemRepository;
 import zelisline.ub.catalog.repository.ItemTypeRepository;
+import zelisline.ub.finance.LedgerAccountCodes;
+import zelisline.ub.finance.application.LedgerAccountResolver;
+import zelisline.ub.finance.domain.JournalEntry;
+import zelisline.ub.finance.domain.JournalLine;
+import zelisline.ub.finance.repository.JournalEntryRepository;
+import zelisline.ub.finance.repository.JournalLineRepository;
 import zelisline.ub.identity.domain.Permission;
 import zelisline.ub.identity.domain.Role;
 import zelisline.ub.identity.domain.RolePermission;
@@ -124,6 +132,14 @@ class InventorySlice3IT {
     private TransferCancelBackfillService transferCancelBackfillService;
     @Autowired
     private TransactionTemplate transactionTemplate;
+    @Autowired
+    private JournalEntryRepository journalEntryRepository;
+    @Autowired
+    private JournalLineRepository journalLineRepository;
+    @Autowired
+    private LedgerAccountResolver ledgerAccountResolver;
+    @Autowired
+    private IdempotencyKeyRepository idempotencyKeyRepository;
 
     @MockitoBean
     @SuppressWarnings("unused")
@@ -138,6 +154,9 @@ class InventorySlice3IT {
 
     @BeforeEach
     void seed() {
+        idempotencyKeyRepository.deleteAll();
+        journalLineRepository.deleteAll();
+        journalEntryRepository.deleteAll();
         stockMovementRepository.deleteAll();
         inventoryBatchRepository.deleteAll();
         supplyBatchRepository.deleteAll();
@@ -436,14 +455,15 @@ class InventorySlice3IT {
 
         PostStandaloneWastageRequest body = new PostStandaloneWastageRequest(
                 branchAId, itemId, new BigDecimal("3"), new BigDecimal("1.00"),
-                null, null, "BREAKAGE", supplierA);
-        mockMvc.perform(post("/api/v1/inventory/wastage")
+                "crushed carton", null, "BREAKAGE", supplierA);
+        MvcResult result = mockMvc.perform(post("/api/v1/inventory/wastage")
                         .contentType(APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(body))
                         .header("X-Tenant-Id", TENANT)
                         .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
                         .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
-                .andExpect(status().isCreated());
+                .andExpect(status().isCreated())
+                .andReturn();
 
         assertThat(inventoryBatchRepository.findById(batchA).orElseThrow()
                 .getQuantityRemaining().setScale(2, RoundingMode.HALF_UP))
@@ -455,6 +475,48 @@ class InventorySlice3IT {
         assertThat(inventoryBatchRepository.findById(sourceBatchId).orElseThrow()
                 .getQuantityRemaining().setScale(2, RoundingMode.HALF_UP))
                 .isEqualByComparingTo("10");
+        // The cached item count moves with the batch deduction as well.
+        assertThat(itemRepository.findById(itemId).orElseThrow().getCurrentStock()
+                .setScale(2, RoundingMode.HALF_UP))
+                .isEqualByComparingTo("7");
+
+        // The write-off is a real loss: bought stock debits inventory shrinkage at
+        // the batch cost (not the client's unitCost), credits inventory, and is
+        // tagged to the branch so branch P&L sees it.
+        String jeId = objectMapper.readTree(result.getResponse().getContentAsString())
+                .get("journalEntryId").asText();
+        JournalEntry je = journalEntryRepository.findById(jeId).orElseThrow();
+        assertThat(je.getBranchId()).isEqualTo(branchAId);
+        assertThat(je.getSourceType()).isEqualTo(InventoryConstants.JOURNAL_STANDALONE_WASTAGE);
+        List<JournalLine> lines = journalLineRepository.findByJournalEntryId(jeId);
+        String shrinkAccount = ledgerAccountResolver.resolveId(
+                TENANT, LedgerAccountCodes.INVENTORY_SHRINKAGE);
+        String inventoryAccount = ledgerAccountResolver.resolveId(
+                TENANT, LedgerAccountCodes.INVENTORY);
+        BigDecimal shrinkDebit = lines.stream()
+                .filter(l -> shrinkAccount.equals(l.getLedgerAccountId()))
+                .map(JournalLine::getDebit)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal inventoryCredit = lines.stream()
+                .filter(l -> inventoryAccount.equals(l.getLedgerAccountId()))
+                .map(JournalLine::getCredit)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        assertThat(shrinkDebit).isEqualByComparingTo("10.50");
+        assertThat(inventoryCredit).isEqualByComparingTo("10.50");
+        BigDecimal debits = lines.stream().map(JournalLine::getDebit)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal credits = lines.stream().map(JournalLine::getCredit)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        assertThat(debits).isEqualByComparingTo(credits);
+
+        // The item timeline reads `reason`; the note and wastage category are visible.
+        StockMovement stored = stockMovementRepository.findAll().stream()
+                .filter(m -> PurchasingConstants.MOVEMENT_WASTAGE.equals(m.getMovementType()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(stored.getReason()).isEqualTo("BREAKAGE — crushed carton");
+        assertThat(stored.getWastageReason()).isEqualTo("BREAKAGE");
+        assertThat(stored.getQuantityDelta()).isEqualByComparingTo("-3");
     }
 
     @Test
@@ -478,6 +540,63 @@ class InventorySlice3IT {
         assertThat(stockMovementRepository.findAll().stream()
                 .filter(m -> PurchasingConstants.MOVEMENT_WASTAGE.equals(m.getMovementType())))
                 .isEmpty();
+    }
+
+    @Test
+    void wastage_sameIdempotencyKeyReplaysWithoutWritingOffTwice() throws Exception {
+        String key = "spoil-" + UUID.randomUUID();
+        PostStandaloneWastageRequest body = new PostStandaloneWastageRequest(
+                branchAId, itemId, new BigDecimal("2"), new BigDecimal("1.00"),
+                "paid retry", null, "SPOILAGE");
+        String json = objectMapper.writeValueAsString(body);
+
+        MvcResult first = mockMvc.perform(post("/api/v1/inventory/wastage")
+                        .contentType(APPLICATION_JSON)
+                        .content(json)
+                        .header("Idempotency-Key", key)
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isCreated())
+                .andReturn();
+        MvcResult replay = mockMvc.perform(post("/api/v1/inventory/wastage")
+                        .contentType(APPLICATION_JSON)
+                        .content(json)
+                        .header("Idempotency-Key", key)
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isCreated())
+                .andReturn();
+        assertThat(replay.getResponse().getContentAsString())
+                .isEqualTo(first.getResponse().getContentAsString());
+
+        // One deduction and one loss journal, not two.
+        assertThat(inventoryBatchRepository.findById(sourceBatchId).orElseThrow()
+                .getQuantityRemaining().setScale(2, RoundingMode.HALF_UP))
+                .isEqualByComparingTo("8");
+        assertThat(stockMovementRepository.findAll().stream()
+                .filter(m -> PurchasingConstants.MOVEMENT_WASTAGE.equals(m.getMovementType())))
+                .hasSize(1);
+        assertThat(journalEntryRepository.findAll().stream()
+                .filter(je -> InventoryConstants.JOURNAL_STANDALONE_WASTAGE.equals(je.getSourceType())))
+                .hasSize(1);
+
+        // The same key with a different body is a conflict, not a second write-off.
+        PostStandaloneWastageRequest changed = new PostStandaloneWastageRequest(
+                branchAId, itemId, new BigDecimal("1"), new BigDecimal("1.00"),
+                "paid retry", null, "SPOILAGE");
+        mockMvc.perform(post("/api/v1/inventory/wastage")
+                        .contentType(APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(changed))
+                        .header("Idempotency-Key", key)
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isConflict());
+        assertThat(inventoryBatchRepository.findById(sourceBatchId).orElseThrow()
+                .getQuantityRemaining().setScale(2, RoundingMode.HALF_UP))
+                .isEqualByComparingTo("8");
     }
 
     @Test

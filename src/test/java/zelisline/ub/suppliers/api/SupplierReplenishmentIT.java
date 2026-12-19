@@ -32,6 +32,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import zelisline.ub.catalog.api.dto.CreateItemRequest;
+import zelisline.ub.catalog.api.dto.CreateVariantRequest;
 import zelisline.ub.catalog.application.CatalogBootstrapService;
 import zelisline.ub.catalog.application.ItemCatalogService;
 import zelisline.ub.catalog.repository.ItemRepository;
@@ -47,6 +48,8 @@ import zelisline.ub.identity.repository.RoleRepository;
 import zelisline.ub.identity.repository.UserRepository;
 import zelisline.ub.platform.security.TestAuthenticationFilter;
 import zelisline.ub.purchasing.PurchasingConstants;
+import zelisline.ub.purchasing.domain.GoodsReceipt;
+import zelisline.ub.purchasing.domain.GoodsReceiptLine;
 import zelisline.ub.purchasing.domain.InventoryBatch;
 import zelisline.ub.purchasing.domain.PurchaseOrder;
 import zelisline.ub.purchasing.domain.PurchaseOrderLine;
@@ -54,6 +57,8 @@ import zelisline.ub.purchasing.domain.SupplierInvoice;
 import zelisline.ub.purchasing.domain.TillPrintJob;
 import zelisline.ub.purchasing.domain.SupplierInvoiceLine;
 import zelisline.ub.purchasing.repository.InventoryBatchRepository;
+import zelisline.ub.purchasing.repository.GoodsReceiptLineRepository;
+import zelisline.ub.purchasing.repository.GoodsReceiptRepository;
 import zelisline.ub.purchasing.repository.PurchaseOrderLineRepository;
 import zelisline.ub.purchasing.repository.PurchaseOrderRepository;
 import zelisline.ub.purchasing.repository.SupplierInvoiceLineRepository;
@@ -109,6 +114,8 @@ class SupplierReplenishmentIT {
     @Autowired private PurchaseOrderRepository purchaseOrderRepository;
     @Autowired private PurchaseOrderLineRepository purchaseOrderLineRepository;
     @Autowired private InventoryBatchRepository inventoryBatchRepository;
+    @Autowired private GoodsReceiptLineRepository goodsReceiptLineRepository;
+    @Autowired private GoodsReceiptRepository goodsReceiptRepository;
     @Autowired private SupplierInvoiceRepository supplierInvoiceRepository;
     @Autowired private SupplierInvoiceLineRepository supplierInvoiceLineRepository;
     @Autowired private TillPrintJobRepository tillPrintJobRepository;
@@ -133,6 +140,8 @@ class SupplierReplenishmentIT {
     void seed() {
         jdbcTemplate.update("DELETE FROM sale_items WHERE business_id IN (?, ?)", TENANT, OTHER_TENANT);
         jdbcTemplate.update("DELETE FROM sales WHERE business_id IN (?, ?)", TENANT, OTHER_TENANT);
+        jdbcTemplate.update("DELETE FROM goods_receipt_lines WHERE business_id IN (?, ?)", TENANT, OTHER_TENANT);
+        jdbcTemplate.update("DELETE FROM goods_receipts WHERE business_id IN (?, ?)", TENANT, OTHER_TENANT);
         activityRepository.deleteAll();
         tillPrintJobRepository.deleteAll();
         purchaseOrderLineRepository.deleteAll();
@@ -340,13 +349,13 @@ class SupplierReplenishmentIT {
         String bought = item("FILTER-BOUGHT", "Filter bought", "5", "20");
         link(supplierId, bought, "10", null, null);
         stock(bought, "1");
-        purchaseBatch(bought, now.minus(10, java.time.temporal.ChronoUnit.DAYS));
+        purchaseReceipt(bought, now.minus(10, java.time.temporal.ChronoUnit.DAYS));
 
         String quiet = item("FILTER-QUIET", "Filter quiet", "5", "20");
         link(supplierId, quiet, "10", null, null);
         stock(quiet, "1");
         sale(quiet, now.minus(45, java.time.temporal.ChronoUnit.DAYS), branchId);
-        purchaseBatch(quiet, now.minus(50, java.time.temporal.ChronoUnit.DAYS));
+        purchaseReceipt(quiet, now.minus(50, java.time.temporal.ChronoUnit.DAYS));
 
         String otherBranchSale = item("FILTER-ELSEWHERE", "Filter elsewhere", "5", "20");
         link(supplierId, otherBranchSale, "10", null, null);
@@ -382,6 +391,44 @@ class SupplierReplenishmentIT {
     }
 
     @Test
+    void activityWindow_doesNotCreditASharedStockVariantWithItsParentsSale() throws Exception {
+        Instant now = Instant.now();
+        String parent = item("VARIANT-PARENT", "Filter mango", "5", "20");
+        link(supplierId, parent, "10", null, null);
+        stock(parent, "1");
+        sale(parent, now.minus(2, java.time.temporal.ChronoUnit.DAYS), branchId);
+
+        String variant = itemCatalogService.createVariant(
+                TENANT,
+                parent,
+                new CreateVariantRequest(
+                        "VARIANT-PARENT-TRAY", "Tray", null, "Filter mango tray",
+                        null, null, null, null,
+                        false, true, false, true,
+                        "tray", new BigDecimal("2"),
+                        null, null, null,
+                        null, null, new BigDecimal("5"), new BigDecimal("20"),
+                        null, null, null
+                ),
+                null
+        ).id();
+        link(supplierId, variant, "10", null, null);
+
+        JsonNode body = generateAs(owner, ROLE_OWNER, null, 30);
+
+        JsonNode lines = body.get("order").get("lines");
+        assertThat(lines).hasSize(1);
+        findLine(lines, parent);
+        boolean variantOrdered = false;
+        for (JsonNode line : lines) {
+            if (variant.equals(line.get("itemId").asText())) variantOrdered = true;
+        }
+        assertThat(variantOrdered).isFalse();
+        assertThat(body.get("activityFilteredCount").asInt()).isEqualTo(1);
+        assertThat(hasSkippedReason(body.get("skipped"), variant, "last 30 days")).isTrue();
+    }
+
+    @Test
     void activitySwitch_removesQuietLinesThenRestoresThemWithoutLosingReviewerEdits() throws Exception {
         Instant now = Instant.now();
         String sold = item("SWITCH-SOLD", "Switch sold", "5", "20");
@@ -392,7 +439,7 @@ class SupplierReplenishmentIT {
         String bought = item("SWITCH-BOUGHT", "Switch bought", "5", "20");
         link(supplierId, bought, "10", null, null);
         stock(bought, "1");
-        purchaseBatch(bought, now.minus(10, java.time.temporal.ChronoUnit.DAYS));
+        purchaseReceipt(bought, now.minus(10, java.time.temporal.ChronoUnit.DAYS));
 
         JsonNode first = generateAs(owner, ROLE_OWNER, null, 30);
         assertThat(first.get("order").get("lines")).hasSize(2);
@@ -1256,25 +1303,40 @@ class SupplierReplenishmentIT {
         saleItemRepository.save(line);
     }
 
-    /**
-     * A received purchase batch. Quantity remaining is zero so the fixture adds
-     * purchase movement without changing the stock-on-hand calculations.
-     */
-    private void purchaseBatch(String itemId, Instant receivedAt) {
-        InventoryBatch batch = new InventoryBatch();
-        batch.setBusinessId(TENANT);
-        batch.setBranchId(branchId);
-        batch.setItemId(itemId);
-        batch.setSupplierId(supplierId);
-        batch.setBatchNumber("P-" + UUID.randomUUID().toString().substring(0, 8));
-        batch.setSourceType(PurchasingConstants.BATCH_SOURCE_PATH_A_GRN);
-        batch.setSourceId("test");
-        batch.setInitialQuantity(BigDecimal.ZERO);
-        batch.setQuantityRemaining(BigDecimal.ZERO);
-        batch.setUnitCost(BigDecimal.ONE);
-        batch.setReceivedAt(receivedAt);
-        batch.setStatus("active");
-        inventoryBatchRepository.save(batch);
+    /** A posted goods receipt for one ordered SKU (which is not the same as stock on hand). */
+    private void purchaseReceipt(String itemId, Instant receivedAt) {
+        PurchaseOrder po = new PurchaseOrder();
+        po.setBusinessId(TENANT);
+        po.setSupplierId(supplierId);
+        po.setBranchId(branchId);
+        po.setPoNumber("R-" + UUID.randomUUID().toString().substring(0, 8));
+        po.setStatus(PurchasingConstants.PO_RECEIVED);
+        po.setSource(PurchasingConstants.PO_SOURCE_MANUAL);
+        po.setSentToSupplierAt(receivedAt);
+        purchaseOrderRepository.save(po);
+        PurchaseOrderLine line = new PurchaseOrderLine();
+        line.setBusinessId(TENANT);
+        line.setPurchaseOrderId(po.getId());
+        line.setSortOrder(0);
+        line.setItemId(itemId);
+        line.setQtyOrdered(BigDecimal.ONE);
+        line.setQtyReceived(BigDecimal.ONE);
+        line.setUnitEstimatedCost(BigDecimal.ONE);
+        purchaseOrderLineRepository.save(line);
+
+        GoodsReceipt receipt = new GoodsReceipt();
+        receipt.setBusinessId(TENANT);
+        receipt.setPurchaseOrderId(po.getId());
+        receipt.setBranchId(branchId);
+        receipt.setReceivedAt(receivedAt);
+        receipt.setStatus(PurchasingConstants.GRN_POSTED);
+        goodsReceiptRepository.save(receipt);
+        GoodsReceiptLine receiptLine = new GoodsReceiptLine();
+        receiptLine.setBusinessId(TENANT);
+        receiptLine.setGoodsReceiptId(receipt.getId());
+        receiptLine.setPurchaseOrderLineId(line.getId());
+        receiptLine.setQtyReceived(BigDecimal.ONE);
+        goodsReceiptLineRepository.save(receiptLine);
     }
 
     private void history(String supplierId, String itemId, String qty, String unitCost) {

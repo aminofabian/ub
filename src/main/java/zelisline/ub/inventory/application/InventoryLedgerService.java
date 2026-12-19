@@ -10,10 +10,15 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,6 +27,8 @@ import org.springframework.web.server.ResponseStatusException;
 import lombok.RequiredArgsConstructor;
 import zelisline.ub.inventory.application.BatchAllocationPlanner;
 import zelisline.ub.inventory.application.BatchNumberGenerator;
+import zelisline.ub.catalog.domain.IdempotencyKey;
+import zelisline.ub.catalog.repository.IdempotencyKeyRepository;
 import zelisline.ub.catalog.application.PackageVariantStockResolver;
 import zelisline.ub.catalog.domain.Item;
 import zelisline.ub.catalog.repository.ItemRepository;
@@ -29,6 +36,7 @@ import zelisline.ub.finance.LedgerAccountCodes;
 import zelisline.ub.finance.application.LedgerAccountResolver;
 import zelisline.ub.finance.application.LedgerPostingPort;
 import zelisline.ub.finance.domain.JournalEntry;
+import zelisline.ub.identity.application.TokenHasher;
 import zelisline.ub.inventory.CostMethod;
 import zelisline.ub.inventory.InventoryConstants;
 import zelisline.ub.inventory.WastageReason;
@@ -70,6 +78,8 @@ public class InventoryLedgerService {
     private final SupplyBatchLifecycleService supplyBatchLifecycleService;
     private final ApplicationEventPublisher eventPublisher;
     private final PackageVariantStockResolver packageVariantStockResolver;
+    private final ObjectMapper objectMapper;
+    private final IdempotencyKeyRepository idempotencyKeyRepository;
 
     @Transactional
     public InventoryMutationResponse recordOpeningBalance(
@@ -117,6 +127,7 @@ public class InventoryLedgerService {
         if (value.signum() > 0) {
             jeId = saveJournal(
                     businessId,
+                    req.branchId(),
                     InventoryConstants.JOURNAL_OPENING,
                     opId,
                     "Opening balance",
@@ -175,6 +186,7 @@ public class InventoryLedgerService {
         if (value.signum() > 0) {
             jeId = saveJournal(
                     businessId,
+                    req.branchId(),
                     InventoryConstants.JOURNAL_COUNT_GAIN,
                     opId,
                     "Stock count / gain",
@@ -235,6 +247,7 @@ public class InventoryLedgerService {
             boolean reverseEquity = InventoryConstants.isEquityFundedBatchSource(batch.getSourceType());
             jeId = saveOutboundJournal(
                     businessId,
+                    batch.getBranchId(),
                     InventoryConstants.JOURNAL_ADJUSTMENT_DOWN,
                     opId,
                     reverseEquity
@@ -281,6 +294,7 @@ public class InventoryLedgerService {
         if (value.signum() > 0) {
             jeId = saveJournal(
                     businessId,
+                    batch.getBranchId(),
                     InventoryConstants.JOURNAL_COUNT_GAIN,
                     opId,
                     "Inventory adjustment (increase)",
@@ -421,6 +435,90 @@ public class InventoryLedgerService {
             PostStandaloneWastageRequest req,
             String userId
     ) {
+        return recordStandaloneWastage(businessId, req, userId, null);
+    }
+
+    /**
+     * Record a standalone wastage. With an Idempotency-Key the same exact request
+     * replays its first result instead of writing the stock off twice — the till
+     * retries an ambiguous timeout with the same per-line key.
+     */
+    @Transactional
+    public InventoryMutationResponse recordStandaloneWastage(
+            String businessId,
+            PostStandaloneWastageRequest req,
+            String userId,
+            String idempotencyKey
+    ) {
+        String key = idempotencyKey == null ? "" : idempotencyKey.trim();
+        if (key.isEmpty()) {
+            return executeStandaloneWastage(businessId, req, userId);
+        }
+        if (key.length() > 80) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST, "Idempotency-Key is too long");
+        }
+        String route = "inventory.wastage";
+        String keyHash = TokenHasher.sha256Hex(key);
+        String bodyHash;
+        try {
+            bodyHash = TokenHasher.sha256Hex(objectMapper.writeValueAsString(req));
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException(e);
+        }
+        synchronized ((businessId + "|" + route + "|" + keyHash).intern()) {
+            Optional<IdempotencyKey> existing = idempotencyKeyRepository
+                    .findByBusinessIdAndKeyHashAndRoute(businessId, keyHash, route);
+            if (existing.isPresent()) {
+                IdempotencyKey row = existing.get();
+                if (!row.getBodyHash().equals(bodyHash)) {
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT,
+                            "Idempotency key already used with a different request body");
+                }
+                return readIdempotentWastage(row);
+            }
+            InventoryMutationResponse response = executeStandaloneWastage(businessId, req, userId);
+            IdempotencyKey row = new IdempotencyKey();
+            row.setBusinessId(businessId);
+            row.setKeyHash(keyHash);
+            row.setRoute(route);
+            row.setBodyHash(bodyHash);
+            row.setHttpStatus(HttpStatus.CREATED.value());
+            try {
+                row.setResponseJson(objectMapper.writeValueAsString(response));
+                idempotencyKeyRepository.save(row);
+            } catch (DataIntegrityViolationException e) {
+                // Another instance won the same key race; use its answer.
+                IdempotencyKey replay = idempotencyKeyRepository
+                        .findByBusinessIdAndKeyHashAndRoute(businessId, keyHash, route)
+                        .orElseThrow(() -> e);
+                if (!replay.getBodyHash().equals(bodyHash)) {
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT,
+                            "Idempotency key already used with a different request body");
+                }
+                return readIdempotentWastage(replay);
+            } catch (JsonProcessingException e) {
+                throw new IllegalStateException(e);
+            }
+            return response;
+        }
+    }
+
+    private InventoryMutationResponse readIdempotentWastage(IdempotencyKey row) {
+        try {
+            return objectMapper.readValue(row.getResponseJson(), InventoryMutationResponse.class);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private InventoryMutationResponse executeStandaloneWastage(
+            String businessId,
+            PostStandaloneWastageRequest req,
+            String userId
+    ) {
         requireBranch(businessId, req.branchId());
         PackageVariantStockResolver.StockPickResolution outbound =
                 packageVariantStockResolver.resolveInbound(businessId, req.itemId(), req.quantity());
@@ -439,6 +537,11 @@ public class InventoryLedgerService {
             movementReason = cat.name() + " — " + req.reason();
         } else {
             movementReason = cat.name();
+        }
+        if (movementReason.length() > 255) {
+            // stock_movements.reason is 255; a long supplier name + note must not
+            // turn a correct write-off into a save failure.
+            movementReason = movementReason.substring(0, 255);
         }
 
         BigDecimal qty = outbound.stockQuantity().setScale(QTY_SCALE, RoundingMode.HALF_UP);
@@ -562,6 +665,9 @@ public class InventoryLedgerService {
                     userId
             );
             mv.setWastageReason(cat.name());
+            // The item timeline reads `reason`; `notes` alone left the write-off
+            // showing as a bare "Inventory operation" in the product history.
+            mv.setReason(movementReason);
             stockMovementRepository.save(mv);
             if (firstMv == null) {
                 firstMv = mv;
@@ -586,6 +692,7 @@ public class InventoryLedgerService {
         if (equityValue.signum() > 0 || shrinkValue.signum() > 0) {
             jeId = saveMixedOutboundJournal(
                     businessId,
+                    req.branchId(),
                     InventoryConstants.JOURNAL_STANDALONE_WASTAGE,
                     opId,
                     "Inventory wastage — batch " + firstBatchNumber,
@@ -861,6 +968,7 @@ public class InventoryLedgerService {
     /** When increase: Dr inventory, Cr equity. */
     private String saveJournal(
             String businessId,
+            String branchId,
             String sourceType,
             String sourceId,
             String memo,
@@ -871,10 +979,11 @@ public class InventoryLedgerService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Journal amount must be positive");
         }
         if (!isInboundInventory) {
-            return saveOutboundJournal(businessId, sourceType, sourceId, memo, extensionValue, false);
+            return saveOutboundJournal(businessId, branchId, sourceType, sourceId, memo, extensionValue, false);
         }
         JournalEntry entry = new JournalEntry();
         entry.setBusinessId(businessId);
+        entry.setBranchId(branchId);
         entry.setEntryDate(LocalDate.ofInstant(Instant.now(), ZoneOffset.UTC));
         entry.setSourceType(sourceType);
         entry.setSourceId(sourceId);
@@ -891,6 +1000,7 @@ public class InventoryLedgerService {
      */
     private String saveOutboundJournal(
             String businessId,
+            String branchId,
             String sourceType,
             String sourceId,
             String memo,
@@ -902,6 +1012,7 @@ public class InventoryLedgerService {
         }
         return saveMixedOutboundJournal(
                 businessId,
+                branchId,
                 sourceType,
                 sourceId,
                 memo,
@@ -912,6 +1023,7 @@ public class InventoryLedgerService {
 
     private String saveMixedOutboundJournal(
             String businessId,
+            String branchId,
             String sourceType,
             String sourceId,
             String memo,
@@ -926,6 +1038,7 @@ public class InventoryLedgerService {
         }
         JournalEntry entry = new JournalEntry();
         entry.setBusinessId(businessId);
+        entry.setBranchId(branchId);
         entry.setEntryDate(LocalDate.ofInstant(Instant.now(), ZoneOffset.UTC));
         entry.setSourceType(sourceType);
         entry.setSourceId(sourceId);

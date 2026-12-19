@@ -42,6 +42,7 @@ import zelisline.ub.purchasing.application.TillPrintService;
 import zelisline.ub.purchasing.domain.PurchaseOrder;
 import zelisline.ub.purchasing.domain.PurchaseOrderLine;
 import zelisline.ub.purchasing.repository.InventoryBatchRepository;
+import zelisline.ub.purchasing.repository.GoodsReceiptLineRepository;
 import zelisline.ub.purchasing.repository.PurchaseOrderLineRepository;
 import zelisline.ub.purchasing.repository.PurchaseOrderLineRepository.SupplierPurchaseHistoryRow;
 import zelisline.ub.purchasing.repository.PurchaseOrderRepository;
@@ -88,9 +89,6 @@ public class SupplierReplenishmentService {
     private static final int RECENT_PURCHASE_WINDOW = 5;
     private static final BigDecimal ZERO = BigDecimal.ZERO;
     private static final int QTY_SCALE = 4;
-    private static final Set<String> PURCHASE_BATCH_SOURCES = Set.of(
-            PurchasingConstants.BATCH_SOURCE_PATH_A_GRN,
-            PurchasingConstants.BATCH_SOURCE_PATH_B);
 
     private final SupplierRepository supplierRepository;
     private final BranchRepository branchRepository;
@@ -98,6 +96,7 @@ public class SupplierReplenishmentService {
     private final PurchaseOrderLineRepository purchaseOrderLineRepository;
     private final ItemRepository itemRepository;
     private final InventoryBatchRepository inventoryBatchRepository;
+    private final GoodsReceiptLineRepository goodsReceiptLineRepository;
     private final PackageVariantStockResolver packageVariantStockResolver;
     private final SupplierProductRepository supplierProductRepository;
     private final SupplierInvoiceLineRepository supplierInvoiceLineRepository;
@@ -996,9 +995,9 @@ public class SupplierReplenishmentService {
     }
 
     /**
-     * Latest completed sale and latest purchase receipt for each item at the
-     * branch. Package variants that draw from the same stock pool share their
-     * movement, so selling a tray counts for its parent product and vice versa.
+     * Latest completed sale and latest actual purchase receipt for each exact
+     * SKU at the branch. Movement stays on the SKU that sold or was bought: a
+     * package variant's shared stock pool does not lend its movement to siblings.
      */
     private Map<String, MovementActivity> loadMovementActivity(
             String businessId, String branchId, Collection<Item> items
@@ -1006,37 +1005,33 @@ public class SupplierReplenishmentService {
         if (items == null || items.isEmpty()) {
             return Map.of();
         }
-        Map<String, Set<String>> poolByItem = new HashMap<>();
-        Set<String> poolIds = new HashSet<>();
+        Set<String> itemIds = new HashSet<>();
         for (Item item : items) {
-            Set<String> pool = packageVariantStockResolver.branchStockPoolItemIds(businessId, item);
-            poolByItem.put(item.getId(), pool);
-            poolIds.addAll(pool);
+            itemIds.add(item.getId());
         }
-        if (poolIds.isEmpty()) {
+        if (itemIds.isEmpty()) {
             return Map.of();
         }
 
         Map<String, Instant> lastSold = new HashMap<>();
         for (Object[] row : saleItemRepository.findLastSoldAtByItemAtBranch(
-                businessId, branchId, poolIds)) {
+                businessId, branchId, itemIds)) {
             lastSold.put((String) row[0], (Instant) row[1]);
         }
         Map<String, Instant> lastBought = new HashMap<>();
-        for (Object[] row : inventoryBatchRepository.findLastPurchaseAtByItemAtBranch(
-                businessId, branchId, poolIds, PURCHASE_BATCH_SOURCES)) {
+        for (Object[] row : goodsReceiptLineRepository.findLastReceivedAtByItemAtBranch(
+                businessId, branchId, itemIds)) {
             lastBought.put((String) row[0], (Instant) row[1]);
+        }
+        for (Object[] row : supplierInvoiceLineRepository.findLastReceivedAtByItemAtBranch(
+                businessId, branchId, itemIds)) {
+            String id = (String) row[0];
+            lastBought.put(id, latest(lastBought.get(id), (Instant) row[1]));
         }
 
         Map<String, MovementActivity> out = new HashMap<>();
-        for (Map.Entry<String, Set<String>> entry : poolByItem.entrySet()) {
-            Instant sold = null;
-            Instant bought = null;
-            for (String id : entry.getValue()) {
-                sold = latest(sold, lastSold.get(id));
-                bought = latest(bought, lastBought.get(id));
-            }
-            out.put(entry.getKey(), new MovementActivity(sold, bought));
+        for (String itemId : itemIds) {
+            out.put(itemId, new MovementActivity(lastSold.get(itemId), lastBought.get(itemId)));
         }
         return out;
     }

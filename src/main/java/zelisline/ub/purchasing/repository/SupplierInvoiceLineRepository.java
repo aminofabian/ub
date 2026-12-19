@@ -100,4 +100,29 @@ public interface SupplierInvoiceLineRepository extends JpaRepository<SupplierInv
             @Param("businessId") String businessId,
             @Param("supplierId") String supplierId
     );
+
+    /**
+     * Latest posted direct-purchase receipt of each SKU at one branch. The
+     * purchase session is the branch-bearing record; the invoice line carries
+     * the exact item bought, so sibling variants do not share credit.
+     * Row: {@code [itemId, receivedAt]}.
+     */
+    @Query("""
+            select sil.itemId, max(rps.receivedAt)
+              from SupplierInvoiceLine sil
+              join SupplierInvoice inv on inv.id = sil.invoiceId
+              join RawPurchaseSession rps on rps.id = inv.rawPurchaseSessionId
+             where inv.businessId = :businessId
+               and rps.businessId = :businessId
+               and rps.branchId = :branchId
+               and lower(inv.status) = 'posted'
+               and sil.itemId is not null
+               and sil.itemId in :itemIds
+             group by sil.itemId
+            """)
+    List<Object[]> findLastReceivedAtByItemAtBranch(
+            @Param("businessId") String businessId,
+            @Param("branchId") String branchId,
+            @Param("itemIds") Collection<String> itemIds
+    );
 }

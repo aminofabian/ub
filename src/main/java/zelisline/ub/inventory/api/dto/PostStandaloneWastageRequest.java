@@ -17,6 +17,21 @@ public record PostStandaloneWastageRequest(
         // If null, the system auto-picks the most eligible batch (FEFO → FIFO).
         String batchId,
         // NEW — enum value: SPOILAGE, BREAKAGE, THEFT, etc.
-        String wastageReason
+        String wastageReason,
+        // Optional supplier scope: only deplete batches received from this
+        // supplier, so the write-off lands on that supplier's wastage report.
+        String supplierId
 ) {
+    /** Callers that do not scope a write-off to a supplier stay on this form. */
+    public PostStandaloneWastageRequest(
+            String branchId,
+            String itemId,
+            BigDecimal quantity,
+            BigDecimal unitCost,
+            String reason,
+            String batchId,
+            String wastageReason
+    ) {
+        this(branchId, itemId, quantity, unitCost, reason, batchId, wastageReason, null);
+    }
 }

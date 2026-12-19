@@ -442,6 +442,9 @@ public class InventoryLedgerService {
         }
 
         BigDecimal qty = outbound.stockQuantity().setScale(QTY_SCALE, RoundingMode.HALF_UP);
+        String supplierId = req.supplierId() == null || req.supplierId().isBlank()
+                ? null
+                : req.supplierId().trim();
 
         // ── Deplete batches FEFO/FIFO — across as many as needed ─────
         // Grocery on-hand is the sum of active inventory lines (including lots
@@ -454,6 +457,11 @@ public class InventoryLedgerService {
         InventoryBatch primaryBatch;
         if (req.batchId() != null && !req.batchId().isBlank()) {
             primaryBatch = lockWastageBatch(businessId, req, item);
+            if (supplierId != null && !supplierId.equals(primaryBatch.getSupplierId())) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "That batch did not come from the selected supplier");
+            }
             lockedById.put(primaryBatch.getId(), primaryBatch);
             if (primaryBatch.getQuantityRemaining().compareTo(qty) < 0) {
                 throw new ResponseStatusException(
@@ -473,11 +481,21 @@ public class InventoryLedgerService {
                             InventoryConstants.BATCH_STATUS_ACTIVE,
                             BigDecimal.ZERO
                     );
+            if (supplierId != null) {
+                // The till's supplier slip must only write off lots that came
+                // from that supplier; the supplier wastage report reads this
+                // from the batch, so filtering here is what makes it true.
+                candidates = candidates.stream()
+                        .filter(b -> supplierId.equals(b.getSupplierId()))
+                        .toList();
+            }
             if (candidates.isEmpty()) {
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST,
-                        "No on-hand stock to write off for this item at this branch. "
-                                + "Receive stock or refresh — the shelf count may be out of date."
+                        supplierId != null
+                                ? "No on-hand stock from this supplier to write off for this item at this branch."
+                                : "No on-hand stock to write off for this item at this branch. "
+                                        + "Receive stock or refresh — the shelf count may be out of date."
                 );
             }
             for (InventoryBatch b : candidates) {
@@ -497,7 +515,9 @@ public class InventoryLedgerService {
             if (available.compareTo(qty) < 0) {
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST,
-                        "Not enough on-hand stock to write off ("
+                        "Not enough on-hand stock"
+                                + (supplierId != null ? " from this supplier" : "")
+                                + " to write off ("
                                 + qty + " needed, " + available + " available)."
                 );
             }

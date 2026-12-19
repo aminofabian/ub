@@ -421,6 +421,66 @@ class InventorySlice3IT {
     }
 
     @Test
+    void wastage_supplierScopeWritesOffOnlyThatSuppliersBatch() throws Exception {
+        String supplierA = "aaaaaaaa-0000-0000-0000-0000000000a1";
+        String supplierB = "bbbbbbbb-0000-0000-0000-0000000000b1";
+        String batchA = "dddddddd-0000-0000-0000-0000000000a1";
+        String batchB = "eeeeeeee-0000-0000-0000-0000000000b1";
+
+        InventoryBatch a = sourceBatch(batchA, branchAId, new BigDecimal("4"));
+        a.setSupplierId(supplierA);
+        inventoryBatchRepository.save(a);
+        InventoryBatch b = sourceBatch(batchB, branchAId, new BigDecimal("6"));
+        b.setSupplierId(supplierB);
+        inventoryBatchRepository.save(b);
+
+        PostStandaloneWastageRequest body = new PostStandaloneWastageRequest(
+                branchAId, itemId, new BigDecimal("3"), new BigDecimal("1.00"),
+                null, null, "BREAKAGE", supplierA);
+        mockMvc.perform(post("/api/v1/inventory/wastage")
+                        .contentType(APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(body))
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isCreated());
+
+        assertThat(inventoryBatchRepository.findById(batchA).orElseThrow()
+                .getQuantityRemaining().setScale(2, RoundingMode.HALF_UP))
+                .isEqualByComparingTo("1");
+        // Another supplier's batch — and the un-supplied opening lot — are untouched.
+        assertThat(inventoryBatchRepository.findById(batchB).orElseThrow()
+                .getQuantityRemaining().setScale(2, RoundingMode.HALF_UP))
+                .isEqualByComparingTo("6");
+        assertThat(inventoryBatchRepository.findById(sourceBatchId).orElseThrow()
+                .getQuantityRemaining().setScale(2, RoundingMode.HALF_UP))
+                .isEqualByComparingTo("10");
+    }
+
+    @Test
+    void wastage_supplierScopeRefusesWhenThatSupplierHasNoStock() throws Exception {
+        String supplierA = "aaaaaaaa-0000-0000-0000-0000000000a2";
+
+        PostStandaloneWastageRequest body = new PostStandaloneWastageRequest(
+                branchAId, itemId, new BigDecimal("1"), new BigDecimal("1.00"),
+                null, null, "SPOILAGE", supplierA);
+        mockMvc.perform(post("/api/v1/inventory/wastage")
+                        .contentType(APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(body))
+                        .header("X-Tenant-Id", TENANT)
+                        .header(TestAuthenticationFilter.HEADER_USER_ID, owner.getId())
+                        .header(TestAuthenticationFilter.HEADER_ROLE_ID, ROLE_OWNER))
+                .andExpect(status().isBadRequest());
+
+        assertThat(inventoryBatchRepository.findById(sourceBatchId).orElseThrow()
+                .getQuantityRemaining().setScale(2, RoundingMode.HALF_UP))
+                .isEqualByComparingTo("10");
+        assertThat(stockMovementRepository.findAll().stream()
+                .filter(m -> PurchasingConstants.MOVEMENT_WASTAGE.equals(m.getMovementType())))
+                .isEmpty();
+    }
+
+    @Test
     void transferCancel_restoresSourceBatch() throws Exception {
         String tid = createTransferViaApi(new BigDecimal("4"));
         mockMvc.perform(post("/api/v1/inventory/transfers/" + tid + "/send")

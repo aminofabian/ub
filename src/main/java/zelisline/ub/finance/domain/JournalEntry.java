@@ -86,10 +86,16 @@ public class JournalEntry {
     }
 
     public void debit(String ledgerAccountId, BigDecimal amount) {
+        if (amount.signum() == 0) {
+            return;
+        }
         lines.add(JournalLine.debit(ledgerAccountId, amount));
     }
 
     public void credit(String ledgerAccountId, BigDecimal amount) {
+        if (amount.signum() == 0) {
+            return;
+        }
         lines.add(JournalLine.credit(ledgerAccountId, amount));
     }
 

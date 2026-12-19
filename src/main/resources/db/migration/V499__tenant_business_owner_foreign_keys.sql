@@ -1,10 +1,15 @@
 -- F-01b: every direct tenant table must point at a real business.
 --
--- 88 tables carry business_id but have no FK from it to businesses(id). This adds the missing
+-- 85 tables carry business_id but have no FK from it to businesses(id). This adds the missing
 -- FK. Nullable business_id columns are included: NULL remains legal for the deliberate global
 -- rows, while every non-NULL value must resolve. The FK uses the default RESTRICT delete rule.
--- For the 17 tables with no index whose leftmost column is business_id, an index is added in
+-- For the 15 tables with no index whose leftmost column is business_id, an index is added in
 -- the same ALTER so the new FK is not left to an implicitly named index.
+--
+-- Deliberately excluded from this slice: audit_events, realtime_ws_tickets and
+-- support_conversations. They store the sentinel business_id values 'unknown', 'platform'
+-- and 'guest' for platform and guest-scoped records, so a plain FK to businesses(id) cannot
+-- apply. They need a nullable-scope design first.
 --
 -- SAFETY: the guard sums orphan business_id values before any DDL. A temporary table CHECK
 -- requires zero, so this aborts before adding any constraint if the data is not ready.
@@ -23,8 +28,6 @@ UNION ALL
   SELECT COUNT(*) AS orphan_rows FROM `ai_knowledge_document` c LEFT JOIN `businesses` b ON b.`id` = c.`business_id` WHERE c.`business_id` IS NOT NULL AND b.`id` IS NULL
 UNION ALL
   SELECT COUNT(*) AS orphan_rows FROM `ai_request_log` c LEFT JOIN `businesses` b ON b.`id` = c.`business_id` WHERE c.`business_id` IS NOT NULL AND b.`id` IS NULL
-UNION ALL
-  SELECT COUNT(*) AS orphan_rows FROM `audit_events` c LEFT JOIN `businesses` b ON b.`id` = c.`business_id` WHERE c.`business_id` IS NOT NULL AND b.`id` IS NULL
 UNION ALL
   SELECT COUNT(*) AS orphan_rows FROM `business_ai_logo_usage` c LEFT JOIN `businesses` b ON b.`id` = c.`business_id` WHERE c.`business_id` IS NOT NULL AND b.`id` IS NULL
 UNION ALL
@@ -120,8 +123,6 @@ UNION ALL
 UNION ALL
   SELECT COUNT(*) AS orphan_rows FROM `profit_pockets` c LEFT JOIN `businesses` b ON b.`id` = c.`business_id` WHERE c.`business_id` IS NOT NULL AND b.`id` IS NULL
 UNION ALL
-  SELECT COUNT(*) AS orphan_rows FROM `realtime_ws_tickets` c LEFT JOIN `businesses` b ON b.`id` = c.`business_id` WHERE c.`business_id` IS NOT NULL AND b.`id` IS NULL
-UNION ALL
   SELECT COUNT(*) AS orphan_rows FROM `report_subscriptions` c LEFT JOIN `businesses` b ON b.`id` = c.`business_id` WHERE c.`business_id` IS NOT NULL AND b.`id` IS NULL
 UNION ALL
   SELECT COUNT(*) AS orphan_rows FROM `reporting_refresh_runs` c LEFT JOIN `businesses` b ON b.`id` = c.`business_id` WHERE c.`business_id` IS NOT NULL AND b.`id` IS NULL
@@ -178,8 +179,6 @@ UNION ALL
 UNION ALL
   SELECT COUNT(*) AS orphan_rows FROM `supplier_performance_events` c LEFT JOIN `businesses` b ON b.`id` = c.`business_id` WHERE c.`business_id` IS NOT NULL AND b.`id` IS NULL
 UNION ALL
-  SELECT COUNT(*) AS orphan_rows FROM `support_conversations` c LEFT JOIN `businesses` b ON b.`id` = c.`business_id` WHERE c.`business_id` IS NOT NULL AND b.`id` IS NULL
-UNION ALL
   SELECT COUNT(*) AS orphan_rows FROM `support_message_reactions` c LEFT JOIN `businesses` b ON b.`id` = c.`business_id` WHERE c.`business_id` IS NOT NULL AND b.`id` IS NULL
 UNION ALL
   SELECT COUNT(*) AS orphan_rows FROM `till_print_jobs` c LEFT JOIN `businesses` b ON b.`id` = c.`business_id` WHERE c.`business_id` IS NOT NULL AND b.`id` IS NULL
@@ -208,9 +207,6 @@ ALTER TABLE `ai_knowledge_document`
 ALTER TABLE `ai_request_log`
   ADD CONSTRAINT `fk_tntbiz_003_ai_request_log` FOREIGN KEY (`business_id`) REFERENCES `businesses` (`id`);
 
--- audit_events
-ALTER TABLE `audit_events`
-  ADD CONSTRAINT `fk_tntbiz_004_audit_events` FOREIGN KEY (`business_id`) REFERENCES `businesses` (`id`);
 
 -- business_ai_logo_usage
 ALTER TABLE `business_ai_logo_usage`
@@ -407,10 +403,6 @@ ALTER TABLE `profit_pocket_settings`
 ALTER TABLE `profit_pockets`
   ADD CONSTRAINT `fk_tntbiz_051_profit_pockets` FOREIGN KEY (`business_id`) REFERENCES `businesses` (`id`);
 
--- realtime_ws_tickets
-ALTER TABLE `realtime_ws_tickets`
-  ADD KEY `fk_tntbiz_052_realtime_ws_tickets` (`business_id`),
-  ADD CONSTRAINT `fk_tntbiz_052_realtime_ws_tickets` FOREIGN KEY (`business_id`) REFERENCES `businesses` (`id`);
 
 -- report_subscriptions
 ALTER TABLE `report_subscriptions`
@@ -531,10 +523,6 @@ ALTER TABLE `supplier_performance_events`
   ADD KEY `fk_tntbiz_080_supplier_performance_events` (`business_id`),
   ADD CONSTRAINT `fk_tntbiz_080_supplier_performance_events` FOREIGN KEY (`business_id`) REFERENCES `businesses` (`id`);
 
--- support_conversations
-ALTER TABLE `support_conversations`
-  ADD KEY `fk_tntbiz_081_support_conversations` (`business_id`),
-  ADD CONSTRAINT `fk_tntbiz_081_support_conversations` FOREIGN KEY (`business_id`) REFERENCES `businesses` (`id`);
 
 -- support_message_reactions
 ALTER TABLE `support_message_reactions`
